@@ -60,22 +60,18 @@ how SetupEnvironment and data/launch/system/user get in at all), so this
 also adds SshdKeygen to its bootScripts list and a matching
 AddFilesToPackage block for data/launch/sshd.
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 23f41581f7..954d8dd031 100644
+index 39625875777..a27e4be199c 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -226,6 +226,20 @@ rule DefineDefaultBuildProfiles
- 					webpositive
+@@ -258,6 +258,16 @@ rule DefineDefaultBuildProfiles
+ 					sqlite
  					;
  			}
 +
-+			# OpenSSH: not on HaikuPorts for arm64 either (no port has been
-+			# built for this architecture at all -- the real, non-bootstrap
-+			# arm64 repository is empty). Cross-built against this tree's own
-+			# openssl3/zlib using HaikuPorts' own net-misc/openssh patchset
-+			# (10.4p1), minus libedit (not in the arm64 package set; it only
-+			# gives sftp interactive line-editing). data/launch/sshd starts
-+			# it at boot, after data/system/boot/SshdKeygen generates host
-+			# keys on first run.
++			# OpenSSH from the arm64 repository. The package has no launch
++			# script of its own: data/launch/sshd starts it at boot, after
++			# data/system/boot/SshdKeygen makes sure its settings and host keys
++			# exist.
 +			if $(TARGET_PACKAGING_ARCH) = arm64 {
 +				AddHaikuImageSystemPackages
 +					openssh
@@ -85,10 +81,10 @@ index 23f41581f7..954d8dd031 100644
  
  		case "test-*" : {
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index ff5f0c0b62..8da621c488 100644
+index da5dadd8dca..4d71655042a 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -275,7 +275,7 @@ AddSymlinkToPackage bin : trash : untrash ;
+@@ -309,7 +309,7 @@ AddSymlinkToPackage bin : trash : untrash ;
  AddSymlinkToPackage bin : less : more ;
  
  # scripts and data files
@@ -97,7 +93,7 @@ index ff5f0c0b62..8da621c488 100644
  SEARCH on $(bootScripts) = [ FDirName $(HAIKU_TOP) data system boot ] ;
  AddFilesToPackage boot : $(bootScripts) ;
  
-@@ -287,6 +287,10 @@ local userLaunchScripts = <data!launch>user ;
+@@ -321,6 +321,10 @@ local userLaunchScripts = <data!launch>user ;
  SEARCH on $(userLaunchScripts) = [ FDirName $(HAIKU_TOP) data launch ] ;
  AddFilesToPackage data user_launch : $(userLaunchScripts) ;
  
@@ -108,31 +104,19 @@ index ff5f0c0b62..8da621c488 100644
  # first login scripts
  local firstLoginFiles = default_deskbar_items.sh ;
  firstLoginFiles = $(firstLoginFiles:G=first-login) ;
-diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index fecbe51d03..9b34d41ea3 100644
---- a/build/jam/repositories/HaikuPorts/arm64
-+++ b/build/jam/repositories/HaikuPorts/arm64
-@@ -71,6 +71,7 @@ RemotePackageRepository HaikuPorts
- 	libavif1.0-1.1.1-1
- 	sqlite3-3.50.4-1
- 	webpositive-r1~beta6_hrev99000_dirty-1
-+	openssh-10.4p1-1
- 	:
- 	# source packages
- 	bash
 diff --git a/data/launch/sshd b/data/launch/sshd
 new file mode 100644
-index 0000000000..853d2a2685
+index 00000000000..ebb30a89a0d
 --- /dev/null
 +++ b/data/launch/sshd
 @@ -0,0 +1,4 @@
 +service x-vnd.Haiku-sshd {
-+	launch /bin/sh -c "/bin/sh /system/boot/SshdKeygen; exec /system/sbin/sshd -D"
++	launch /bin/sh -c "/bin/sh /system/boot/SshdKeygen; exec /system/bin/sshd -D"
 +	no_safemode
 +}
 diff --git a/data/system/boot/SshdKeygen b/data/system/boot/SshdKeygen
 new file mode 100755
-index 0000000000..3c90d3588c
+index 00000000000..3c90d3588c0
 --- /dev/null
 +++ b/data/system/boot/SshdKeygen
 @@ -0,0 +1,12 @@

@@ -319,6 +319,10 @@ else
 		[ -f "$NOTCH" ] || "$DIR/tools/qemu-notch/build.sh" >/dev/null \
 			|| echo "could not build $NOTCH -- full screen will stop below the notch" >&2
 		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_SIZE="$GUEST_FULL")
+		# QEMU 11 sizes the guest as the view's points times the backing scale
+		# (it used the points alone before), so the dylib proposes points there.
+		QEMU_MAJOR="$(qemu-system-aarch64 --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -1)"
+		[ -f "$NOTCH" ] && [ "${QEMU_MAJOR:-0}" -ge 11 ] && ENV_ARGS+=(QEMU_NOTCH_POINTS=1)
 		# Hold the guest (-S) until full screen has offered the panel's size:
 		# app_server picks the UI scale once, at boot, and a guest that booted
 		# while QEMU was still a small window kept the largest scale. The

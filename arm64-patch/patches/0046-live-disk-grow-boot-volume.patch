@@ -41,10 +41,10 @@ The boot loader hands ~/config/settings/kernel/drivers/* to the kernel, so
 the setting reaches BFS before the boot volume is mounted.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 5f81fe7950..967f876a2c 100644
+index 3e781889367..4aac0622d67 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -86,6 +86,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -87,6 +87,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	reindex
  	release
  	renice
@@ -53,7 +53,7 @@ index 5f81fe7950..967f876a2c 100644
  	resizefs
  	rmattr
 diff --git a/data/launch/user b/data/launch/user
-index 7cef7f2c2b..4e8123998a 100644
+index 7cef7f2c2b4..4e8123998a7 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -67,6 +67,15 @@ target desktop {
@@ -73,7 +73,7 @@ index 7cef7f2c2b..4e8123998a 100644
  		# When run from a read-only medium a.k.a. live desktop
  		if {
 diff --git a/src/add-ons/kernel/file_systems/bfs/Volume.cpp b/src/add-ons/kernel/file_systems/bfs/Volume.cpp
-index e3261ce7c9..f0dae5404a 100644
+index e3261ce7c9b..f0dae5404a6 100644
 --- a/src/add-ons/kernel/file_systems/bfs/Volume.cpp
 +++ b/src/add-ons/kernel/file_systems/bfs/Volume.cpp
 @@ -215,6 +215,19 @@ Volume::Mount(const char* deviceName, uint32 flags)
@@ -212,7 +212,7 @@ index e3261ce7c9..f0dae5404a 100644
  Volume::WriteSuperBlock()
  {
 diff --git a/src/add-ons/kernel/file_systems/bfs/Volume.h b/src/add-ons/kernel/file_systems/bfs/Volume.h
-index 245bf8202d..7a6685942d 100644
+index 245bf8202dc..7a6685942d3 100644
 --- a/src/add-ons/kernel/file_systems/bfs/Volume.h
 +++ b/src/add-ons/kernel/file_systems/bfs/Volume.h
 @@ -149,6 +149,7 @@ public:
@@ -224,7 +224,7 @@ index 245bf8202d..7a6685942d 100644
  protected:
  			fs_volume*		fVolume;
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 5214328c81..453de83cc9 100644
+index 7d88ff30244..275a18bfdbe 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -47,6 +47,7 @@ StdBinCommands
@@ -237,7 +237,7 @@ index 5214328c81..453de83cc9 100644
  	unchop.c
 diff --git a/src/bin/renku_grow_boot.cpp b/src/bin/renku_grow_boot.cpp
 new file mode 100644
-index 0000000000..ab7a164b05
+index 00000000000..ab7a164b05f
 --- /dev/null
 +++ b/src/bin/renku_grow_boot.cpp
 @@ -0,0 +1,243 @@

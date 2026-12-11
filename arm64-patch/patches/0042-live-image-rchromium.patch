@@ -29,13 +29,13 @@ vendor line in the `.PackageInfo` extraction writes out, and repack with
 that edited copy -- same binaries, only the metadata differs.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index ef9a358f..3549af50 100644
+index 9b58af3e4e5..68dfe4cb0e4 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -250,6 +250,18 @@ rule DefineDefaultBuildProfiles
+@@ -278,6 +278,18 @@ rule DefineDefaultBuildProfiles
  					;
  			}
-
+ 
 +			# R Chromium: only for the live medium (RENKU_LIVE_BUILD=1, set
 +			# by build-renku-arm64-iso.sh), which ships it on the image
 +			# instead of leaving it for 0041's post-install job to fetch.
@@ -52,17 +52,17 @@ index ef9a358f..3549af50 100644
  			# alone, so ShowImage opened nothing and a picture chosen as the
  			# desktop background was never drawn. JPEG, PNG, WebP and AVIF
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index d08dd60c..fb5ba78b 100644
+index 633648d36fc..57f444f5d53 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
-@@ -74,6 +74,10 @@ RemotePackageRepository HaikuPorts
- 	openssh-10.4p1-1
- 	# R AppMarket -- published in RENKU Apps, same as curl/gzip/tar/wget above.
- 	rappmarket-1.0.0-4
+@@ -356,6 +356,10 @@ RemotePackageRepository HaikuPorts
+ 	# The image translators, prebuilt against haikuwebkit's libjpeg-turbo,
+ 	# libpng and libwebp and libavif1.0's libavif (see DefaultBuildProfiles).
+ 	renku_imagetranslators-1.0.0-1
 +	# R Chromium -- published in RENKU Apps, re-vendored to "Haiku Project"
 +	# at build time (see build-renku-arm64-iso.sh); only pulled onto the
 +	# image when RENKU_LIVE_BUILD=1 (see DefaultBuildProfiles).
 +	rchromium-154.0.8036.0-31
- 	# The image translators, prebuilt against haikuwebkit's libjpeg-turbo,
- 	# libpng and libwebp and libavif1.0's libavif (see DefaultBuildProfiles).
- 	renku_imagetranslators-1.0.0-1
+ 	:
+ 	# source packages
+ 	zlib

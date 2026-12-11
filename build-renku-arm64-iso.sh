@@ -44,6 +44,8 @@
 #                        against (see arm64-patch/README.md). A branch or a
 #                        moving tag builds whatever it currently points at,
 #                        and the patches may not apply there.
+#   BUILDTOOLS_GIT_REF   haiku/buildtools commit for the cross-toolchain.
+#                        Default: the one RenkuOS/Source's CI pins.
 #   SKIP_CROSS_TOOLS=1   Reuse an already-built cross-toolchain instead of
 #                        rebuilding it (that step alone is roughly an hour).
 #   RENKU_LIVE_BUILD=1   Build the live variant: 0042's R Chromium package is
@@ -67,7 +69,10 @@ IMAGE_NAME="ubuntu:22.04"
 WORK_IN_CONTAINER="/root/renku-arm64-work"
 ISO_IN_CONTAINER="/root/renku-arm64.iso"
 HAIKU_TREE_GIT_URL="${HAIKU_TREE_GIT_URL:-https://github.com/RenkuOS/Source.git}"
-HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-8484655099aae479b59590d098dfcbf6fdc4d908}"
+HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7}"
+# The buildtools commit RenkuOS/Source's own CI pins (.github/toolchain.pin)
+# for that tree.
+BUILDTOOLS_GIT_REF="${BUILDTOOLS_GIT_REF:-33d46bf5c300bd34cd07c596431e4545c754ac03}"
 SKIP_CROSS_TOOLS="${SKIP_CROSS_TOOLS:-0}"
 RENKU_LIVE_BUILD="${RENKU_LIVE_BUILD:-0}"
 JOBS="${JOBS:-}"
@@ -134,6 +139,7 @@ log "Running the build inside the container (this is the slow part)"
 "$DOCKER" exec -i \
 	-e HAIKU_TREE_GIT_URL="$HAIKU_TREE_GIT_URL" \
 	-e HAIKU_TREE_GIT_REF="$HAIKU_TREE_GIT_REF" \
+	-e BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF" \
 	-e SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS" \
 	-e RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" \
 	-e JOBS="$JOBS" \
@@ -170,6 +176,10 @@ log "Fetching RenkuOS/Source"
 # ---------------------------------------------------------------------------
 [ -d buildtools/.git ] || git clone https://github.com/haiku/buildtools.git
 [ -d haiku/.git ] || git clone "$HAIKU_TREE_GIT_URL" haiku
+
+log "Checking out buildtools $BUILDTOOLS_GIT_REF"
+git -C buildtools fetch --quiet origin "$BUILDTOOLS_GIT_REF"
+git -C buildtools checkout --quiet --force --detach FETCH_HEAD
 
 # This checkout is owned by the build. A previous run may have left the
 # patches applied, so clean tracked changes before switching to FETCH_HEAD.
@@ -285,29 +295,60 @@ if len(fields) > 5:
 			continue
 		wanted.append((f"{name}_source-{version}", "source"))
 
-base = f"https://eu.hpkg.haiku-os.org/haikuports/master/build-packages/{pristine_sha}/packages"
-fetched, failed = [], []
+# The repository's own URL (field 2). With the "plain" URL layout (the
+# optional last field, which RenkuOS's arm64 repository uses) packages sit
+# directly under <url>/packages; otherwise under a directory named after the
+# checksum of the unpatched repository file.
+repo_url = " ".join(fields[2])
+if len(fields) > 7 and "plain" in fields[7]:
+	base = f"{repo_url}/packages"
+else:
+	base = f"{repo_url}/{pristine_sha}/packages"
+def is_hpkg(path):
+	try:
+		with open(path, "rb") as f:
+			return f.read(4) == b"hpkg"
+	except OSError:
+		return False
+
+todo = []
 for entry, arch in wanted:
 	if "-" not in entry:
 		continue
 	name, version = entry.split("-", 1)
 	filename = f"{name}-{version}-{arch}.hpkg"
-	if (download_dir / filename).exists():
+	path = download_dir / filename
+	if path.exists() and is_hpkg(path):
 		continue
-	url = f"{base}/{filename}"
+	path.unlink(missing_ok=True)	# left empty or partial by an interrupted run
+	todo.append(filename)
+
+def fetch(filename):
+	part = download_dir / (filename + ".part")
 	try:
-		with urllib.request.urlopen(url, timeout=30) as resp, \
-				open(download_dir / filename, "wb") as out:
-			out.write(resp.read())
-		if (download_dir / filename).stat().st_size < 4 or \
-				open(download_dir / filename, "rb").read(4) != b"hpkg":
-			(download_dir / filename).unlink()
+		with urllib.request.urlopen(f"{base}/{filename}", timeout=60) as resp, \
+				open(part, "wb") as out:
+			while chunk := resp.read(1 << 20):
+				out.write(chunk)
+		if not is_hpkg(part):
 			raise ValueError("not an hpkg file")
-		fetched.append(filename)
+		part.rename(download_dir / filename)
+		return filename, None
 	except Exception as e:
-		failed.append(filename)
-		(download_dir / filename).unlink(missing_ok=True)
-		print(f"WARN: could not fetch {filename}: {e}", file=sys.stderr)
+		part.unlink(missing_ok=True)
+		return filename, e
+
+# The arm64 repository's server limits each connection to a few hundred
+# KB/s, so fetch several at once.
+from concurrent.futures import ThreadPoolExecutor
+fetched, failed = [], []
+with ThreadPoolExecutor(max_workers=8) as pool:
+	for filename, error in pool.map(fetch, todo):
+		if error is None:
+			fetched.append(filename)
+		else:
+			failed.append(filename)
+			print(f"WARN: could not fetch {filename}: {error}", file=sys.stderr)
 
 if fetched:
 	print(f"fetched {len(fetched)} missing bootstrap package(s): {', '.join(fetched)}")
@@ -318,6 +359,33 @@ if failed:
 if not fetched and not failed:
 	print("all declared packages already present in download/")
 PYEOF
+
+# ---------------------------------------------------------------------------
+log "Fetching the RenkuPorts packages (WebKit and what it needs)"
+# ---------------------------------------------------------------------------
+# A second remote repository (build/jam/repositories/RenkuPorts/arm64), fetched
+# and checked against its SHA-256 list the way RenkuOS/Source's own CI does
+# (.github/scripts/renkuports-fetch.sh); files already here and matching are
+# kept.
+RP_DEF=haiku/build/jam/repositories/RenkuPorts/arm64
+if [ -f "$RP_DEF" ]; then
+	rp_url=$(grep -o 'https://[^ ]*' "$RP_DEF")
+	for f in $(awk '
+		/^[ \t]*:/ { field++; next }
+		/^[ \t]*(#|$)/ { next }
+		field == 3 { print $1 "-any.hpkg" }
+		field == 4 { print $1 "-arm64.hpkg" }
+	' "$RP_DEF"); do
+		want=$(awk -v f="$f" '$2 == f { print $1 }' "$RP_DEF.sha256")
+		[ -n "$want" ] || die "$f: no SHA-256 in $RP_DEF.sha256"
+		if [ "$(sha256sum "$GEN/download/$f" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
+			curl -fsSL --retry 5 -o "$GEN/download/$f" "$rp_url/packages/$f"
+			[ "$(sha256sum "$GEN/download/$f" | cut -d' ' -f1)" = "$want" ] \
+				|| { rm -f "$GEN/download/$f"; die "$f: SHA-256 mismatch"; }
+			echo "fetched $f"
+		fi
+	done
+fi
 
 # ---------------------------------------------------------------------------
 log "Building the arm64 cross-toolchain"

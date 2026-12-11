@@ -22,7 +22,7 @@ EINPROGRESS. With this change it returns at once, verified on an image built
 from this tree. accept4() and socketpair() go through the same function.
 
 diff --git a/src/system/kernel/fs/socket.cpp b/src/system/kernel/fs/socket.cpp
-index 7f88705e52..25f9a6b79c 100644
+index 870168ccf65..4f36be25f09 100644
 --- a/src/system/kernel/fs/socket.cpp
 +++ b/src/system/kernel/fs/socket.cpp
 @@ -394,6 +394,19 @@ create_socket_fd(net_socket* socket, int flags, bool kernel)

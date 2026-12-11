@@ -14,10 +14,10 @@ Found with haiku-korean-pack on arm64: the Korean catalogs loaded (menu and
 column labels changed length) but rendered as empty boxes.
 
 diff --git a/src/servers/app/font/GlyphLayoutEngine.h b/src/servers/app/font/GlyphLayoutEngine.h
-index 85ecf015be..1a59419d84 100644
+index 4bdb1a91c2d..bd1aa039f8b 100644
 --- a/src/servers/app/font/GlyphLayoutEngine.h
 +++ b/src/servers/app/font/GlyphLayoutEngine.h
-@@ -419,6 +419,13 @@ GlyphLayoutEngine::PopulateFallbacks(
+@@ -424,6 +424,13 @@ GlyphLayoutEngine::PopulateFallbacks(
  		"Noto Sans",
  		"Noto Sans Thai",
  		"Noto Sans CJK JP",
@@ -29,5 +29,5 @@ index 85ecf015be..1a59419d84 100644
 +		"Noto Sans CJK SC",
 +		"Noto Sans CJK TC",
  		"Noto Sans Cherokee",
+ 		"Noto Color Emoji",
  		"Noto Sans Symbols",
- 		"Noto Sans Symbols 2",

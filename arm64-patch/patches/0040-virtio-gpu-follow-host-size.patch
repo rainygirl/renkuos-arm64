@@ -42,10 +42,10 @@ cascade and boot-testing at the same 6720x2836 resolution that crashed
 every time before.
 
 diff --git a/headers/private/graphics/virtio/virtio_info.h b/headers/private/graphics/virtio/virtio_info.h
-index 43a53b235b..28e830aae2 100644
+index f62285d1589..d8471e73a9a 100644
 --- a/headers/private/graphics/virtio/virtio_info.h
 +++ b/headers/private/graphics/virtio/virtio_info.h
-@@ -37,6 +37,17 @@ enum {
+@@ -40,6 +40,17 @@ enum {
  	VIRTIO_GPU_GET_PRIVATE_DATA = B_DEVICE_OP_CODES_END + 1,
  	VIRTIO_GPU_GET_DEVICE_NAME,
  	VIRTIO_GPU_SET_DISPLAY_MODE,
@@ -64,21 +64,10 @@ index 43a53b235b..28e830aae2 100644
  
  
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index 51345933eb..4ef6485a94 100644
+index 9c07dcf3b97..8eda8da00a6 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-@@ -53,6 +53,10 @@ typedef struct {
- 
- 	area_id					sharedArea;
- 	virtio_gpu_shared_info* sharedInfo;
-+
-+	int32					openCount;
-+		// app_server's accelerant opens the device first and owns it; later
-+		// opens (rretina's resize helper) only share it
- } virtio_gpu_driver_info;
- 
- 
-@@ -141,10 +145,13 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
+@@ -164,10 +164,13 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
  	if (status != B_OK)
  		return status;
  
@@ -95,153 +84,83 @@ index 51345933eb..4ef6485a94 100644
  
  	memcpy(response, (void*)(info->commandBuffer + cmdSize), responseSize);
  
-@@ -185,6 +192,32 @@ virtio_gpu_get_display_info(virtio_gpu_driver_info* info)
- }
+@@ -673,11 +676,8 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+ 	{
+ 		MutexLocker commandLocker(&info->commandLock);
  
+-		// so we can fit every mode
+-		info->framebufferWidth = 3840;
+-		info->framebufferHeight = 2160;
+-		info->sharedInfo->max_width = info->framebufferWidth;
+-		info->sharedInfo->max_height = info->framebufferHeight;
++		// The frame buffer is sized below, as large as contiguous memory
++		// allows; max_width/max_height are set once it is.
  
-+/*!	Asks the host for the display size it would like now, without changing
-+	anything. QEMU proposes the size of its window, so this follows the
-+	window when it is resized or made full screen.
-+*/
-+static status_t
-+virtio_gpu_query_preferred_size(virtio_gpu_driver_info* info, uint32* _width,
-+	uint32* _height)
-+{
-+	struct virtio_gpu_ctrl_hdr hdr = {};
-+	struct virtio_gpu_resp_display_info displayInfo = {};
-+
-+	hdr.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO;
-+
-+	virtio_gpu_send_cmd(info, &hdr, sizeof(hdr), &displayInfo,
-+		sizeof(displayInfo));
-+
-+	if (displayInfo.hdr.type != VIRTIO_GPU_RESP_OK_DISPLAY_INFO
-+		|| !displayInfo.pmodes[0].enabled)
-+		return B_ERROR;
-+
-+	*_width = displayInfo.pmodes[0].r.width;
-+	*_height = displayInfo.pmodes[0].r.height;
-+	return B_OK;
-+}
-+
-+
- status_t
- virtio_gpu_get_edids(virtio_gpu_driver_info* info, int scanout)
- {
-@@ -411,6 +444,14 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
- {
- 	CALLED();
+ 		status = virtio_gpu_get_display_info(info, info->displayWidth,
+ 			info->displayHeight, enabled);
+@@ -691,15 +691,31 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+ 		if ((info->features & VIRTIO_GPU_F_EDID) != 0)
+ 			virtio_gpu_get_edids(info, 0);
  
-+	// the frame buffer was allocated once, for the largest mode
-+	if (mode->virtual_width == 0 || mode->virtual_height == 0
-+		|| mode->virtual_width > info->framebufferWidth
-+		|| mode->virtual_height > info->framebufferHeight
-+		|| (size_t)mode->virtual_width * mode->virtual_height * 4
-+			> info->framebufferSize)
-+		return B_BAD_VALUE;
-+
- 	int newResourceId = info->displayResourceId + 1;
+-		// create framebuffer area
+-		info->framebufferSize = 4 * info->framebufferWidth * info->framebufferHeight;
+-		info->framebufferArea = create_area("virtio_gpu framebuffer",
+-			(void**)&info->framebuffer, B_ANY_KERNEL_ADDRESS, info->framebufferSize,
+-			B_FULL_LOCK | B_CONTIGUOUS, B_READ_AREA | B_WRITE_AREA);
++		// So we can fit every mode: 8K first (a full-screen QEMU window on a
++		// large Retina display offers the panel's own size, which can exceed
++		// 5K: 6720x2836 on an Apple Silicon Mac Mini), falling back to 5K
++		// and then 4K as that much contiguous memory gets harder to find.
++		static const struct { uint32 width, height; } kFramebufferSizes[] = {
++			{ 7680, 4320 }, { 5120, 2880 }, { 3840, 2160 }
++		};
++		for (size_t i = 0; i < B_COUNT_OF(kFramebufferSizes); i++) {
++			info->framebufferWidth = kFramebufferSizes[i].width;
++			info->framebufferHeight = kFramebufferSizes[i].height;
++			info->framebufferSize
++				= 4 * info->framebufferWidth * info->framebufferHeight;
++			info->framebufferArea = create_area("virtio_gpu framebuffer",
++				(void**)&info->framebuffer, B_ANY_KERNEL_ADDRESS,
++				info->framebufferSize, B_FULL_LOCK | B_CONTIGUOUS,
++				B_READ_AREA | B_WRITE_AREA);
++			if (info->framebufferArea >= B_OK)
++				break;
++		}
+ 		if (info->framebufferArea < B_OK) {
+ 			status = info->framebufferArea;
+ 			goto error;
+ 		}
++		info->sharedInfo->max_width = info->framebufferWidth;
++		info->sharedInfo->max_height = info->framebufferHeight;
  
- 	// create framebuffer area
-@@ -566,6 +607,14 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
- 	if (handle == NULL)
- 		return B_NO_MEMORY;
- 
-+	// Opening set the whole device up from scratch - a second open would
-+	// have replaced the frame buffer under the first. Only the first does.
-+	if (atomic_add(&info->openCount, 1) > 0) {
-+		handle->info = info;
-+		*_cookie = handle;
-+		return B_OK;
-+	}
-+
- 	info->commandDone = create_sem(1, "virtio_gpu_command");
- 	if (info->commandDone < B_OK)
- 		goto error;
-@@ -587,15 +636,26 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
- 	if ((info->features & VIRTIO_GPU_F_EDID) != 0)
- 		virtio_gpu_get_edids(info, 0);
- 
--	// so we can fit every mode
--	info->framebufferWidth = 3840;
--	info->framebufferHeight = 2160;
--
--	// create framebuffer area
--	info->framebufferSize = 4 * info->framebufferWidth * info->framebufferHeight;
--	info->framebufferArea = create_area("virtio_gpu framebuffer", (void**)&info->framebuffer,
--		B_ANY_KERNEL_ADDRESS, info->framebufferSize,
--		B_FULL_LOCK | B_CONTIGUOUS, B_READ_AREA | B_WRITE_AREA);
-+	// so we can fit every mode: 8K first (a full-screen QEMU window on a
-+	// large Retina display reporting its own, unscaled panel size, which
-+	// can exceed 5K -- confirmed with macOS system_profiler reporting
-+	// 6720x2836 on an Apple Silicon Mac Mini), falling back to 5K and then
-+	// 4K as that much contiguous memory becomes harder to come by
-+	static const struct { uint32 width, height; } kFramebufferSizes[] = {
-+		{ 7680, 4320 }, { 5120, 2880 }, { 3840, 2160 }
-+	};
-+	for (size_t i = 0; i < B_COUNT_OF(kFramebufferSizes); i++) {
-+		info->framebufferWidth = kFramebufferSizes[i].width;
-+		info->framebufferHeight = kFramebufferSizes[i].height;
-+		info->framebufferSize
-+			= 4 * info->framebufferWidth * info->framebufferHeight;
-+		info->framebufferArea = create_area("virtio_gpu framebuffer",
-+			(void**)&info->framebuffer, B_ANY_KERNEL_ADDRESS,
-+			info->framebufferSize, B_FULL_LOCK | B_CONTIGUOUS,
-+			B_READ_AREA | B_WRITE_AREA);
-+		if (info->framebufferArea >= B_OK)
-+			break;
-+	}
- 	if (info->framebufferArea < B_OK) {
- 		status = info->framebufferArea;
- 		goto error;
-@@ -638,6 +698,7 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
- 	return B_OK;
- 
- error:
-+	atomic_add(&info->openCount, -1);
- 	delete_area(info->framebufferArea);
- 	info->framebufferArea = -1;
- 	delete_sem(info->commandDone);
-@@ -654,6 +715,8 @@ virtio_gpu_close(void* cookie)
- 	CALLED();
- 
- 	virtio_gpu_driver_info* info = handle->info;
-+	if (atomic_get(&info->openCount) > 1)
-+		return B_OK;
- 	info->updateThreadRunning = false;
- 	delete_sem(info->commandDone);
- 	info->commandDone  = -1;
-@@ -669,6 +732,10 @@ virtio_gpu_free(void* cookie)
- 	virtio_gpu_handle* handle = (virtio_gpu_handle*)cookie;
- 
- 	virtio_gpu_driver_info* info = handle->info;
-+	if (atomic_add(&info->openCount, -1) > 1) {
-+		free(handle);
-+		return B_OK;
-+	}
- 	int32 result;
- 	wait_for_thread(info->updateThread, &result);
- 	info->updateThread = -1;
-@@ -740,6 +807,32 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+ 		status = virtio_gpu_create_2d(info, 1, info->displayWidth,
+ 			info->displayHeight);
+@@ -869,6 +885,38 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  
  			return virtio_gpu_set_display_mode(info, &mode);
  		}
 +
 +		case VIRTIO_GPU_GET_PREFERRED_SIZE:
 +		{
++			// The size the host proposes now: QEMU proposes the size of its
++			// window, so this follows it when it is resized or made full
++			// screen. Changes nothing.
 +			if (length != sizeof(virtio_gpu_preferred_size))
 +				return B_BAD_VALUE;
 +
 +			virtio_gpu_preferred_size size = {};
 +			{
 +				MutexLocker commandLocker(&info->commandLock);
-+				status_t status = virtio_gpu_query_preferred_size(info,
-+					&size.width, &size.height);
++				bool enabled;
++				status_t status = virtio_gpu_get_display_info(info, size.width,
++					size.height, enabled);
 +				if (status != B_OK)
 +					return status;
++				if (!enabled)
++					return B_ERROR;
 +				// The host's EDID follows its window too (QEMU derives the
-+				// physical size from it), and app_server reads the size when
-+				// the mode changes - which happens after this call. Read it
++				// physical size from it), and app_server reads it when the
++				// mode changes - which happens after this call. Read it
 +				// again, or a window that went full screen after the device
 +				// was opened leaves the boot window's size, and UI scale.
 +				if ((info->features & VIRTIO_GPU_F_EDID) != 0)

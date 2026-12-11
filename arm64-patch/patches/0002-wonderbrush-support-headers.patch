@@ -1,5 +1,5 @@
 diff --git a/src/add-ons/translators/wonderbrush/Jamfile b/src/add-ons/translators/wonderbrush/Jamfile
-index 45bc59b438..14b1a0dded 100644
+index 45bc59b4385..14b1a0dded8 100644
 --- a/src/add-ons/translators/wonderbrush/Jamfile
 +++ b/src/add-ons/translators/wonderbrush/Jamfile
 @@ -1,6 +1,7 @@

@@ -23,10 +23,11 @@ Ported from renkuos-apps/renku-retina (patch 0003), the same project as
 into the image rather than left to a later pkgman install. Applies
 cleanly as-is to this port's pinned commit.
 
-diff -ru b/src/preferences/screen/Constants.h c2/src/preferences/screen/Constants.h
---- b/src/preferences/screen/Constants.h	2026-10-10 13:09:29
-+++ c2/src/preferences/screen/Constants.h	2026-10-10 13:11:18
-@@ -43,6 +43,7 @@
+diff --git a/src/preferences/screen/Constants.h b/src/preferences/screen/Constants.h
+index ee7e2b526a2..a773a2d16cc 100644
+--- a/src/preferences/screen/Constants.h
++++ b/src/preferences/screen/Constants.h
+@@ -44,6 +44,7 @@ static const uint32 MAKE_INITIAL_MSG = 'mkin';
  static const uint32 kMsgWorkspaceLayoutChanged = 'wslc';
  static const uint32 kMsgWorkspaceColumnsChanged = 'wscc';
  static const uint32 kMsgWorkspaceRowsChanged = 'wsrc';
@@ -34,25 +35,19 @@ diff -ru b/src/preferences/screen/Constants.h c2/src/preferences/screen/Constant
  
  // Constants
  extern const char* kBackgroundsSignature;
-diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/ScreenWindow.cpp
---- b/src/preferences/screen/ScreenWindow.cpp	2026-10-10 13:09:29
-+++ c2/src/preferences/screen/ScreenWindow.cpp	2026-10-10 15:03:53
-@@ -17,10 +17,14 @@
- 
- #include "ScreenWindow.h"
- 
-+#include <math.h>
+diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
+index 03c03dd959b..3c866fe3040 100644
+--- a/src/preferences/screen/ScreenWindow.cpp
++++ b/src/preferences/screen/ScreenWindow.cpp
+@@ -20,6 +20,7 @@
+ #include <math.h>
  #include <stdio.h>
  #include <stdlib.h>
 +#include <string.h>
  #include <strings.h>
  
-+#include <algorithm>
-+
- #include <Alert.h>
- #include <Application.h>
- #include <Box.h>
-@@ -67,6 +71,129 @@
+ #include <algorithm>
+@@ -70,6 +71,129 @@
  #include "multimon.h"	// the usual: DANGER WILL, ROBINSON!
  
  
@@ -182,7 +177,7 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
  #undef B_TRANSLATION_CONTEXT
  #define B_TRANSLATION_CONTEXT "Screen"
  
-@@ -560,6 +687,29 @@
+@@ -596,6 +720,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			fTVStandardField->Hide();
  	}
  
@@ -212,16 +207,16 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -576,6 +726,8 @@
- 			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 5)
- 			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 6)
- 			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 6)
-+			.Add(fUIScaleField->CreateLabelLayoutItem(), 0, 7)
-+			.Add(fUIScaleField->CreateMenuBarLayoutItem(), 1, 7)
+@@ -614,6 +761,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+ 			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 6)
+ 			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 7)
+ 			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
++			.Add(fUIScaleField->CreateLabelLayoutItem(), 0, 8)
++			.Add(fUIScaleField->CreateMenuBarLayoutItem(), 1, 8)
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -614,6 +766,7 @@
+@@ -652,6 +801,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		.SetInsets(B_USE_WINDOW_SPACING);
  
  	_UpdateControls();
@@ -229,7 +224,7 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
  	_UpdateMonitor();
  
  	MoveOnScreen();
-@@ -1001,6 +1154,18 @@
+@@ -1179,6 +1329,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
  		MoveTo((frame.Width() - Frame().Width()) / 2,
  			(frame.Height() - Frame().Height()) / 2);
  	}
@@ -248,7 +243,7 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
  }
  
  
-@@ -1218,6 +1383,14 @@
+@@ -1415,6 +1577,14 @@ ScreenWindow::MessageReceived(BMessage* message)
  			_Apply();
  			break;
  
@@ -263,12 +258,10 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1463,5 +1636,76 @@
- 			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
- 		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+@@ -1662,3 +1832,74 @@ ScreenWindow::_Apply()
  		alert->Go();
-+	}
-+}
+ 	}
+ }
 +
 +
 +/*!	Sets the UI scale - the size of the default fonts, which controls,
@@ -338,12 +331,13 @@ diff -ru b/src/preferences/screen/ScreenWindow.cpp c2/src/preferences/screen/Scr
 +		if (BMenuItem* item = fUIScaleMenu->FindMarked())
 +			item->SetMarked(false);
 +		fUIScaleField->MenuItem()->SetLabel(B_TRANSLATE("Custom"));
- 	}
- }
-diff -ru b/src/preferences/screen/ScreenWindow.h c2/src/preferences/screen/ScreenWindow.h
---- b/src/preferences/screen/ScreenWindow.h	2026-10-10 13:09:29
-+++ c2/src/preferences/screen/ScreenWindow.h	2026-10-10 13:11:18
-@@ -60,6 +60,9 @@
++	}
++}
+diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
+index d8857ac8be9..8c67633f56d 100644
+--- a/src/preferences/screen/ScreenWindow.h
++++ b/src/preferences/screen/ScreenWindow.h
+@@ -63,6 +63,9 @@ private:
  
  			void			_Apply();
  
@@ -353,7 +347,7 @@ diff -ru b/src/preferences/screen/ScreenWindow.h c2/src/preferences/screen/Scree
  			status_t		_WriteVesaModeFile(const screen_mode& mode) const;
  			bool			_IsVesa() const { return fIsVesa; }
  
-@@ -95,6 +98,8 @@
+@@ -100,6 +103,8 @@ private:
  			BMenuField*		fUseLaptopPanelField;
  			BPopUpMenu*		fTVStandardMenu;
  			BMenuField*		fTVStandardField;
@@ -362,10 +356,11 @@ diff -ru b/src/preferences/screen/ScreenWindow.h c2/src/preferences/screen/Scree
  
  			BSlider*		fBrightnessSlider;
  
-diff -ru b/src/servers/app/Desktop.cpp c2/src/servers/app/Desktop.cpp
---- b/src/servers/app/Desktop.cpp	2026-10-09 23:11:38
-+++ c2/src/servers/app/Desktop.cpp	2026-10-10 13:11:18
-@@ -32,6 +32,7 @@
+diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
+index 9358076bee8..053564c6e59 100644
+--- a/src/servers/app/Desktop.cpp
++++ b/src/servers/app/Desktop.cpp
+@@ -33,6 +33,7 @@
  #include <debugger.h>
  #include <DirectWindow.h>
  #include <Entry.h>
@@ -373,7 +368,7 @@ diff -ru b/src/servers/app/Desktop.cpp c2/src/servers/app/Desktop.cpp
  #include <FindDirectory.h>
  #include <Message.h>
  #include <MessageFilter.h>
-@@ -532,6 +533,25 @@
+@@ -548,6 +549,25 @@ Desktop::_AutomaticUIScale(Screen* screen)
  }
  
  
@@ -399,7 +394,7 @@ diff -ru b/src/servers/app/Desktop.cpp c2/src/servers/app/Desktop.cpp
  status_t
  Desktop::Init()
  {
-@@ -586,10 +606,14 @@
+@@ -638,10 +658,14 @@ Desktop::Init()
  			HWInterface()->SetBrightness(stored->brightness);
  	}
  
@@ -418,10 +413,11 @@ diff -ru b/src/servers/app/Desktop.cpp c2/src/servers/app/Desktop.cpp
  		gScreenManager->Lock();
  		Screen* screen = gScreenManager->ScreenAt(0);
  		if (screen != NULL)
-diff -ru b/src/servers/app/Desktop.h c2/src/servers/app/Desktop.h
---- b/src/servers/app/Desktop.h	2026-10-09 23:09:10
-+++ c2/src/servers/app/Desktop.h	2026-10-10 13:11:18
-@@ -277,6 +277,7 @@
+diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
+index 3be51c36264..33f68c85c7f 100644
+--- a/src/servers/app/Desktop.h
++++ b/src/servers/app/Desktop.h
+@@ -297,6 +297,7 @@ private:
  			void				_FlushPendingColors();
  
  	static	float				_AutomaticUIScale(Screen* screen);

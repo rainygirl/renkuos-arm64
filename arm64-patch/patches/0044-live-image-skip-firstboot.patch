@@ -27,10 +27,10 @@ needed, the `run` job's existing `file_exists` check does the rest, and
 the live medium now goes straight to the desktop on every boot.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 71cb51ab..5f81fe79 100644
+index 4c462080181..3e781889367 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -183,6 +183,22 @@ if $(RENKU_LIVE_BUILD) = 1 {
+@@ -185,6 +185,22 @@ if $(RENKU_LIVE_BUILD) = 1 {
  		}
  	}
  	DESKBAR_APPLICATIONS = $(filteredDeskbarApps) ;
@@ -51,5 +51,5 @@ index 71cb51ab..5f81fe79 100644
 +	}
 +	SYSTEM_BIN = $(filteredSystemBin) ;
  }
-
+ 
  DESKBAR_DESKTOP_APPLETS =

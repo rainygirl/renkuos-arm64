@@ -14,13 +14,13 @@ Installer`, so dropping the binary here is enough on its own to stop that
 shortcut from appearing too -- no change needed there.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 9c6fd187..71cb51ab 100644
+index f697b55d91f..4c462080181 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -160,6 +160,31 @@ DESKBAR_APPLICATIONS =
+@@ -162,6 +162,31 @@ DESKBAR_APPLICATIONS =
  	Terminal
  ;
-
+ 
 +# The live medium (RENKU_LIVE_BUILD=1, set by build-renku-arm64-iso.sh) is
 +# meant to be run straight off the medium, never installed from -- that is
 +# what the separate USB install medium is for. Installer has nothing to do

@@ -75,7 +75,7 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   # A partial download of a different release cannot be resumed.
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part"
   echo "$latest" > "$ISO.part.tag"
-  log "Downloading the RenkuOS live image ${latest:+($latest) }(~310MB)"
+  log "Downloading the RenkuOS live image${latest:+ ($latest)}"
   if curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL"; then
     mv "$ISO.part" "$ISO"
     rm -f "$ISO.part.tag" "$OVERLAY"   # the overlay is bound to the old ISO

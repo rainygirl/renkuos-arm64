@@ -29,20 +29,15 @@ Upstream: https://github.com/RenkuOS/Source (branch fork-io-context-oom, PR pend
  1 file changed, 4 insertions(+)
 
 diff --git a/src/system/kernel/fs/vfs.cpp b/src/system/kernel/fs/vfs.cpp
-index 2fad5000e9..9688511b94 100644
+index 58de3190846..c8624a6fc5c 100644
 --- a/src/system/kernel/fs/vfs.cpp
 +++ b/src/system/kernel/fs/vfs.cpp
-@@ -5047,6 +5047,10 @@ vfs_new_io_context(const io_context* parentContext, bool purgeCloseOnExec)
- 		tableSize = DEFAULT_FD_TABLE_SIZE;
+@@ -5055,6 +5055,8 @@ vfs_new_io_context(const io_context* parentContext, bool purgeCloseOnExec)
  
  	if (vfs_resize_fd_table(context, tableSize) != B_OK) {
-+		// contextLocker holds the lock inside the context; release it before
-+		// the context goes, or its destructor unlocks freed memory.
-+		contextLocker.Unlock();
+ 		contextLocker.Unlock();
++		// The context's lock goes with it.
 +		rw_lock_destroy(&context->lock);
  		free(context);
  		return NULL;
  	}
--- 
-2.45.0
-

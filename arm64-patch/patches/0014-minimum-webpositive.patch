@@ -1,99 +1,75 @@
 Subject: [PATCH] minimum arm64: ship WebPositive
 
-WebPositive is not compiled here: `src/apps/webpositive/Jamfile` only
-builds it when `haikuwebkit_devel` is available, and turning that build
-feature on means linking this tree against a full browser engine, which is
-a different undertaking from packaging one. Instead this adds the already
-prebuilt `webpositive` package straight to the image, the same way 0012
-adds prebuilt curl/wget/tar/gzip rather than building them from source.
+The minimum profile left WebPositive out. RenkuOS/Source builds it for
+arm64 since 78e50dd3c4, against HaikuWebKit from the RenkuPorts
+repository, but only adds it to the release and nightly profiles. This
+adds it to the minimum one on arm64 too, together with sqlite (its cookie
+jar and web storage), dav1d and libavif1.0 (AV1/AVIF image decoding) and
+noto_sans_cjk_kr (without it Korean/Japanese/Chinese draw as empty boxes),
+all from the arm64 repositories.
 
-webpositive needs haikuwebkit (the engine) at runtime, sqlite3 (its cookie
-jar and web storage), dav1d and libavif1.0 (AV1/AVIF image decoding), and
-noto_sans_cjk_kr (without it Korean/Japanese/Chinese draw as empty boxes).
-None of the five are on HaikuPorts for arm64, so -- like curl/wget/tar/gzip
--- they are declared in the arm64 repository list and expected to be
-staged into the generated directory's download/ before the build; the
-hpkg files are in ../packages/, and add-media-arm64.sh copies them there.
+Also pins lcms 2.20 from RenkuPorts: haikuwebkit-1.10.0-6 needs
+lib:liblcms2>=2.0.20, and the HaikuPorts arm64 repository has lcms 2.19.1
+only, so the image's dependency resolution failed. And raises the arm64
+minimum image from the default 300 MB to 450 MB: WebKit brings mesa and
+llvm12_libs with it.
 
-haikuwebkit_devel is deliberately not listed: nothing in this image links
-against it, only the base haikuwebkit runtime it depends on.
-
-Also declares openssl3 and openssl3_devel, which turned out not to be
-declared anywhere despite 0008 already listing openssl3 in
-AddHaikuImageSystemPackages for the root-certificate fix. That worked only
-by accident, carried by a hpkg that had been placed in some earlier build's
-download/ by hand and never captured in a patch: AddRepositoryPackage
-silently drops any package with no matching file under HAIKU_NO_DOWNLOADS=1
-rather than failing the build, so the gap went unnoticed until haikuwebkit
-needed lib:libcrypto and the dependency solver had nothing to offer it.
-curl and wget need it too (lib:libssl); their own patch (0012) happened to
-predate anyone building with HAIKU_NO_DOWNLOADS=1 and a clean download/, so
-the gap is fixed here instead, where it first became impossible to miss.
+Earlier versions of this patch shipped a prebuilt webpositive and
+haikuwebkit 1.10.0-3 from ../packages/ instead.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 4ca8982340..23f41581f7 100644
+index c5a7c15df4d..39625875777 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -209,6 +209,23 @@ rule DefineDefaultBuildProfiles
+@@ -239,6 +239,25 @@ rule DefineDefaultBuildProfiles
  					wget
  					;
  			}
 +
-+			# WebPositive itself, and the packages it needs that HaikuPorts does
-+			# not publish for arm64: HaikuWebKit, sqlite3 (its cookie jar and
-+			# web storage), dav1d and libavif1.0 (AV1/AVIF image decoding), and
-+			# CJK glyphs, without which Korean/Japanese/Chinese draw as boxes.
-+			# All are prebuilt for arm64 and published in RENKU Apps -- webkit
-+			# is a full browser engine, not something this build compiles.
++			# WebPositive: built from this tree against HaikuWebKit from the
++			# RenkuPorts repository, as the release and nightly profiles do,
++			# with sqlite (its cookie jar and web storage), dav1d and
++			# libavif1.0 (AV1/AVIF images) and CJK glyphs, without which
++			# Korean/Japanese/Chinese draw as boxes.
 +			if $(TARGET_PACKAGING_ARCH) = arm64 {
++				# WebKit brings mesa and llvm12_libs: more than the default
++				# 300 MB image holds.
++				HAIKU_IMAGE_SIZE ?= 450 ;
++				AddOptionalHaikuImagePackages WebPositive ;
 +				AddHaikuImageSystemPackages
 +					dav1d
 +					haikuwebkit
 +					libavif1.0
 +					noto_sans_cjk_kr
-+					sqlite3
-+					webpositive
++					sqlite
 +					;
 +			}
  		}
  
  		case "test-*" : {
-diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index a702c4a83c..fecbe51d03 100644
---- a/build/jam/repositories/HaikuPorts/arm64
-+++ b/build/jam/repositories/HaikuPorts/arm64
-@@ -6,9 +6,18 @@ RemotePackageRepository HaikuPorts
- 	ca_root_certificates-2025_12_02-1
- 	haikuporter-0_bootstrap-1
- 	noto-20170202_bootstrap-7
-+	noto_sans_cjk_kr-2.004-1
- 	:
- 	# repository architecture packages
- 	# primary architecture (arm64)
-+	# Not on HaikuPorts for arm64 either (see the curl/wget note below): TLS
-+	# for curl, wget and HaikuWebKit alike. Also what lets openssl3's own
-+	# AddHaikuImageSystemPackages entry in DefaultBuildProfiles resolve --
-+	# without a hpkg here HAIKU_NO_DOWNLOADS=1 drops it from the local
-+	# repository index silently, and every https request, pkgman's included,
-+	# fails much later with "certificate verify failed".
-+	openssl3-3.5.4-1
-+	openssl3_devel-3.5.4-1
- 	bash-5.3_bootstrap-1
- 	binutils-2.41_2026_03_10_bootstrap-1
- 	bison-3.8.2_bootstrap-1
-@@ -53,6 +62,15 @@ RemotePackageRepository HaikuPorts
- 	gzip-1.13-1
- 	tar-1.35-1
- 	wget-1.24.5-1
-+	# WebPositive and its remaining runtime dependencies -- also not on
-+	# HaikuPorts for arm64. webpositive is prebuilt (this tree is not asked
-+	# to compile a browser engine); haikuwebkit_devel is deliberately not
-+	# listed, since nothing here links against it.
-+	dav1d-1.4.3-1
-+	haikuwebkit-1.10.0-3
-+	libavif1.0-1.1.1-1
-+	sqlite3-3.50.4-1
-+	webpositive-r1~beta6_hrev99000_dirty-1
- 	:
- 	# source packages
- 	bash
+diff --git a/build/jam/repositories/RenkuPorts/arm64 b/build/jam/repositories/RenkuPorts/arm64
+index 9fc8ee9675b..7b92cbf599d 100644
+--- a/build/jam/repositories/RenkuPorts/arm64
++++ b/build/jam/repositories/RenkuPorts/arm64
+@@ -13,6 +13,9 @@ RemotePackageRepository RenkuPorts
+ 	glu_devel-9.0.0-8
+ 	haikuwebkit-1.10.0-6
+ 	haikuwebkit_devel-1.10.0-6
++	# haikuwebkit-1.10.0-6 needs lib:liblcms2>=2.0.20; the HaikuPorts arm64
++	# repository has lcms 2.19.1 only.
++	lcms-2.20-1
+ 	libexecinfo-1.1-6
+ 	libgpg_error-1.61-2
+ 	llvm12_libs-12.0.1-8
+diff --git a/build/jam/repositories/RenkuPorts/arm64.sha256 b/build/jam/repositories/RenkuPorts/arm64.sha256
+index cb210af809c..e9f5d858661 100644
+--- a/build/jam/repositories/RenkuPorts/arm64.sha256
++++ b/build/jam/repositories/RenkuPorts/arm64.sha256
+@@ -5,6 +5,7 @@ b71fe8a8873985a06688419b23fe61479256490c1017c2c962d62ac8a7fa89d7  glu-9.0.0-8-ar
+ 9aeea45b256fc7c3b5c652c45f367ff851520d2092e75f9427bca6c6fdf5ab8f  glu_devel-9.0.0-8-arm64.hpkg
+ 99450366c9f98106e12926fe4bd437cbdfc0a18da94d94edf6eda77e030d893c  haikuwebkit-1.10.0-6-arm64.hpkg
+ cd8e700b8d049188431cda76327868a754b9c41640653b687ea6cfbe2ca32a2d  haikuwebkit_devel-1.10.0-6-arm64.hpkg
++55bf671869ce5b2b46cedf3bd0e17e6781248dc016f67bf51eee7a86eb4c2cab  lcms-2.20-1-arm64.hpkg
+ fbc903225e39cb8ca10651e39bbb2a0a9ad797f591ab98b29544ce2aa1b845d6  libexecinfo-1.1-6-arm64.hpkg
+ f5c5d24b7d58f1405dfb9dc90772eaf4253b380fce85d60385378b8e40a4fb70  libgpg_error-1.61-2-arm64.hpkg
+ 8403f6912f1d32bdddaf6589248abb4f98a9edfe483cf2994a650db2d64796d2  llvm12_libs-12.0.1-8-arm64.hpkg

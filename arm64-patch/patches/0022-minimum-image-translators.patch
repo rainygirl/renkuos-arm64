@@ -23,9 +23,10 @@ Vendor is "Haiku Project", as this build's local repository requires (see
 0020).
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index 0b0a8e1f0ee..9b58af3e4e5 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -249,6 +249,19 @@
+@@ -277,6 +277,19 @@ rule DefineDefaultBuildProfiles
  					rappmarket
  					;
  			}
@@ -46,15 +47,16 @@ diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
  
  		case "test-*" : {
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
+index 5a83cc09555..633648d36fc 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
-@@ -74,6 +74,9 @@
- 	openssh-10.4p1-1
- 	# R AppMarket -- published in RENKU Apps, same as curl/gzip/tar/wget above.
+@@ -353,6 +353,9 @@ RemotePackageRepository HaikuPorts
+ 	zstd_devel-1.5.7-1
+ 	# R AppMarket -- published in RENKU Apps, staged from arm64-patch/packages.
  	rappmarket-1.0.0-4
 +	# The image translators, prebuilt against haikuwebkit's libjpeg-turbo,
 +	# libpng and libwebp and libavif1.0's libavif (see DefaultBuildProfiles).
 +	renku_imagetranslators-1.0.0-1
  	:
  	# source packages
- 	bash
+ 	zlib

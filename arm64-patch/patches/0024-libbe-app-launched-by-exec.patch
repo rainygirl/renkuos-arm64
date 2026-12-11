@@ -19,10 +19,10 @@ port CompleteRegistration() reports -- and post B_ARGV_RECEIVED and
 B_READY_TO_RUN to ourselves, as an app that was not pre-registered does.
 
 diff --git a/src/kits/app/Application.cpp b/src/kits/app/Application.cpp
-index 8620dbdcc8..6e5ef3d949 100644
+index 4812f6f474e..3b25789bdc4 100644
 --- a/src/kits/app/Application.cpp
 +++ b/src/kits/app/Application.cpp
-@@ -433,7 +433,17 @@ BApplication::_InitData(const char* signature, bool initGUI, status_t* _error)
+@@ -434,7 +434,17 @@ BApplication::_InitData(const char* signature, bool initGUI, status_t* _error)
  		// we are pre-registered => the app info has been filled in
  		// Check whether we need to replace the looper port with a port
  		// created by the roster.
@@ -41,7 +41,7 @@ index 8620dbdcc8..6e5ef3d949 100644
  			delete_port(fMsgPort);
  			fMsgPort = appInfo.port;
  		} else
-@@ -444,6 +454,17 @@ BApplication::_InitData(const char* signature, bool initGUI, status_t* _error)
+@@ -445,6 +455,17 @@ BApplication::_InitData(const char* signature, bool initGUI, status_t* _error)
  		// complete the registration
  		fInitError = BRoster::Private().CompleteRegistration(team, thread,
  						appInfo.port);
