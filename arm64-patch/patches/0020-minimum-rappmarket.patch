@@ -18,10 +18,10 @@ pkgman.rainygirl.com, just with REPO_VENDOR set to "Haiku Project" for
 this one copy -- same binary, different vendor metadata only.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 954d8dd031..9768582ca5 100644
+index a27e4be199c..0b0a8e1f0ee 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -240,6 +240,15 @@ rule DefineDefaultBuildProfiles
+@@ -268,6 +268,15 @@ rule DefineDefaultBuildProfiles
  					openssh
  					;
  			}
@@ -38,15 +38,15 @@ index 954d8dd031..9768582ca5 100644
  
  		case "test-*" : {
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index 9b34d41ea3..9db7e59bf0 100644
+index a0646ba9e36..5a83cc09555 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
-@@ -72,6 +72,8 @@ RemotePackageRepository HaikuPorts
- 	sqlite3-3.50.4-1
- 	webpositive-r1~beta6_hrev99000_dirty-1
- 	openssh-10.4p1-1
-+	# R AppMarket -- published in RENKU Apps, same as curl/gzip/tar/wget above.
+@@ -351,6 +351,8 @@ RemotePackageRepository HaikuPorts
+ 	zstd-1.5.7-1
+ 	zstd_bin-1.5.7-1
+ 	zstd_devel-1.5.7-1
++	# R AppMarket -- published in RENKU Apps, staged from arm64-patch/packages.
 +	rappmarket-1.0.0-4
  	:
  	# source packages
- 	bash
+ 	zlib

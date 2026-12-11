@@ -58,6 +58,9 @@
 static IMP gSetContentSize, gSetContentAspectRatio, gUpdateUIInfoLocked, gViewFrame,
     gScreenFrame;
 static NSSize gSize;
+// QEMU 11 and later multiply the view's size by the backing scale factor
+// to get the guest's pixels (QEMU_NOTCH_POINTS=1): propose points there.
+static BOOL gPoints;
 static __thread int gInUIInfo;
 static QNOverlay* gOverlay;
 static NSView* gView;
@@ -158,17 +161,24 @@ static BOOL Proposing(NSWindow* window) {
     return gInUIInfo > 0 && gSize.width > 0 && IsOverlay(window);
 }
 
+static NSSize ProposedSize(NSWindow* window) {
+    if (!gPoints)
+        return gSize;
+    CGFloat scale = window.backingScaleFactor > 0 ? window.backingScaleFactor : 1;
+    return NSMakeSize(gSize.width / scale, gSize.height / scale);
+}
+
 static NSRect ViewFrame(NSView* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, _cmd);
     if (Proposing(self.window))
-        frame.size = gSize;
+        frame.size = ProposedSize(self.window);
     return frame;
 }
 
 static NSRect ScreenFrameOverride(NSScreen* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gScreenFrame)(self, _cmd);
     if (gOverlay != nil && Proposing(gOverlay) && self == gOverlay.screen)
-        frame.size = gSize;
+        frame.size = ProposedSize(gOverlay);
     return frame;
 }
 
@@ -249,6 +259,8 @@ __attribute__((constructor)) static void Init(void) {
     int w = 0, h = 0;
     if (panel != NULL && sscanf(panel, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
         gSize = NSMakeSize(w, h);
+    const char* points = getenv("QEMU_NOTCH_POINTS");
+    gPoints = points != NULL && strcmp(points, "1") == 0;
 
     Class view = objc_getClass("QemuCocoaView");
     Method update = view ? class_getInstanceMethod(view, @selector(updateUIInfoLocked)) : NULL;

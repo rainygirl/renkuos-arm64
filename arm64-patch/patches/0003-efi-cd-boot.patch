@@ -21,7 +21,7 @@ assembly and the BIOS boot CD, and neither builds on arm64. Boot the raw
 .image / .mmc medium instead and run the Installer from there, onto a
 separate disk - see ../README.md.
 diff --git a/build/jam/images/HaikuCD b/build/jam/images/HaikuCD
-index a09dcc1d16..883250df43 100644
+index a09dcc1d167..883250df43d 100644
 --- a/build/jam/images/HaikuCD
 +++ b/build/jam/images/HaikuCD
 @@ -64,7 +64,13 @@ rule _BuildHaikuCD haikuCD : bootFloppy
@@ -40,7 +40,7 @@ index a09dcc1d16..883250df43 100644
  Depends haiku-cd : $(HAIKU_CD) ;
  
 diff --git a/build/scripts/build_haiku_image b/build/scripts/build_haiku_image
-index af227dbe6c..7f275c470c 100755
+index af227dbe6c7..7f275c470c0 100755
 --- a/build/scripts/build_haiku_image
 +++ b/build/scripts/build_haiku_image
 @@ -392,8 +392,16 @@ if [ $isCD ]; then

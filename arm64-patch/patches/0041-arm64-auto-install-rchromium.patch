@@ -32,10 +32,10 @@ or not, so a script dropped in there gets exactly one try, ever, with no
 way to retry a transient failure.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 7d742c66..9c6fd187 100644
+index 057c638bbeb..f697b55d91f 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -490,3 +490,12 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+@@ -494,3 +494,12 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
  	AddFilesToHaikuImage system settings package-repositories
  		: $(renkuApps) : "RENKU Apps" ;
  }
@@ -49,13 +49,13 @@ index 7d742c66..9c6fd187 100644
 +	AddFilesToHaikuImage system boot : $(renkuInstallRChromium) ;
 +}
 diff --git a/data/launch/user b/data/launch/user
-index b0ef5602..7cef7f2c 100644
+index b0ef560292e..7cef7f2c2b4 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -52,6 +52,21 @@ target desktop {
  		requires x-vnd.Be-TSKB
  	}
-
+ 
 +	job renku-install-rchromium {
 +		# Only on a real install (never the live/install medium itself,
 +		# where the write area is far too small for a browser package),
@@ -76,7 +76,7 @@ index b0ef5602..7cef7f2c 100644
  		if {
 diff --git a/data/system/boot/renku-install-rchromium b/data/system/boot/renku-install-rchromium
 new file mode 100755
-index 00000000..eec98f42
+index 00000000000..eec98f42432
 --- /dev/null
 +++ b/data/system/boot/renku-install-rchromium
 @@ -0,0 +1,13 @@

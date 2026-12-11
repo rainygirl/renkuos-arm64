@@ -61,7 +61,7 @@ anything this port's own patches touch -- it can affect any Haiku boot
 activation. Worth upstreaming once confirmed fixed here.
 
 diff --git a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
-index 255f817b26..b8ab3442ef 100644
+index 255f817b26a..b8ab3442ef3 100644
 --- a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
 +++ b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
 @@ -295,6 +295,24 @@ packagefs_io(fs_volume* fsVolume, fs_vnode* fsNode, void* cookie,

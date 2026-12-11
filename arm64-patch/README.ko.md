@@ -68,31 +68,31 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 
 | 패치 | 무엇이 잘못돼 있었나 |
 | --- | --- |
-| `0005-arm64-pl031-rtc` | 매 부팅마다 시계가 1970년에서 시작해(PL031을 읽지 않음) 어떤 TLS 인증서도 유효하지 않았습니다. haiku-rwebpositive-arm64에서 가져와 맞췄습니다. 예전에는 PSCI 재부팅/전원 끄기도 넣었지만, RenkuOS/Source에 024aeb68a7부터 들어 있어 그 부분은 뺐습니다. 그 뒤 한 번 더 다시 만들었는데, 업스트림의 `2fe0ded501`이 같은 구조체의 똑같은 자리에 관련 없는 필드(`cacheable_memory_range`)를 추가했기 때문입니다 -- 같은 수정, 새 맥락일 뿐, `pl031_rtc`가 이제 그 바로 앞자리에 들어갑니다. |
+| *(0005 폐기)* | `0005-arm64-pl031-rtc`: upstream `43d7d0bbf5`(EFI에서 시계 읽기)가 같은 문제를 해결. |
 | `0006-arm64-rchromium-fixes` | R Chromium에 필요한 커널·runtime_loader 수정이 별도 시스템 패키지에만 있었고, 그 패키지에는 미디어 스택이 없었습니다. 이제 이 이미지의 `haiku` 패키지에 들어 있고 `haiku_rchromium_fixes`를 제공합니다. TLS descriptor resolver는 ABI에 필요한 SIMD 전체 상태를 보존하고, relocation 인자는 이미지 언로드 때 해제됩니다. |
 | `0007-app-server-layer-text` | haiku-rwebpositive-arm64의 수정: app_server 레이어 안 텍스트 경계. 예전에는 VMSAv8TranslationMap::Query의 페이지 테이블 조회 수정도 넣었지만, RenkuOS/Source에 b71ca76473부터 들어 있어 그 부분은 뺐습니다. |
 | `0008-minimum-image-certs-and-repos` | 루트 인증서가 없었고, arm64에 존재하지 않는 HaikuPorts 저장소 설정이 있었으며, Haiku 자체 저장소의 더 새 `haiku` 패키지가 `pkgman update` 때 이 패치된 패키지를 덮어쓰게 돼 있었습니다. 이제 인증서가 들어가고 대신 RENKU Apps 저장소가 미리 설정됩니다. |
-| `0009-arm64-zstd-feature` | packagefs가 zstd 패키지를 읽지 못했습니다. HaikuPorts 패키지 전부(인증서 포함)가 zstd입니다. `packages/`의 세 패키지가 필요합니다. |
-| `0010-media-recorder-start-producer` | 녹음 앱이 사운드카드에 연결은 되지만 버퍼를 하나도 받지 못했습니다. BMediaRecorder가 생산자를 시작하지 않았습니다. |
+| *(0009 폐기)* | `0009-arm64-zstd-feature`: upstream arm64 저장소가 zstd를 직접 제공. |
+| *(0010 폐기)* | `0010-media-recorder-start-producer`: upstream `fe463c423e`와 같은 수정. |
 | `0011-app-server-cjk-fallbacks` | "Noto Sans CJK JP"라는 글꼴이 없으면 한국어·일본어·중국어가 네모로 나왔는데, arm64에서는 그 글꼴을 설치할 수 없습니다. |
 | `0012-minimum-cli-tools` | 새로 설치한 게스트는 pkgman 말고는 아무것도 받을 수 없었습니다. curl·wget·tar·gzip·grep·sed·python 이 없고 bash 에는 `/dev/tcp` 가 없습니다. grep·less·sed(부트스트랩 패키지)와 curl·wget·tar·gzip(pkgman-repo `scripts/cross-arm64-cli.sh` 로 크로스 빌드, hpkg 는 `packages/`)을 넣습니다. `HAIKU_NO_DOWNLOADS=1` 로 빌드합니다. |
 | `0013-kernel-sock-nonblock` | `socket(SOCK_NONBLOCK)` 이 fd 에만 O_NONBLOCK 을 표시하고 소켓은 차단 모드로 남겼습니다. curl 은 매번 서버의 유휴 제한(30~400초)까지 `recv()` 에서 기다렸습니다. 이제 `fcntl(F_SETFL)` 처럼 스택에도 알립니다. |
 | `0014-minimum-webpositive` | WebPositive가 이미지에 아예 없었습니다: `@minimum-mmc`는 절대 빌드하지 않고(브라우저 엔진 전체를 링크해야 하는 `haikuwebkit_devel`이 필요), `@minimum-anyboot`도 같은 정의를 물려받습니다. 0012가 curl/wget을 컴파일 대신 미리 빌드된 걸로 넣듯, 이미 빌드된 `webpositive` 패키지를 그대로 넣습니다. `packages/`의 `haikuwebkit`, `sqlite3`, `dav1d`, `libavif1.0`, `noto_sans_cjk_kr`도 함께 필요합니다. 또한 arm64 저장소 목록에 `openssl3`/`openssl3_devel`을 선언하는데, 이게 통째로 빠져 있었습니다: 0008이 이미 `AddHaikuImageSystemPackages`에 `openssl3`을 넣지만, 매칭되는 저장소 항목이 한 번도 선언된 적이 없어서 `HAIKU_NO_DOWNLOADS=1`에서 `AddRepositoryPackage`가 아무 에러 없이 조용히 빠뜨렸고 -- 로컬 인덱스에 그냥 없는 것뿐 -- 의존성 solver가 `haikuwebkit`의 `lib:libcrypto` 요구를 채울 게 없었습니다. 지금까지 됐던 건 어느 예전 빌드의 `download/`에 누군가 손으로 hpkg를 넣어뒀던 게 패치로 한 번도 캡처되지 않은 채 남아있었기 때문입니다. |
 | `0015-arm64-webpositive-icu-data` | WebPositive가 실제 텍스트 레이아웃이 필요한 페이지(구글 홈페이지 등)를 열면 바로 죽었습니다: `WTF::TextBreakIteratorICU` 생성자가 ICU의 `ubrk_open()`이 실패하면 `RELEASE_ASSERT`를 겁니다. 빈/루트 로케일로도 실패했습니다. 원인: arm64의 부트스트랩 프로파일 `icu74` 패키지가 담고 있는 `libicudata.so.74`가 약 130KB짜리 스텁이라서, WebKit의 텍스트 분리에 필요한 약 30MB짜리 데이터셋이 빠져 있습니다 -- 그 전체 데이터셋은 `data/icu/74.1/icudt74l.dat`로 패키지 안에 같이 들어있지만 아무도 안 씁니다. 수정: `data/system/boot/SetupEnvironment`가 arm64에서 `ICU_DATA`를 그 경로로 export합니다 -- ICU 자체가 공식 지원하는 대체 경로 지정 방법입니다. |
 | `0016-arm64-openssh` | arm64에는 `ssh`/`sshd`가 아예 없었습니다 -- HaikuPorts의 진짜(부트스트랩 아닌) arm64 저장소 자체가 비어있습니다. `packages/openssh-10.4p1-1-arm64.hpkg`는 0012의 curl/wget과 같은 방식으로, HaikuPorts 자체의 net-misc/openssh 패치셋을 써서 크로스 빌드했습니다. libedit은 뺐습니다(arm64 패키지 목록에 없고, sftp 줄 편집 기능에만 쓰임). `data/launch/sshd`(job/service 쌍, `data/system/boot/SshdKeygen`이 먼저 호스트 키를 만든 뒤)로 부팅 시 시작하며, 둘 다 `build/jam/packages/Haiku`에 새로 등록했습니다 -- `SetupEnvironment`/`data/launch/system`/`user`와 마찬가지로, `data/` 밑의 파일이 실제로 이미지에 들어가는 유일한 방법입니다. 서비스는 `launch`로 직접이 아니라 `/bin/sh -c "sshd -D"`로 감싸서 실행합니다 -- 취향이 아니라 실패를 겪어서 정해졌습니다: 직접 launch하면 sshd 자신의 디버그 로그엔 listening 중이라고 나오는데도 모든 연결을 거부하고, `sh -c` 한 겹만 거치면 매번 제대로 됩니다. launch_daemon 내부까지 원인을 찾지는 못했습니다. |
-| `0017-tcp-timer-teardown` | 재전송 타이머가 이미 실행 중일 때 TCP 엔드포인트를 지우면 커널 패닉이 났습니다(`TCPEndpoint::_RetransmitTimer`에서 `_mutex_lock(): using uninitialized lock`, "net timer" 스레드). 소멸자가 타이머 훅을 기다리기 전에 엔드포인트의 락을 없앴기 때문입니다. 이제 엔드포인트에 표시를 하고 락을 푼 뒤 훅이 끝나기를 기다리고, 락은 마지막에 없앱니다. 업스트림 Haiku에도 같은 경합이 있습니다. 릴리스 커널에서는 드러나지 않고, 이 이미지의 KDEBUG 커널에서는 패닉이 납니다. 표시는 `FLAG_DELETING = 0x2000`입니다. RenkuOS/Source가 그 사이 0x800과 0x1000을 다른 플래그에 썼습니다. |
+| *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
 | *(0018 폐기)* | `0018-tcp-spawn-unbound`는 `_Spawn()` 패닉(`bound endpoint ... not in hash!`)을 고쳤는데, 지금은 업스트림의 `96d06c2e46`("tcp: _Spawn() resets local address", 메인라인 Haiku에서 체리픽)가 똑같이 고쳐줍니다 -- 완전히 같은 한 줄짜리 수정, 같은 파일, 같은 자리. 0005/0007처럼 빈 채로 남기지 않고 통째로 없앴습니다: 더 이상 이 프로젝트만의 것이 아니기 때문입니다. 번호가 비는 건 의도한 것이고, 뒤 번호를 전부 당기지는 않았습니다. |
-| `0019-net-notifications-keep-loaded` | 부팅이 교착될 수 있었습니다. net_server가 네트워크 알림 모듈을 내리면서 모듈 락을 쥔 채 `unregister_generic_syscall()`에서 진행 중인 `net_notifications_control()` 호출을 기다렸습니다. 그 호출(launch_daemon의 리스너 추가)은 `FirstAdded()` -> `get_module()`에서 같은 모듈 락을 기다리고 있었습니다. 이제 모듈은 `B_KEEP_LOADED`이고, `FirstAdded()`/`LastRemoved()`는 `get_module()`/`put_module()`을 부르지 않습니다. x86_64 부팅 14회 중 1회 발생했습니다. |
+| *(0019 폐기)* | `0019-net-notifications-keep-loaded`: upstream에 같은 변경. |
 | `0020-minimum-rappmarket` | R AppMarket(창 하나로 등록된 각 pkgman 저장소의 모든 앱을 찾아보고 설치)을 쓰려면 먼저 손으로 `pkgman install`부터 해야 했습니다 -- RENKU Apps의 나머지를 설치하는 데 가장 먼저 필요한 바로 그 앱인데도요. 0012/0016이 빌드된 curl/openssh를 올리는 것과 같은 방식으로 패키지를 올립니다: `packages/rappmarket-1.0.0-4-arm64.hpkg`를 arm64 저장소 목록과 `AddHaikuImageSystemPackages`에 선언했습니다. |
-| `0021-arm64-libroot-swap-float` | `__swap_float`/`__swap_double`(`B_HOST_TO_BENDIAN_FLOAT` 등)의 `fmov` 피연산자 순서가 반대라 엉뚱한 값을 돌려줬습니다: `__swap_float(1599.0f)`가 `00e0c744`가 아니라 `a73ef000`. 모든 이미지 트랜슬레이터가 비트맵 헤더의 bounds를 이것으로 쓰기 때문에 BBitmapStream이 엉뚱한 크기의 비트맵을 만들고 넘치게 썼습니다 -- JPEG 배경화면을 그리던 Tracker와 JPEG를 열던 ShowImage가 죽었습니다. 고친 명령을 게스트에서 float, double, 왕복으로 확인했습니다. |
+| *(0021 폐기)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc`와 같은 수정. |
 | `0022-minimum-image-translators` | minimum 프로필에는 STXTTranslator 하나뿐이라 ShowImage가 아무것도 열지 못했고 Backgrounds에서 고른 JPEG도 그려지지 않았습니다. `packages/renku_imagetranslators-1.0.0-1-arm64.hpkg`(AVIF, BMP, GIF, HVIF, ICO, JPEG, PCX, PNG, PPM, PSD, RAW, RTF, SGI, TGA, WebP, WonderBrush)를 추가합니다. arm64 HaikuPorts에 libjpeg/libpng/libwebp/libavif -devel 패키지가 없어 미리 빌드했고, 이미지에 이미 있는 haikuwebkit과 libavif1.0의 라이브러리에 링크합니다. 빌드 방법: `imagetranslators/`. |
-| `0023-arm64-kernel-empty-translation-map` | `fork()`가 실패하면 시스템이 패닉했습니다. 사용자 `VMSAv8TranslationMap`은 첫 `Map()` 때 페이지 테이블을 만드는데, 그 전에 지워지면(메모리 부족으로 `fork_team()`이 포기할 때) `fPageTable`이 0인데도 소멸자가 해제하려고 물리 페이지 0을 훑었습니다(`fork_team`에서 부른 `~VMSAv8TranslationMap`에서 `unhandled page fault in kernel space at 0xffffff0000000000`). 4GB VM에서 메모리가 부족할 때 sshd와 R Chromium에서 두 번 일어났습니다. |
+| *(0023 폐기)* | `0023-arm64-kernel-empty-translation-map`: upstream에 같은 변경. |
 | `0024-libbe-app-launched-by-exec` | 스크립트가 `exec()`로 실행하는 앱(R Chromium, 웹앱 런처)이 CPU 코어 하나를 계속 썼습니다. roster가 실행한 팀의 루퍼 포트를 만들어 주는데 `exec()`가 그 팀의 포트를 지우고, `BApplication`은 지워진 포트를 그대로 받아 써서 `task_looper()`가 `B_BAD_PORT_ID`로 공회전했습니다. 시작 메시지도 같이 사라져 `ReadyToRun()`도 불리지 않았습니다(이렇게 실행한 DeskCalc는 창이 뜨지 않음). 이제 roster의 포트가 살아 있고 그 팀 소유일 때만 받아 쓰고, 아니면 자기 포트를 쓰면서 `B_ARGV_RECEIVED`와 `B_READY_TO_RUN`을 스스로 보냅니다. |
-| `0025-usb-disk-recover-after-timeout` | VM이 `PANIC: last transaction (853) still open!`으로 커널 디버거에 멈췄습니다. USB 디스크 전송이 10초를 넘기면(호스트가 백그라운드이거나 바빠서 QEMU를 돌리지 못하는 동안 게스트 시계는 계속 감) Bulk-Only 리셋 없이 취소되었고, 장치가 그 뒤 모든 명령에 Stall로 답했으며, 블록 읽기/쓰기는 재시도하지 않아 BFS가 로그를 쓰지 못했습니다. 이제 실패한 전송 뒤에는 항상 리셋하고 READ/WRITE를 네 번까지 재시도합니다. |
-| `0026-vm-free-shadowed-modified-pages` | 메모리가 부족할 때 sshd의 `exec()`에서 `ASSERT FAILED (vm_page.cpp:3172): (page->State() != PAGE_STATE_MODIFIED)`로 VM이 커널 디버거에 멈췄습니다. 업스트림의 장치별 modified 큐 도입 뒤로 MODIFIED 페이지는 캐시에서 빠진 다음에는 해제할 수 없는데, 가려진 페이지를 해제하는 익명 캐시 병합 경로 두 곳(`_MergePagesSmallerConsumer`, `_MergeSwapPages`)이 `_FreePageRange()`와 `Delete()`처럼 먼저 CACHED로 옮기지 않았습니다. 이제 옮깁니다. [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343)으로 제출했습니다. |
+| *(0025 폐기)* | `0025-usb-disk-recover-after-timeout`: upstream에 같은 변경. |
+| *(0026 폐기)* | `0026-vm-free-shadowed-modified-pages`: RenkuOS/Source#343으로 병합. |
 | `0027-vfs-unlock-io-context-before-free` | 메모리가 부족할 때 R Chromium의 `fork()`에서 `acquire_spinlock(): Failed to acquire spinlock ... (value: deadbeef)`로 VM이 커널 디버거에 멈췄습니다. upstream c02707824b 이후 `vfs_new_io_context()`는 새 컨텍스트의 락을 `WriteLocker`로 잡아 두는데, FD 테이블 할당에 실패하면 컨텍스트를 해제하고 반환해서 그 뒤 락커가 해제된 메모리의 락을 풀었습니다. 이제 락을 먼저 풀고 없앤 뒤 해제합니다. |
-| `0031-arm64-fix-icache-line-size-shift` | 부팅이 모듈/드라이버를 로드하는 지점마다(처음엔 네트워크 드라이버 로딩에서 재현됐지만 그것만의 문제는 아님) CPU 100%로 영원히 멈출 수 있었습니다. `arch_cpu_sync_icache()`가 `CTR_EL0`에서 아이캐시 라인 크기를 구할 때 `ctr_el0 & 0xF`(하위 4비트 마스킹) 대신 `ctr_el0 << 0xF`(레지스터 전체를 왼쪽으로 15비트 시프트)를 썼습니다 — 바로 아래 `dcache_line_size`는 이걸 제대로 합니다. `4 << (거대한 시프트량)`은 C++에서 정의되지 않은 동작이고, 라인 크기가 0으로 계산될 수 있는데, 그러면 바로 아래 무효화 루프가 절대 진행되지 않는 무한 루프가 됩니다. QEMU/hvf에서 멈춘 vCPU의 PC를 샘플링해서 이 함수의 무효화 루프 안에 계속 머무는 걸 확인했습니다. 업스트림 Haiku arm64 코드(`6bcb56f62dfd20138ddc4194972f6eec7101800d`에서 도입)로, 이 포트만의 문제가 아니며 확인되면 업스트림에 올릴 가치가 있습니다. |
-| `0032-launchdaemon-restart-throttle` | 모든 실행 시도 직후 바로 종료되는 `service` 잡(QEMU/hvf에서 virtio-net-pci를 붙였을 때 `media_server`, 그리고 별개로 `sshd`에서 관찰됨 — 아래 "네트워크 장치가 있으면 데스크탑이 영원히 안 뜨던 문제" 참고)이 `B_SYSTEM_OBJECT_UPDATE`의 `B_TEAM_DELETED` 핸들러에 의해 커널이 team을 만들고 없앨 수 있는 최대 속도로 재시작되고 있었습니다 — 커널 스레드 덤프로 확인: 해당 잡의 team ID가 5초마다 약 3000씩 올라가는데 세마포어/포트/스레드/팀/가용 메모리는 전부 평평했습니다(누수 없이 그냥 스로틀 없는 루프). 핸들러 자체의 `// TODO: take restart throttle into account` 주석이 이미 이 공백을 지적하고 있었습니다. 이제 각 `Job`이 마지막 실행 시각을 기억하고, 그로부터 1초 이내에 team이 죽으면 즉시가 아니라 일회성 `BMessageRunner`를 통해 재시작합니다. 업스트림 `src/servers/launch/` 코드로 이 포트만의 것이 아니며, 근본적인 재시작 원인이 무엇이든 상관없이 업스트림에 올릴 가치가 있습니다. |
+| *(0031 폐기)* | `0031-arm64-fix-icache-line-size-shift`: upstream이 `arch_cpu_sync_icache()`를 다시 작성. |
+| *(0032 폐기)* | `0032-launchdaemon-restart-throttle`: upstream에 같은 변경. |
 | `0033-media-server-addon-launch-retry` | `media_server`가 `media_addon_server`를 실행하려는 시도(signature로 찾고, 안 되면 경로로) 한 번이 실패하면 바로 `exit(1)`했습니다. `launch_daemon`의 종료 코드 로깅으로 확인: 데스크탑까지 도달하지 못하는 부팅(NIC 연결 시)에서는 1, 도달하는 부팅에서는 0. 이제 signature-then-path 전체 시퀀스를 100ms 간격으로 최대 20번 재시도합니다 — 그 자체로 제대로 된, 범위가 잘 제한된 견고성 수정이지만, 이것만으로는 근본 문제를 고치지 못한다고 확인했습니다(아래 참고). |
 | `0034-autologin-startsession-retry` | `autologin`은 일회성 `job`(`service`가 아님)이라서, `getpwuid(0)`이나 `BLaunchRoster().StartSession()` 호출 한 번만 실패해도 유저 세션이 없고, 따라서 데스크탑도 영원히 없습니다 — 부팅의 다른 부분은 멀쩍이 정상으로 보이는데도요. 같은 종료 코드 로깅으로 확인했고, 한 단계 더 추적했습니다: 이 상황에서는 `getpwuid(0)`이 3초에 걸친 30번의 재시도 전부에서 `NULL`을 반환합니다 — 짧은 레이스가 아니라 지속적인 실패입니다. 이제 두 호출을 묶어서 몇 초간 재시도한 뒤 포기합니다 — `0033`과 같은 이유이고, 마찬가지로 그것만으로는 충분하지 않다고 확인했습니다: `getpwuid(0)`이 애초에 계속 실패했던 진짜 원인은 바로 아래에서 찾아 고쳤습니다. |
 | `0036-packagefs-lock-read-against-activation` | `0032`/`0033`/`0034`의 증상들 뒤에 있던 진짜 근본 원인입니다: `packagefs_read()`(`src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp`) — 일반 `read()` 전부, registrar 자신의 초기 `fopen("/etc/passwd")`도 포함해서 그 뒤에 있는 진입점 — 는 `packagefs_read_stat()`/`read_symlink()`/`access()`와 달리 아무 락도 잡지 않았습니다. 동시에 일어나는 패키지 활성화(`AddPackageNode()`/`RemovePackageNode()`, 부모 디렉토리의 쓰기 락 아래서 실행)가 읽기 도중에 노드의 `PackageNode`를 바꿔칠 수 있어서, 언락된 읽기가 반쯤 해제/초기화 중인 `file_cache`에 걸려 0으로 채워진 페이지를 받아올 수 있었고, 동시에 락이 걸린 `stat()`은 스왑 이후 버전의 크기를 보고했습니다 — 직접 확인: `fstat()`이 127바이트를 보고하는데 실제 내용은 전부 0, 실제 파일은 고정된 43바이트. 이제 `packagefs_read()`에 `DirectoryReadLocker`를 잡습니다(형제 함수들과 동일) — 단, 원리상 같은 위험이 있는 `packagefs_io()`에는 *일부러* 걸지 않습니다: `packagefs_io()`는 `packagefs_read()` 자신의 안에서도 같은 스레드로 재진입 호출되는데(`node->Read()` -> `file_cache_read()` -> 캐시 미스 -> `vfs_read_pages()` -> `vfs_vnode_io()`가 다시 `packagefs_io()`로), Haiku의 `rw_lock`은 스레드별 재진입 추적이 없어서 둘 다 잠그면 쓰기 측이 대기 중일 때 자기 자신과 교착합니다 — 실제로 그 버전을 빌드해서 부팅 테스트해보니 동일 테스트 6번 중 6번 모두 재현됐습니다. `packagefs_read()`의 락은 `node->Read()` 호출 전체를 감싸므로 `packagefs_io()`로의 재진입 경로도 이미 보호합니다. 수정 확인: 수정 전 6번 중 6번 멈췄던 바로 그 설정이 수정 후 10번 중 10번 모두 정상 동작하는 `sshd`까지 도달했습니다. 이 포트만의 것이 아닌 업스트림 Haiku 커널 코드로, 업스트림에 올릴 가치가 있습니다. |
@@ -122,15 +122,15 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 
 | 패치 | PR |
 | --- | --- |
-| `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343) |
+| *(0026 폐기)* | `0026-vm-free-shadowed-modified-pages`: RenkuOS/Source#343으로 병합. |
 
 **위 설명에서 이미 업스트림 대상이라고 적어뒀지만 아직 안 보낸 것:**
 
 | 패치 | 버그가 실제로 있는 곳 |
 | --- | --- |
-| `0017-tcp-timer-teardown` | `src/system/kernel/...` TCP 엔드포인트 해제가 자기 재전송 타이머와 경쟁 — 아키텍처 무관, 릴리스 커널 빌드라면 어디서나. |
-| `0031-arm64-fix-icache-line-size-shift` | `arch_cpu_sync_icache()`, `src/system/kernel/arch/arm64/arch_cpu.cpp` — arm64 부팅이면 어디서나, 이 포트만의 문제 아님. |
-| `0032-launchdaemon-restart-throttle` | `src/servers/launch/` — launch 직후 종료하는 `service` job이면 아키텍처 무관, 핸들러 자신의 `// TODO: take restart throttle into account` 주석이 이미 이 구멍을 가리키고 있었음. |
+| *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
+| *(0031 폐기)* | `0031-arm64-fix-icache-line-size-shift`: upstream이 `arch_cpu_sync_icache()`를 다시 작성. |
+| *(0032 폐기)* | `0032-launchdaemon-restart-throttle`: upstream에 같은 변경. |
 | `0036-packagefs-lock-read-against-activation` | `src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp` — `packagefs_read()`의 락 누락, 패키지 활성화와 경쟁하는 동시 읽기가 충분하면 어느 아키텍처에서도 재현 가능. |
 
 **같은 종류의 진짜, 포트 고유가 아닌 버그로 보이지만 업스트림을 염두에
@@ -138,11 +138,11 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 
 | 패치 | 위치 |
 | --- | --- |
-| `0019-net-notifications-keep-loaded` | `net_server`의 모듈 락과 `net_notifications_control()` 간의 교착 — arm64 고유 아닌 일반적인 버그. |
-| `0021-arm64-libroot-swap-float` | libroot의 `__swap_float`/`__swap_double` — arm64 고유(`fmov` 오퍼랜드 문제)지만, 어느 arm64 빌드에서나 나는 libroot 버그이고 이 포트만의 것은 아님. |
-| `0023-arm64-kernel-empty-translation-map` | 한 번도 할당된 적 없는 페이지 테이블을 해제하는 `~VMSAv8TranslationMap` — arm64 고유, 이 포트만의 것 아님. |
+| *(0019 폐기)* | `0019-net-notifications-keep-loaded`: upstream에 같은 변경. |
+| *(0021 폐기)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc`와 같은 수정. |
+| *(0023 폐기)* | `0023-arm64-kernel-empty-translation-map`: upstream에 같은 변경. |
 | `0024-libbe-app-launched-by-exec` | `BApplication`/roster의 looper 포트를 `exec()` 너머로 넘기는 부분 — 일반 libbe, 아키텍처 무관. |
-| `0025-usb-disk-recover-after-timeout` | `usb_disk`가 타임아웃된 전송 후 Bulk-Only 리셋과 재시도를 안 하던 부분 — 일반 USB 드라이버 코드, 아키텍처 무관. |
+| *(0025 폐기)* | `0025-usb-disk-recover-after-timeout`: upstream에 같은 변경. |
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()`가 할당 실패 시 해제된 메모리를 언락하는 부분(업스트림 `c02707824b`에 뿌리를 둠) — 일반 VFS 코드, 아키텍처 무관. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
@@ -172,12 +172,27 @@ cp packages/*.hpkg /path/to/generated.arm64/download/
 ## 확인
 
 빌드 스크립트는 이제 RenkuOS/Source의 커밋
-[`8484655099aae479b59590d098dfcbf6fdc4d908`](https://github.com/RenkuOS/Source/commit/8484655099aae479b59590d098dfcbf6fdc4d908)
-(2026-11-06)을 고정합니다. 이전 고정 커밋보다 2개 커밋 앞서며,
-두 커밋 모두 패치셋 바깥의 `cpu_deep_idle` 코드
-(`headers/private/kernel/cpu.h`, `src/system/kernel/cpu.cpp`)만 변경합니다.
-이 커밋을 깨끗하게 체크아웃했을 때 19개 패치가 모두 적용됩니다.
-다만 이 최신 고정 커밋으로 ISO 빌드와 부팅까지 다시 검증하지는 않았습니다.
+[`ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7`](https://github.com/RenkuOS/Source/commit/ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7)
+(2026-12-10)과, RenkuOS/Source CI가 고정하는 haiku/buildtools 커밋
+(`33d46bf5c3`)을 고정합니다. 이전 고정 커밋보다 1841개 커밋 앞섭니다.
+그 사이 upstream이 이 패치셋의 상당 부분을 흡수해서 0004, 0005, 0009,
+0010, 0017, 0019, 0021, 0023, 0025, 0026, 0031, 0032는 폐기했고,
+0006, 0027, 0040은 upstream에 없는 부분만 남겼습니다. upstream은 arm64
+HaikuPorts 저장소를 자체 저장소(`renkuos.freemyip.com/repo/renkuosports/arm64`,
+"plain" URL 레이아웃)로 바꾸고 WebKit용 RenkuPorts 저장소를 추가했습니다.
+curl, wget, tar, gzip, zstd, openssh, openssl3, dav1d, libavif1.0,
+noto_sans_cjk_kr, sqlite는 이제 거기서 오고, `packages/`에는 `rappmarket`과
+`renku_imagetranslators`만 남았습니다. WebPositive는 upstream이 트리에서
+빌드한 것(RenkuPorts의 haikuwebkit 1.10.0-6)을 씁니다.
+
+두 이미지 모두 빌드됩니다. 라이브 이미지(457 MB, WebKit이 mesa와
+llvm12_libs를 끌고 와서 이미지 크기를 450 MB로 올림)를 QEMU 11.1.4(`hvf`)에서
+새 overlay로 `run-qemu-renku-arm64.sh --live` 부팅해 확인했습니다: 시계가
+실제 날짜(upstream의 EFI 시간), app_server가 2560x1664, 29x19 cm, 224 dpi,
+UI 배율 2 선택, 첫 로그인 확장 안내 후 재시작하며 `bfs: grew "RenkuOS" from
+230400 to 8385024 blocks`, sshd 키 로그인, `curl https://example.com` 200,
+WebPositive가 그 페이지를 CJK 글자까지 표시, R Chromium 브라우저/GPU/렌더러
+프로세스 기동, 게스트 /boot의 WebDAV 마운트.
 
 이전에는 RenkuOS/Source의 커밋
 [`4e5de412da344adf76bb2fa5bb68c8b970e961a3`](https://github.com/RenkuOS/Source/commit/4e5de412da344adf76bb2fa5bb68c8b970e961a3)

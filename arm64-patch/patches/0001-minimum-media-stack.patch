@@ -1,8 +1,8 @@
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 01fc18c38e..b1a8385acb 100644
+index e9ddde0fbaf..a7bab45a912 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -199,7 +199,9 @@ rule HaikuImageGetSystemLibs
+@@ -201,7 +201,9 @@ rule HaikuImageGetSystemLibs
  			libdebug.so
  			libdebugger.so@primary
  			libdevice.so
@@ -12,7 +12,7 @@ index 01fc18c38e..b1a8385acb 100644
  			libnetwork.so
  			libpackage.so
  			libtextencoding.so
-@@ -227,6 +229,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+@@ -229,6 +231,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
  	input_server
  	keystore_server
  	launch_daemon
@@ -21,7 +21,7 @@ index 01fc18c38e..b1a8385acb 100644
  	mount_server
  	net_server
  	notification_server
-@@ -280,7 +284,10 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
+@@ -282,7 +286,10 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
  	<catalog-addon>plaintext
  ;
  
@@ -33,7 +33,7 @@ index 01fc18c38e..b1a8385acb 100644
  
  SYSTEM_ADD_ONS_MEDIA_PLUGINS =  ;
  
-@@ -290,7 +297,10 @@ SYSTEM_ADD_ONS_PRINT_TRANSPORT = ;
+@@ -292,7 +299,10 @@ SYSTEM_ADD_ONS_PRINT_TRANSPORT = ;
  
  SYSTEM_ADD_ONS_SCREENSAVERS = ;
  

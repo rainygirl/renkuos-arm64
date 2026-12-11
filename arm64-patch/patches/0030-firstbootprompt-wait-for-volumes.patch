@@ -31,12 +31,12 @@ target's own services, so it doesn't start before volumes are mounted
 either.
 
 diff --git a/data/launch/user b/data/launch/user
-index d15a4d19e3..b0ef560292 100644
+index d15a4d19e37..b0ef560292e 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -63,7 +63,11 @@ target desktop {
  }
-
+ 
  target first_boot {
 -	job x-vnd.Haiku-FirstBootPrompt
 +	env /system/boot/SetupEnvironment
@@ -45,5 +45,5 @@ index d15a4d19e3..b0ef560292 100644
 +		on initial_volumes_mounted
 +	}
  }
-
+ 
  target installer {

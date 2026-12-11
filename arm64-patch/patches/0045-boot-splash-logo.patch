@@ -1,5 +1,5 @@
 diff --git a/headers/private/kernel/boot/images.h b/headers/private/kernel/boot/images.h
-index 721dd3ad..b275ffae 100644
+index 721dd3add7a..b275ffaede2 100644
 --- a/headers/private/kernel/boot/images.h
 +++ b/headers/private/kernel/boot/images.h
 @@ -18,18 +18,1096 @@ static const uint16 kSplashLogoWidth = 372;

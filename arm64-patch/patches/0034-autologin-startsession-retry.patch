@@ -32,18 +32,18 @@ retry mechanism of its own, where any other transient failure would
 have the exact same fatal, silent effect).
 
 diff --git a/src/bin/autologin.cpp b/src/bin/autologin.cpp
-index 76c69c1f5f..c03bc774bd 100644
+index 76c69c1f5f3..c03bc774bda 100644
 --- a/src/bin/autologin.cpp
 +++ b/src/bin/autologin.cpp
 @@ -8,6 +8,8 @@
  #include <stdio.h>
  #include <stdlib.h>
-
+ 
 +#include <OS.h>
 +
  #include <LaunchRoster.h>
-
-
+ 
+ 
 @@ -20,13 +22,26 @@ main()
  	// TODO: This will obviously be done differently in a multi-user
  	// environment; we'll probably want to merge this with the standard

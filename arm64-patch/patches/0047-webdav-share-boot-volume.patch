@@ -37,10 +37,10 @@ Started by a launch_daemon service in data/launch/system, through
 `sh -c "exec ..."` for the same reason sshd is (0016).
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 967f876a2c..2a2e906726 100644
+index 4aac0622d67..2554df15388 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -87,6 +87,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	release
  	renice
  	renku_grow_boot
@@ -49,7 +49,7 @@ index 967f876a2c..2a2e906726 100644
  	resizefs
  	rmattr
 diff --git a/data/launch/system b/data/launch/system
-index d98c711fce..e49fd51531 100644
+index d98c711fce8..e49fd515315 100644
 --- a/data/launch/system
 +++ b/data/launch/system
 @@ -61,6 +61,15 @@ service x-vnd.Haiku-power_daemon {
@@ -69,7 +69,7 @@ index d98c711fce..e49fd51531 100644
  	launch /system/bin/cddb_lookup
  	no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 453de83cc9..46ff916bd9 100644
+index 275a18bfdbe..17526dd6693 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -163,6 +163,11 @@ StdBinCommands
@@ -86,7 +86,7 @@ index 453de83cc9..46ff916bd9 100644
  	mountvolume.cpp
 diff --git a/src/bin/renku_webdavd.cpp b/src/bin/renku_webdavd.cpp
 new file mode 100644
-index 0000000000..372fc9ab4a
+index 00000000000..372fc9ab4a3
 --- /dev/null
 +++ b/src/bin/renku_webdavd.cpp
 @@ -0,0 +1,1291 @@

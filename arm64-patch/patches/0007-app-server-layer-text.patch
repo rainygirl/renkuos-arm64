@@ -11,7 +11,7 @@ b71ca76473 ("arm64: don't set flags for invalid entries in
 VMSAv8TranslationMap::Query"), so it was dropped here.
 
 diff --git a/src/servers/app/PictureBoundingBoxPlayer.cpp b/src/servers/app/PictureBoundingBoxPlayer.cpp
-index f6164eb45a..2110a6f025 100644
+index f6164eb45ac..2110a6f0259 100644
 --- a/src/servers/app/PictureBoundingBoxPlayer.cpp
 +++ b/src/servers/app/PictureBoundingBoxPlayer.cpp
 @@ -12,6 +12,7 @@

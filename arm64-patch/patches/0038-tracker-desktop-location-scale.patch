@@ -17,10 +17,11 @@ Ported from renkuos-apps/renku-retina (patch 0002), the same project as
 into the image rather than left to a later pkgman install. Applies
 cleanly as-is to this port's pinned commit.
 
-diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
---- a/src/kits/tracker/PoseView.cpp	2026-10-09 23:08:39
-+++ b/src/kits/tracker/PoseView.cpp	2026-10-09 23:14:37
-@@ -113,6 +113,9 @@
+diff --git a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
+index 12a8674bb61..da2a6d5941c 100644
+--- a/src/kits/tracker/PoseView.cpp
++++ b/src/kits/tracker/PoseView.cpp
+@@ -113,6 +113,9 @@ const int32 kMaxAddPosesChunk = 50;
  
  const int32 kRoomForLine = 2;
  
@@ -30,7 +31,7 @@ diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
  const int32 kMenuTrackMargin = 20;
  
  const float kSlowScrollBucket = 30;
-@@ -257,6 +260,7 @@
+@@ -258,6 +261,7 @@ BPoseView::BPoseView(Model* model, uint32 viewMode)
  	fTextWidgetToCheck(NULL),
  	fActiveTextWidget(NULL),
  	fCachedIconSizeFrom(0),
@@ -38,7 +39,7 @@ diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
  	fStateNeedsSaving(false),
  	fSavePoseLocations(true),
  	fMultipleSelection(true),
-@@ -882,9 +886,67 @@
+@@ -883,6 +887,64 @@ BPoseView::SavePoseLocations(BRect* frameIfDesktop)
  				// TODO: fix up this mess
  		}
  	}
@@ -53,9 +54,9 @@ diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
 +		}
 +		fSavedLocationRatio = 1.0f;
 +	}
- }
- 
- 
++}
++
++
 +/*!	The factor the icons are drawn at: the composed icon size over the one
 +	the view state asks for, which follows the system font size.
 +*/
@@ -100,13 +101,10 @@ diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
 +	if (fabsf(ratio - 1.0f) > 0.01f)
 +		fSavedLocationRatio = ratio;
 +	return fSavedLocationRatio;
-+}
-+
-+
- void
- BPoseView::StartWatching()
- {
-@@ -2032,8 +2094,18 @@
+ }
+ 
+ 
+@@ -2115,8 +2177,18 @@ BPoseView::CreatePoses(Model** models, PoseInfo* poseInfoArray, int32 count,
  
  		// set location from poseinfo if saved loc was for this dir
  		if (poseInfo->fInitedDirectory != -1LL) {
@@ -125,10 +123,11 @@ diff -ru a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
  			AddToVSList(pose);
  		}
  
-diff -ru a/src/kits/tracker/PoseView.h b/src/kits/tracker/PoseView.h
---- a/src/kits/tracker/PoseView.h	2026-10-09 23:08:39
-+++ b/src/kits/tracker/PoseView.h	2026-10-09 23:10:10
-@@ -801,8 +801,13 @@
+diff --git a/src/kits/tracker/PoseView.h b/src/kits/tracker/PoseView.h
+index d2ee879fea6..eec0ea400c1 100644
+--- a/src/kits/tracker/PoseView.h
++++ b/src/kits/tracker/PoseView.h
+@@ -815,8 +815,13 @@ private:
  	BTextWidget* fActiveTextWidget;
  
  private:

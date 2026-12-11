@@ -23,7 +23,7 @@ giving it more than one chance to clear a few hundred milliseconds of
 boot jitter is strictly safer than exiting on the first failure.
 
 diff --git a/src/servers/media/media_server.cpp b/src/servers/media/media_server.cpp
-index 561eeec68a..6377f46940 100644
+index 561eeec68a2..6377f46940c 100644
 --- a/src/servers/media/media_server.cpp
 +++ b/src/servers/media/media_server.cpp
 @@ -190,30 +190,42 @@ ServerApp::ArgvReceived(int32 argc, char **argv)
@@ -35,23 +35,6 @@ index 561eeec68a..6377f46940 100644
 -	// hasn't yet been mimesetted), try from this application's
 -	// directory
 -	status_t err = be_roster->Launch(B_MEDIA_ADDON_SERVER_SIGNATURE);
--	if (err == B_OK)
--		return;
--
--	app_info info;
--	BEntry entry;
--	BDirectory dir;
--	entry_ref ref;
--
--	err = GetAppInfo(&info);
--	err |= entry.SetTo(&info.ref);
--	err |= entry.GetParent(&entry);
--	err |= dir.SetTo(&entry);
--	err |= entry.SetTo(&dir, "media_addon_server");
--	err |= entry.GetRef(&ref);
--
--	if (err == B_OK)
--		be_roster->Launch(&ref);
 -	if (err == B_OK)
 -		return;
 +	// Try to launch media_addon_server by mime signature. If it fails (for
@@ -72,7 +55,23 @@ index 561eeec68a..6377f46940 100644
 +		err = be_roster->Launch(B_MEDIA_ADDON_SERVER_SIGNATURE);
 +		if (err == B_OK)
 +			return;
-+
+ 
+-	app_info info;
+-	BEntry entry;
+-	BDirectory dir;
+-	entry_ref ref;
+-
+-	err = GetAppInfo(&info);
+-	err |= entry.SetTo(&info.ref);
+-	err |= entry.GetParent(&entry);
+-	err |= dir.SetTo(&entry);
+-	err |= entry.SetTo(&dir, "media_addon_server");
+-	err |= entry.GetRef(&ref);
+-
+-	if (err == B_OK)
+-		be_roster->Launch(&ref);
+-	if (err == B_OK)
+-		return;
 +		app_info info;
 +		BEntry entry;
 +		BDirectory dir;
@@ -90,6 +89,6 @@ index 561eeec68a..6377f46940 100644
 +		if (err == B_OK)
 +			return;
 +	}
-
+ 
  	BAlert* alert = new BAlert("media_server", "Launching media_addon_server "
  		"failed.\n\nmedia_server will terminate", "OK");
