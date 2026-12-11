@@ -43,6 +43,7 @@
 #import <objc/runtime.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 @interface QNOverlay : NSWindow
@@ -92,10 +93,32 @@ static void StartGuest(void) {
         // with the EDID override from EnterOverlay() still fully active.
         // A short, fixed wait here is simpler than plumbing a real
         // completion callback through QEMU's own Cocoa resize path (which
-        // this dylib has no hook into), and costs nothing worth noticing
-        // against the many seconds a boot already takes, or the 30 s
-        // fallback already tolerated below.
-        usleep(300000);
+        // this dylib has no hook into: the EDID/virtio-gpu renegotiation
+        // happens on QEMU's own IO thread under its BQL, not synchronously
+        // on this UI-thread call, and QEMU's Cocoa UI exposes no
+        // notification for when that finishes), and costs nothing worth
+        // noticing against the many seconds a boot already takes, or the
+        // 30 s fallback already tolerated below. Still a guess, not a
+        // signal -- QEMU_NOTCH_RESIZE_DELAY_MS overrides it without a
+        // rebuild if a given Mac/QEMU version needs more margin, and the
+        // actual elapsed time is logged so a future slow-Mac regression
+        // shows up as a number instead of a silent crash.
+        int delayMs = 300;
+        const char* delayEnv = getenv("QEMU_NOTCH_RESIZE_DELAY_MS");
+        if (delayEnv != NULL && delayEnv[0] != '\0') {
+            int parsed = atoi(delayEnv);
+            if (parsed > 0)
+                delayMs = parsed;
+        }
+        struct timespec waitStart;
+        clock_gettime(CLOCK_MONOTONIC, &waitStart);
+        usleep((useconds_t)delayMs * 1000);
+        struct timespec waitEnd;
+        clock_gettime(CLOCK_MONOTONIC, &waitEnd);
+        double waitedMs = (waitEnd.tv_sec - waitStart.tv_sec) * 1000.0
+            + (waitEnd.tv_nsec - waitStart.tv_nsec) / 1e6;
+        fprintf(stderr, "qemu-notch: waited %.1fms (requested %dms) before cont\n",
+            waitedMs, delayMs);
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0)
             return;

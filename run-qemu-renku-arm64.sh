@@ -347,7 +347,7 @@ QEMU_BIN="$(command -v qemu-system-aarch64)"
 qemu_args_for() {
 	# $1 = vCPU count for this attempt
 	printf '%s\n' \
-		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m 4096 \
+		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m 8192 \
 		-bios "$FW" \
 		-device qemu-xhci,id=usb
 	printf '%s\n' "${MEDIA[@]}"
