@@ -6,6 +6,22 @@
 Apple Silicon에서 x86 이미지를 에뮬레이션하는 대신 Hypervisor.framework로
 네이티브 속도로 돕니다.
 
+## 빠른 시작
+
+```sh
+./qemu-renkuos.sh
+```
+
+이것 하나로 RenkuOS가 켜집니다. 직접 빌드하거나 내려받을 것은 없습니다.
+QEMU가 없으면 Homebrew로 설치하고, 런처를 받고, 최신 릴리스의 라이브 ISO를
+내려받은 뒤(새 릴리스가 있을 때만 다시 받음) `--live`로 macOS 전체화면에서
+노치 옆 영역까지 화면 전체를 덮어 부팅합니다. 데이터와 유지되는 overlay는
+`~/Library/Application Support/Renku`에 있습니다(초기화하려면 그 안의
+`renku-arm64-live-overlay.qcow2`를 지우면 됩니다). 추가 인자는
+`run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--clipboard` 등),
+`FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. Homebrew와 Xcode
+Command Line Tools만 있으면 되고 Docker는 필요 없습니다.
+
 ## 순정 RenkuOS/Source와 다른 점
 
 RenkuOS/Source는 그 자체로 이미 arm64에서 빌드되고 부팅됩니다 -- 여기서

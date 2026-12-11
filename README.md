@@ -6,6 +6,23 @@
 natively on Apple Silicon under Hypervisor.framework instead of emulating
 the x86 image.
 
+## Quick start
+
+```sh
+./qemu-renkuos.sh
+```
+
+starts RenkuOS in one step, with nothing to build or download by hand. It
+installs QEMU with Homebrew if it is missing, fetches the launcher, downloads
+the live ISO from the latest release (again only when a newer release
+exists), and boots it with `--live` in macOS full screen over the whole
+display, the notch strip included. Data and the persistent overlay live in
+`~/Library/Application Support/Renku` (delete
+`renku-arm64-live-overlay.qcow2` there to reset). Extra arguments pass to
+`run-qemu-renku-arm64.sh` (`--window`, `--clipboard`, ...);
+`FOREGROUND=1` keeps QEMU attached to the terminal. Needs only Homebrew and
+the Xcode Command Line Tools -- no Docker.
+
 ## What this adds over plain RenkuOS/Source
 
 RenkuOS/Source already builds and boots on arm64 by itself -- nothing here
