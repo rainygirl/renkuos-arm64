@@ -402,11 +402,13 @@ fi
 # Time Machine: the overlay is excluded, the home disk is not
 HOME_DISK="$E2E_DIR/renku-arm64-live-home.qcow2"
 if command -v tmutil >/dev/null 2>&1; then
+	# (the home disk by its own attribute: a folder such as /tmp can be
+	# excluded as a whole)
 	if tmutil isexcluded "$OVERLAY" | grep -q '^\[Excluded\]' \
-		&& ! tmutil isexcluded "$HOME_DISK" | grep -q '^\[Excluded\]'; then
+		&& ! xattr "$HOME_DISK" 2>/dev/null | grep -q com_apple_backup_excludeItem; then
 		pass "Time Machine: the overlay is excluded, the home disk is not"
 	else
-		fail "Time Machine: $(tmutil isexcluded "$OVERLAY" | cut -c1-12) overlay, $(tmutil isexcluded "$HOME_DISK" | cut -c1-12) home disk"
+		fail "Time Machine: $(tmutil isexcluded "$OVERLAY" | cut -c1-12) overlay; home disk attributes: $(xattr "$HOME_DISK" | tr '\n' ' ')"
 	fi
 fi
 
@@ -414,8 +416,10 @@ fi
 # until the next boot's fstrim discards them (0054), measured below
 TRIM_TESTED=0
 if guest 'grep -q x-vnd.Renku-fstrim /boot/system/data/launch/system' 2>/dev/null; then
-	if guest 'dd if=/dev/zero of=/boot/home/e2e-big bs=1048576 count=300 2>/dev/null && sync && rm /boot/home/e2e-big && sync'; then
+	# and a file that stays, to see the trim leaves what is in use alone
+	if guest 'dd if=/dev/urandom of=/boot/home/e2e-kept-data bs=1048576 count=20 2>/dev/null && dd if=/dev/zero of=/boot/home/e2e-big bs=1048576 count=300 2>/dev/null && sync && rm /boot/home/e2e-big && sync'; then
 		TRIM_TESTED=1
+		KEPT_SUM="$(guest 'sha256sum /boot/home/e2e-kept-data' | cut -c1-64)"
 	else
 		fail "could not write 300 MB to the home folder"
 	fi
@@ -465,6 +469,13 @@ if wait_for 60 guest true; then
 	fi
 else
 	fail "ssh: the key in the home folder is gone after a new overlay"
+fi
+if [ "$TRIM_TESTED" = 1 ]; then
+	if [ -n "$KEPT_SUM" ] && [ "$(guest 'sha256sum /boot/home/e2e-kept-data' | cut -c1-64)" = "$KEPT_SUM" ]; then
+		pass "a file in the home folder is intact after the boot's fstrim"
+	else
+		fail "the file written before the boot's fstrim reads differently now"
+	fi
 fi
 if [ "$APPS_TESTED" = 1 ]; then
 	reinstalled() { guest 'ls /boot/system/packages' 2>/dev/null | grep -q "^$TEST_APP-"; }

@@ -16,18 +16,21 @@ max_discard_sectors. do_io() now waits for the device lock instead of
 returning B_BUSY: the I/O scheduler does not retry an operation it returns
 early for, and only now does anything else (a discard) take that lock.
 
-data/launch/system runs `fstrim /boot/home` once a boot, after the initial
-volumes are mounted, so space freed in one session is given back at the
-next boot. Where the home folder is on a disk that takes no discards, fstrim
+data/launch/system runs `fstrim -f /boot/home` once a boot, after the
+initial volumes are mounted, so space freed in one session is given back at
+the next boot (-f: without it fstrim asks for confirmation, trim being
+"experimental", and with no one to answer cancels). Measured: 200 MB written
+and deleted in the home folder, fstrim took the disk from 207 to 7 MB of
+data and the qcow2 file on the Mac from 209 to 16 MB. Where the home folder is on a disk that takes no discards, fstrim
 fails and nothing changes.
 
 Verified against RenkuOS/Source ba4356ca with patches 0001-0053 applied.
 
 diff --git a/data/launch/system b/data/launch/system
-index de967a68..afff167d 100644
+index de967a68..4a66d115 100644
 --- a/data/launch/system
 +++ b/data/launch/system
-@@ -71,6 +71,16 @@ service x-vnd.Renku-webdavd {
+@@ -71,6 +71,19 @@ service x-vnd.Renku-webdavd {
  	no_safemode
  }
  
@@ -36,7 +39,10 @@ index de967a68..afff167d 100644
 +	# session's own home disk (0048), a virtio disk that takes discards
 +	# (0054), QEMU then gives the space files deleted in the guest took up
 +	# back to the Mac. Anywhere else the disk refuses, and nothing changes.
-+	launch /bin/fstrim /boot/home
++	# -f: fstrim otherwise asks first (trim being "experimental"), and with
++	# no one to answer it cancels. Run before anything writes to the
++	# volume, so no freed block is still owed to an unwritten transaction.
++	launch /bin/fstrim -f /boot/home
 +	no_safemode
 +	on initial_volumes_mounted
 +}
