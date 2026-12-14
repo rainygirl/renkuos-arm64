@@ -14,10 +14,11 @@ Apple Silicon에서 x86 이미지를 에뮬레이션하는 대신 Hypervisor.fra
 
 이것 하나로 RenkuOS가 켜집니다. 직접 빌드하거나 내려받을 것은 없습니다.
 QEMU가 없으면 Homebrew로 설치하고, 런처를 받고, 최신 릴리스의 라이브 ISO를
-내려받은 뒤(새 릴리스가 있을 때만 다시 받음) `--live`로 macOS 전체화면에서
+내려받은 뒤(gzip으로 압축해 5분의 1 작게, 새 릴리스가 있을 때만 다시 받음) `--live`로 macOS 전체화면에서
 노치 옆 영역까지 화면 전체를 덮어 부팅합니다. 데이터와 유지되는 overlay는
-`~/Library/Application Support/Renku`에 있습니다(초기화하려면 그 안의
-`renku-arm64-live-overlay.qcow2`를 지우면 됩니다). 추가 인자는
+`~/Library/Application Support/Renku`에 있습니다. 시스템을 초기화하려면 그
+안의 `renku-arm64-live-overlay.qcow2`를, 홈 폴더를 초기화하려면
+`renku-arm64-live-home.qcow2`를 지우면 됩니다([홈 폴더](#홈-폴더) 참고). 추가 인자는
 `run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--clipboard` 등),
 `FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. Homebrew와 Xcode
 Command Line Tools만 있으면 되고 Docker는 필요 없습니다.
@@ -151,21 +152,44 @@ Cmd-Tab과 스와이프로 다른 앱 전환 가능)에 들어가고, dylib가 �
 않습니다. 이 변경 이전 이미지는 예전처럼 부트 볼륨 전체를 `/RenkuOS/`로
 제공하고, 실행기는 그쪽을 마운트합니다.
 
+## 홈 폴더
+
+라이브 세션의 홈 폴더는 overlay 옆의 별도 디스크
+`renku-arm64-live-home.qcow2`에 있습니다. 새 릴리스가 나오면 overlay는
+교체되지만(overlay는 ISO 하나에 묶여 있습니다) 이 디스크는 그대로라서,
+파일과 설정, 브라우저 프로필이 남습니다. 실행기가 빈 디스크로 만들고(최대
+64GB, 쓰는 만큼만 커집니다. `RENKU_HOME_SIZE`로 바꿀 수 있습니다), 첫 부팅 때
+RenkuOS가 그 디스크를 볼륨으로 만들어 자기 홈 폴더를 복사한 뒤 그다음부터
+`/boot/home`에 붙입니다(`0048`). 새 릴리스가 홈 폴더에 추가한 파일도 복사해
+옵니다. `RENKU_HOME_VOLUME=0`이면 예전처럼 홈 폴더를 overlay에 둡니다. 이
+변경 이전 이미지는 이 디스크를 무시합니다.
+
+라이브 세션에서 pkgman이나 R AppMarket으로 설치한 앱은 overlay에 있어서, 새
+릴리스나 overlay 초기화 뒤에는 없어집니다. RenkuOS가 그 앱 이름을 홈 폴더
+(`~/config/settings/renku/apps`)에 기록해 두었다가, 그 뒤 첫 로그인 때 알림과
+함께 다시 설치합니다(`0052`). 그때 설치하지 못한 앱(네트워크 없음, 저장소에서
+사라짐)은 목록에 남아 다음 로그인 때 다시 시도합니다.
+
+## 창 크기
+
+QEMU 창 크기를 바꾸면, 창이 멈추고 1초 뒤 RenkuOS 화면 해상도도 그에
+맞춰집니다(`0050`). 전체화면은 패널 자체 해상도 그대로입니다. Screen의 UI 배율
+설정이 그대로 적용됩니다.
+
 ## 종료
 
 QEMU 창 닫기, Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C가 더 이상 게스트의
-전원을 그냥 뽑지 않습니다. RenkuOS는 QEMU의 ACPI 전원 버튼에 반응하지
-않으므로, 실행기가 `renku_webdavd`를 통해(실행기만 아는 키로) RenkuOS에
-종료를 요청하고, 게스트가 꺼지면 QEMU도 끝납니다. 한 번 더 요청하면
-즉시 끕니다. 이 변경 이전 이미지는 요청을 받을 수 없습니다. 그때 Ctrl-C는
-예전처럼 QEMU를 바로 끄고, 창 닫기는 창을 그대로 둡니다. 한 번 더 닫으면
-QEMU 원래의 종료 확인 창이 뜹니다.
+전원을 그냥 뽑지 않습니다. RenkuOS가 QEMU의 전원 버튼에 반응하고(`0049`),
+실행기도 `renku_webdavd`를 통해(실행기만 아는 키로) 종료를 요청합니다.
+게스트가 꺼지면 QEMU도 끝납니다. 한 번 더 요청하면 즉시 끕니다. 이 변경 이전
+이미지는 둘 다 받지 못합니다. 그때 Ctrl-C는 20초 뒤 QEMU를 끄고, 창 닫기는
+창을 그대로 둡니다. 한 번 더 닫으면 QEMU 원래의 종료 확인 창이 뜹니다.
 
-정상 종료할 때마다 게스트가 부팅한 디스크를 옆에 `<이름>.clean`으로
-남깁니다. APFS 복제본이라 즉시 만들어지고, 두 파일이 달라지는 만큼만 공간을
-씁니다. QEMU가 강제로 꺼진 뒤 게스트가 패닉을 내거나 부팅이 안 되면
-`--restore`로 그 복제본을 부팅합니다(망가진 쪽은 `<이름>.before-restore`로
-남겨둡니다):
+정상 종료할 때마다 게스트가 부팅한 디스크(overlay 또는 설치된 디스크, 그리고
+홈 디스크)를 옆에 `<이름>.clean`으로 남깁니다. APFS 복제본이라 즉시
+만들어지고, 달라지는 만큼만 공간을 씁니다. QEMU가 강제로 꺼진 뒤 게스트가
+패닉을 내거나 부팅이 안 되면 `--restore`로 그 복제본들을 부팅합니다(망가진
+쪽은 `<이름>.before-restore`로 남겨둡니다):
 
 ```sh
 ./run-qemu-renku-arm64.sh --live --restore      # 또는 ./qemu-renkuos.sh --restore
@@ -173,18 +197,47 @@ QEMU 원래의 종료 확인 창이 뜹니다.
 
 `RENKU_SNAPSHOT=0`이면 복제본을 만들지 않습니다.
 
+## 문제 보고
+
+게스트가 크래시하거나 모든 vCPU 수에서 부팅에 실패하면, 실행기가 옆의
+`reports/`(MacRenkuOS는 `~/Library/Application Support/Renku/reports`)에
+보고서를 씁니다. 시리얼 콘솔 로그, QEMU 명령줄, 맥과 QEMU 정보를 담은
+.zip이고, 홈 폴더 경로는 `~`로 줄여 둡니다. 요약을 미리 채운 GitHub 이슈
+링크도 출력하고 .zip 옆에 `.webloc`으로도 남기니, 그 이슈에 .zip을 첨부하면
+됩니다. `--report`는 마지막 실행의 보고서를 만듭니다:
+
+```sh
+./run-qemu-renku-arm64.sh --report
+```
+
+마지막 실행 이전의 시리얼 콘솔 로그도 `serial.log.1`(바로 전)부터
+`serial.log.5`까지 남깁니다. 크래시 뒤 RenkuOS를 다시 켜도 크래시 로그가
+덮어써지지 않고, 보고서에는 최근 세 개가 들어갑니다. `RENKU_SERIAL_KEEP`으로
+남길 개수를 바꿀 수 있습니다.
+
 ## 테스트와 CI
 
 ```sh
 tests/webdavd.sh                  # renku_webdavd를 맥(또는 Linux)에서 빌드해 테스트
 tests/patches-apply.sh            # 패치가 고정된 RenkuOS/Source 커밋에 적용되는지
 tests/boot-smoke.sh some-live.iso # 창 없이 부팅해서 정상 기동과 정상 종료 확인
+tests/desktop-e2e.sh some-live.iso
+    # 두 번 부팅: 화면의 데스크톱(QMP screendump), HTTPS, WebPositive, 새 크기를
+    # 따라가는 화면, RENKU_FORWARD 포트, 전원 버튼, 새 overlay에서도 남는 홈 폴더,
+    # 새 overlay에 다시 설치되는 앱
 ```
 
-GitHub Actions가 push마다 세 가지를 모두 돌립니다(`.github/workflows/ci.yml`,
-부팅 테스트는 arm64 러너에서 최신 릴리스의 live ISO로). 수동 실행하면 두 ISO를
-빌드하고 live ISO를 부팅까지 해봅니다(`.github/workflows/build.yml`,
+GitHub Actions가 push마다 모두 돌립니다(`.github/workflows/ci.yml`, 부팅
+테스트는 arm64 러너에서 최신 릴리스의 live ISO로). 수동 실행하면 두 ISO를
+빌드하고 새 live ISO로 부팅 테스트를 돌립니다(`.github/workflows/build.yml`,
 Actions > Build ISO).
+
+빌드는 직접 만들지 않는 패키지(HaikuPorts의 부트스트랩 패키지, RenkuPorts의
+WebKit, R Chromium)를 내려받는데, 그 서버들은 지금 배포하는 것만 남깁니다(R
+Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 각 패키지의
+사본을 이 저장소의 `build-deps` 프리릴리스에 보관하고, 원본이 사라지면 빌드가
+그 사본을 씁니다. 매일 도는 워크플로(`.github/workflows/deps.yml`,
+`tools/build-deps.py`)는 원본도 사본도 없는 패키지가 생기면 실패합니다.
 
 ## SSH
 
@@ -197,6 +250,19 @@ ssh -p 2222 baron@127.0.0.1
 `~/config/settings/ssh/authorized_keys`(Haiku의 `~/.ssh`에 해당)에 키를
 넣어두면 됩니다. 비밀번호 로그인은 안 됩니다 -- 이유는
 [`arm64-patch/README.md`](arm64-patch/README.ko.md) 참고.
+
+## 포트 더 열기
+
+`RENKU_FORWARD`로 맥(127.0.0.1만)의 포트를 게스트로 더 연결할 수 있습니다.
+RenkuOS에서 띄운 웹 서버나 개발 서버를 맥에서 열 때 씁니다:
+
+```sh
+RENKU_FORWARD=8080:80 ./qemu-renkuos.sh        # http://127.0.0.1:8080 -> 게스트의 80번 포트
+RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
+```
+
+각각 `[tcp|udp:]<맥 포트>:<게스트 포트>` 형식이고, 숫자 하나만 쓰면 같은
+번호끼리 연결합니다.
 
 ## 알려진 한계
 

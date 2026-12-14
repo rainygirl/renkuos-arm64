@@ -1,0 +1,398 @@
+#!/bin/bash
+#
+# Boots a live ISO headless through run-qemu-renku-arm64.sh, twice, and
+# checks what a person would: that the desktop is on the screen, that the
+# guest reaches the internet, that WebPositive opens, that the screen
+# follows the size the host proposes, that QEMU's power button shuts the
+# guest down, and that the home folder survives a new overlay (what a new
+# ISO brings). Needs an image with arm64-patch 0047-0050; runs on macOS
+# (hvf) and on Linux (KVM if usable, else TCG), as CI does.
+#
+#   tests/desktop-e2e.sh path/to/renku-arm64-live.iso
+#
+# First boot:
+#   - SSH: a key of this test's own goes into ~/config/settings/ssh through
+#     the guest's WebDAV share (the share key is this test's, through
+#     RENKU_SHARE_KEY);
+#   - the home folder is the "RenkuOS Home" volume (0048);
+#   - the desktop: Tracker and Deskbar run, and QMP screendump shows a
+#     screen that is not blank (desktop.png in $E2E_DIR);
+#   - the network: curl -sI https://example.com answers (E2E_NET=0 skips);
+#   - WebPositive starts, and the screen changes (webpositive.png);
+#   - the screen follows the host: a VNC client asks for another desktop
+#     size, as a resized QEMU window does, and the guest switches to it
+#     (0050);
+#   - a port the launcher forwards for RENKU_FORWARD answers (renku_webdavd's,
+#     through a second Mac port);
+#   - an app installed with pkgman (rtemperature, from the RENKU Apps
+#     repository) is on renku_apps' list in the home folder (0052; with
+#     E2E_NET);
+#   - the power button: QMP system_powerdown alone powers the guest off
+#     (0049).
+# Second boot, from a new overlay (the old one deleted, as qemu-renkuos.sh
+# does for a new ISO) and the same home disk:
+#   - a file written in the first boot is still in the home folder, and the
+#     SSH key with it;
+#   - the app installed in the first boot is installed again (0052).
+#
+# An image from before 0048-0050 is skipped (exit 0) unless E2E_REQUIRE=1;
+# the app checks are skipped for an image without 0052.
+#
+# Environment: BOOT_TIMEOUT (seconds, default 600), STEP_TIMEOUT (default
+# 300), E2E_NET, E2E_REQUIRE, and anything run-qemu-renku-arm64.sh takes (RENKU_*), e.g.
+# RENKU_TCG=1. Logs and screenshots stay in $E2E_DIR (default: a new
+# temporary directory, printed at the end).
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ISO="${1:?usage: tests/desktop-e2e.sh path/to/renku-arm64-live.iso}"
+ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"
+[ -f "$ISO" ] || { echo "no such ISO: $ISO" >&2; exit 1; }
+BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}"
+STEP_TIMEOUT="${STEP_TIMEOUT:-300}"
+E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
+mkdir -p "$E2E_DIR"
+
+free_port() {
+	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+SHARE_PORT="$(free_port)"
+SSH_PORT="$(free_port)"
+VNC_PORT="$(free_port)"
+FORWARD_PORT="$(free_port)"
+[ "$VNC_PORT" -gt 5900 ] || VNC_PORT=$((VNC_PORT + 5900))
+SHARE_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+
+export RENKU_ISO="$ISO"
+export RENKU_DISK="$E2E_DIR/vm.img"	# the live overlay and home disk go next to it
+export RENKU_QMP="$E2E_DIR/qmp.sock"
+export RENKU_SERIAL="$E2E_DIR/serial.log"
+export RENKU_SHARE=0 RENKU_SHARE_PORT="$SHARE_PORT" RENKU_SSH_PORT="$SSH_PORT"
+export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_VNC="127.0.0.1:$((VNC_PORT - 5900))"
+export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
+export RENKU_REPORT_DIR="$E2E_DIR/reports"
+export RENKU_FORWARD="$FORWARD_PORT:2280"
+ARGS=(--live --headless)
+[ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)
+OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
+SHARE="http://127.0.0.1:$SHARE_PORT/$SHARE_KEY/RenkuOS"
+
+KEY="$E2E_DIR/id_ed25519"
+rm -f "$KEY" "$KEY.pub"
+ssh-keygen -q -t ed25519 -N '' -C renku-e2e -f "$KEY"
+guest() {
+	ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+		-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@"
+}
+
+desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
+webpositive_up() { guest ps | grep -q WebPositive; }
+launcher_gone() { ! kill -0 "$LAUNCHER" 2>/dev/null; }
+plain() { tr -d '\033' | sed 's/\[[0-9;]*m//g'; }	# no terminal colours
+
+FAILED=0
+fail() { echo "FAIL  $*"; FAILED=1; }
+pass() { echo "ok    $*"; }
+
+LAUNCHER=""
+BOOT=0
+start_guest() {
+	BOOT=$((BOOT + 1))
+	LOG="$E2E_DIR/launcher-$BOOT.log"
+	RENKU_SHUTDOWN_REQUEST="${RENKU_SHUTDOWN_REQUEST:-1}" \
+		"$DIR/run-qemu-renku-arm64.sh" "${ARGS[@]}" >"$LOG" 2>&1 &
+	LAUNCHER=$!
+	local start up=0
+	start=$(date +%s)
+	while [ $(( $(date +%s) - start )) -lt "$BOOT_TIMEOUT" ]; do
+		kill -0 "$LAUNCHER" 2>/dev/null || break
+		if curl -fs -m 3 -X OPTIONS -D - -o /dev/null "http://127.0.0.1:$SHARE_PORT/" 2>/dev/null \
+				| grep -qi '^DAV:'; then
+			up=1
+			break
+		fi
+		sleep 3
+	done
+	[ "$up" = 1 ] || { fail "boot $BOOT: the guest did not come up within ${BOOT_TIMEOUT}s"; return 1; }
+	pass "boot $BOOT: up after $(( $(date +%s) - start ))s"
+}
+
+stop_guest() {	# the launcher's own way (SIGTERM, as Ctrl-C), if it still runs
+	[ -n "$LAUNCHER" ] || return 0
+	if kill -0 "$LAUNCHER" 2>/dev/null; then
+		kill -TERM "$LAUNCHER" 2>/dev/null || true
+		local i
+		for i in $(seq 1 90); do kill -0 "$LAUNCHER" 2>/dev/null || break; sleep 1; done
+		kill -TERM "$LAUNCHER" 2>/dev/null || true
+	fi
+	wait "$LAUNCHER" 2>/dev/null || true
+	LAUNCHER=""
+}
+
+finish() {
+	stop_guest
+	echo
+	for f in "$E2E_DIR"/launcher-*.log; do
+		[ -f "$f" ] || continue
+		echo "--- $f"
+		cat "$f"
+	done
+	echo "--- serial log, last 40 lines ($RENKU_SERIAL)"
+	tail -n 40 "$RENKU_SERIAL" 2>/dev/null || true
+	echo
+	echo "logs and screenshots: $E2E_DIR"
+	[ "$FAILED" = 0 ] && echo "desktop e2e test passed" || echo "desktop e2e test FAILED"
+	exit "$FAILED"
+}
+trap finish EXIT
+
+# QMP: one command; screendump also takes a file name.
+qmp() {	# $1 = command, $2 = screendump file
+	python3 -I - "$RENKU_QMP" "$@" <<'PY'
+import json, socket, sys
+path, command = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+s.connect(path)
+f = s.makefile("rw")
+f.readline()
+def send(obj):
+    f.write(json.dumps(obj) + "\n"); f.flush()
+    while True:
+        reply = json.loads(f.readline())
+        if "return" in reply or "error" in reply:
+            return reply
+send({"execute": "qmp_capabilities"})
+args = {"filename": sys.argv[3]} if command == "screendump" else {}
+reply = send({"execute": command, "arguments": args})
+sys.exit(0 if "return" in reply else 1)
+PY
+}
+
+# Size and a rough "is anything drawn" for a screendump (PPM, P6).
+screen_info() {	# $1 = .ppm -> "W H COLOURS"
+	python3 -I - "$1" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+fields, pos = [], 0
+while len(fields) < 4:
+    while data[pos:pos+1].isspace():
+        pos += 1
+    if data[pos:pos+1] == b"#":
+        pos = data.index(b"\n", pos)
+        continue
+    end = pos
+    while not data[end:end+1].isspace():
+        end += 1
+    fields.append(data[pos:end]); pos = end
+pos += 1
+w, h = int(fields[1]), int(fields[2])
+pixels = data[pos:pos + w * h * 3]
+colours = set(pixels[i:i+3] for i in range(0, len(pixels), 3 * 97))
+print(w, h, len(colours))
+PY
+}
+
+screenshot() {	# $1 = name -> $E2E_DIR/$1.ppm, prints screen_info
+	rm -f "$E2E_DIR/$1.ppm"
+	qmp screendump "$E2E_DIR/$1.ppm" >/dev/null 2>&1 || return 1
+	for _ in 1 2 3 4 5; do [ -s "$E2E_DIR/$1.ppm" ] && break; sleep 1; done
+	screen_info "$E2E_DIR/$1.ppm"
+}
+
+wait_for() {	# $1 = seconds, rest = command; true once the command is
+	local limit="$1" start
+	shift
+	start=$(date +%s)
+	while [ $(( $(date +%s) - start )) -lt "$limit" ]; do
+		"$@" >/dev/null 2>&1 && return 0
+		sleep 3
+	done
+	return 1
+}
+
+# A VNC client that asks for a desktop size (RFB SetDesktopSize), the way
+# QEMU's cocoa window passes its new size on.
+vnc_resize() {	# $1 = width, $2 = height
+	python3 -I - "$VNC_PORT" "$1" "$2" <<'PY'
+import socket, struct, sys, time
+port, w, h = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+s = socket.create_connection(("127.0.0.1", port), timeout=20)
+def recv(n):
+    b = b""
+    while len(b) < n:
+        chunk = s.recv(n - len(b))
+        if not chunk:
+            raise SystemExit("vnc: closed")
+        b += chunk
+    return b
+recv(12); s.sendall(b"RFB 003.008\n")
+types = recv(recv(1)[0])
+if 1 not in types:
+    raise SystemExit("vnc: needs no authentication")
+s.sendall(b"\x01")
+if struct.unpack(">I", recv(4))[0] != 0:
+    raise SystemExit("vnc: refused")
+s.sendall(b"\x01")
+recv(20); recv(struct.unpack(">I", recv(4))[0])
+# SetEncodings: raw, DesktopSize, ExtendedDesktopSize
+encodings = [0, -223, -308]
+s.sendall(struct.pack(">BBH", 2, 0, len(encodings)) + b"".join(struct.pack(">i", e) for e in encodings))
+s.sendall(struct.pack(">BBHHBB", 251, 0, w, h, 1, 0) + struct.pack(">IHHHHI", 0, 0, 0, w, h, 0))
+time.sleep(2)
+s.close()
+PY
+}
+
+# --- first boot -------------------------------------------------------------
+rm -f "$OVERLAY" "$OVERLAY.clean"
+# the power button alone, below: the launcher must not also ask renku_webdavd
+RENKU_SHUTDOWN_REQUEST=0 start_guest || exit 1
+
+# An image from before 0048-0050 has none of what follows: CI tries the
+# latest release, which may be one. E2E_REQUIRE=1 (the ISO just built)
+# fails instead.
+skip_old_image() {
+	if [ "${E2E_REQUIRE:-0}" = "1" ]; then
+		fail "$1"
+	else
+		echo "skip  $1 -- an image from before arm64-patch 0048-0050; nothing to test"
+	fi
+	exit "$FAILED"
+}
+
+# SSH, with this test's key, through the share
+curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
+curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null \
+	|| skip_old_image "the share does not take this run's key"
+if wait_for 60 guest true; then
+	pass "ssh with a key put in through the share"
+else
+	fail "ssh: no login with the key put in through the share"
+	exit 1
+fi
+guest 'test -x /bin/renku_resize' || skip_old_image "no /bin/renku_resize in the image"
+
+if guest 'df' | plain | grep -A1 '^/boot/home ' | grep -q bfs \
+		&& guest 'cat /boot/home/config/settings/renku_home_image' >/dev/null 2>&1; then
+	pass "the home folder is the RenkuOS Home volume"
+else
+	fail "the home folder is not on a volume of its own"
+fi
+
+if wait_for "$STEP_TIMEOUT" desktop_up; then
+	pass "Tracker and Deskbar run"
+else
+	fail "no Tracker and Deskbar after ${STEP_TIMEOUT}s"
+fi
+sleep 5
+read -r W H COLOURS < <(screenshot desktop || echo "0 0 0")
+if [ "$COLOURS" -ge 8 ]; then
+	pass "the screen shows a desktop (${W}x${H}, $COLOURS colours sampled)"
+else
+	fail "the screen looks blank (${W}x${H}, $COLOURS colours sampled)"
+fi
+
+if [ "${E2E_NET:-1}" = "1" ]; then
+	if guest 'curl -sI -m 30 https://example.com' 2>/dev/null | head -1 | grep -q ' 200'; then
+		pass "the guest reaches https://example.com"
+	else
+		fail "no HTTPS from the guest"
+	fi
+fi
+
+if curl -fs -m 10 -X OPTIONS -D - -o /dev/null "http://127.0.0.1:$FORWARD_PORT/" 2>/dev/null \
+		| grep -qi '^DAV:'; then
+	pass "RENKU_FORWARD: Mac port $FORWARD_PORT reaches the guest's port 2280"
+else
+	fail "RENKU_FORWARD: nothing answers on Mac port $FORWARD_PORT"
+fi
+
+# an app installed now is on the list renku_apps keeps in the home folder
+TEST_APP=rtemperature
+APPS_TESTED=0
+if [ "${E2E_NET:-1}" = "1" ] && guest 'test -x /bin/renku_apps'; then
+	APPS_TESTED=1
+	if guest "pkgman install -y $TEST_APP" >"$E2E_DIR/pkgman.log" 2>&1; then
+		on_list() { guest 'cat /boot/home/config/settings/renku/apps' 2>/dev/null | grep -qx "$TEST_APP"; }
+		if wait_for 90 on_list; then
+			pass "$TEST_APP installed with pkgman is on renku_apps' list"
+		else
+			fail "$TEST_APP is installed but not on ~/config/settings/renku/apps"
+		fi
+	else
+		fail "pkgman install $TEST_APP failed (pkgman.log)"
+	fi
+elif [ "${E2E_NET:-1}" = "1" ]; then
+	echo "skip  no /bin/renku_apps in the image (arm64-patch 0052)"
+fi
+
+guest '(/system/apps/WebPositive about:blank >/dev/null 2>&1 &)' || true
+if wait_for "$STEP_TIMEOUT" webpositive_up; then
+	sleep 15
+	read -r _ _ COLOURS2 < <(screenshot webpositive || echo "0 0 0")
+	if ! cmp -s "$E2E_DIR/desktop.ppm" "$E2E_DIR/webpositive.ppm"; then
+		pass "WebPositive runs and the screen changed ($COLOURS2 colours sampled)"
+	else
+		fail "WebPositive runs but the screen did not change"
+	fi
+	guest 'hey WebPositive quit' >/dev/null 2>&1 || guest 'kill WebPositive' >/dev/null 2>&1 || true
+else
+	fail "WebPositive did not start within ${STEP_TIMEOUT}s"
+fi
+
+# the screen follows the host's proposed size
+vnc_resize 1024 768 || true
+resized() { read -r w h _ < <(screenshot resized || echo "0 0 0"); [ "$w" = 1024 ] && [ "$h" = 768 ]; }
+if wait_for 60 resized; then
+	pass "the screen followed the proposed size (1024x768)"
+else
+	read -r w h _ < <(screenshot resized || echo "0 0 0")
+	fail "the screen stayed ${w}x${h} after a 1024x768 proposal"
+fi
+
+guest 'echo kept > /boot/home/e2e-kept && sync' || fail "could not write to the home folder"
+
+# QEMU's power button alone
+qmp system_powerdown || fail "QMP system_powerdown failed"
+if wait_for 180 launcher_gone; then
+	wait "$LAUNCHER" 2>/dev/null || true
+	LAUNCHER=""
+	if grep -q '^snapshot: ' "$E2E_DIR/launcher-1.log"; then
+		pass "the power button shut the guest down cleanly"
+	else
+		fail "QEMU ended after the power button, but not by a guest shutdown"
+	fi
+else
+	fail "the guest did not power off within 180s of the power button"
+	stop_guest
+fi
+
+# --- second boot, from a new overlay ------------------------------------------
+rm -f "$OVERLAY" "$OVERLAY.clean"
+start_guest || exit 1
+if wait_for 60 guest true; then
+	pass "ssh with the key kept in the home folder"
+	if [ "$(guest 'cat /boot/home/e2e-kept' 2>/dev/null)" = kept ]; then
+		pass "the home folder kept its file across a new overlay"
+	else
+		fail "the file written in the home folder is gone"
+	fi
+else
+	fail "ssh: the key in the home folder is gone after a new overlay"
+fi
+if [ "$APPS_TESTED" = 1 ]; then
+	reinstalled() { guest 'ls /boot/system/packages' 2>/dev/null | grep -q "^$TEST_APP-"; }
+	if wait_for "$STEP_TIMEOUT" reinstalled; then
+		pass "$TEST_APP was installed again on the new overlay"
+	else
+		fail "$TEST_APP was not installed again within ${STEP_TIMEOUT}s"
+	fi
+fi
+stop_guest
+if grep -q '^snapshot: ' "$E2E_DIR/launcher-2.log"; then
+	pass "SIGTERM shut the guest down cleanly"
+else
+	fail "SIGTERM did not shut the guest down cleanly"
+fi

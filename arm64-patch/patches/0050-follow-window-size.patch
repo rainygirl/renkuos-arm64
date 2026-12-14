@@ -1,0 +1,315 @@
+Subject: [PATCH] the screen follows the size of the QEMU window
+
+0040 made the virtio_gpu driver report the size QEMU proposes -- the size of
+its window, which changes when the window is resized -- and 0039 lets Screen
+pick the UI scale for it, but what acts on it, R Retina's rretina_resize, was
+only in R Retina's own package. Resizing the window scaled the same
+boot-time screen into it.
+
+renku_resize is rretina_resize (renkuos-rretina's resize/, MIT, by the same
+author) in the image, started with the desktop: every half second it asks
+the driver for the proposed size and, once that has held still for a
+second, switches the screen to it with BScreen::SetMode(). It quits where
+there is no virtio-gpu display, and leaves the screen to rretina_resize when
+R Retina is installed. It reads the same ~/config/settings/rretina_resize
+(host_scale) that Screen's UI scale setting writes.
+
+QEMU proposes nothing new with no window (-display none), and in macOS full
+screen the launcher's qemu-notch dylib proposes the panel's own pixels, the
+size the guest already boots at, so neither case changes.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 04873856..6a89e024 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	release
+ 	renice
+ 	renku_grow_boot
++	renku_resize
+ 	renku_webdavd
+ 	resattr
+ 	resizefs
+diff --git a/data/launch/user b/data/launch/user
+index 4e812399..a41f5e75 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -17,6 +17,13 @@ target desktop {
+ 		on initial_volumes_mounted
+ 	}
+ 
++	# The screen follows the size of the QEMU window (see
++	# src/bin/renku_resize.cpp); quits on anything but virtio-gpu.
++	job x-vnd.Renku-resize {
++		launch /bin/renku_resize
++		no_safemode
++	}
++
+ 	job x-vnd.Haiku-LaunchBox {
+ 		launch /system/apps/LaunchBox
+ 		if setting ~/config/settings/LaunchBox/main_settings autostart
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index 17526dd6..cefff76f 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -19,6 +19,7 @@ AddResources fortune : fortune.rdef ;
+ AddResources hey : hey.rdef ;
+ AddResources mimeset : mimeset.rdef ;
+ AddResources mountvolume : mountvolume.rdef ;
++AddResources renku_resize : renku_resize.rdef ;
+ AddResources notify : notify.rdef ;
+ AddResources setmime : setmime.rdef ;
+ AddResources urlwrapper : urlwrapper.rdef ;
+@@ -173,6 +174,14 @@ StdBinCommands
+ 	mountvolume.cpp
+ 	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
+ 
++# follows the QEMU window's size; needs the virtio_gpu driver's interface
++ObjectHdrs [ FGristFiles renku_resize$(SUFOBJ) ]
++	: [ FDirName $(HAIKU_TOP) headers private graphics virtio ]
++	  [ FDirName $(HAIKU_TOP) headers private graphics common ] ;
++StdBinCommands
++	renku_resize.cpp
++	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++
+ # commands that need libstdc++ only
+ StdBinCommands
+ 	diff_zip.cpp
+diff --git a/src/bin/renku_resize.cpp b/src/bin/renku_resize.cpp
+new file mode 100644
+index 00000000..5d277253
+--- /dev/null
++++ b/src/bin/renku_resize.cpp
+@@ -0,0 +1,226 @@
++/*
++ * renku_resize: follows the size of the host window on QEMU's virtio-gpu.
++ *
++ * QEMU proposes the size of its window (resized, or full screen) as the
++ * display's preferred size; the virtio_gpu driver reports it through
++ * VIRTIO_GPU_GET_PREFERRED_SIZE (arm64-patch 0040). This background
++ * application asks every half second and switches the screen to it once it
++ * has held still for a second, the way a window manager on other systems
++ * follows the host window. It quits when there is no virtio-gpu display,
++ * and when R Retina's own rretina_resize, which it is taken from, is
++ * installed.
++ *
++ * QEMU's cocoa display on a Retina Mac reports the window in points, not
++ * pixels. ~/config/settings/rretina_resize may say "host_scale 2" (Screen's
++ * UI scale writes it): the screen is then made twice the window's point
++ * size, which QEMU (with -display cocoa,zoom-to-fit=on) draws one guest
++ * pixel per physical pixel.
++ *
++ * From renkuos-rretina's resize/rretina_resize.cpp,
++ * Copyright (c) 2026 Lee JunHaeng. Distributed under the terms of the MIT
++ * License.
++ */
++
++#include <Application.h>
++#include <Directory.h>
++#include <Entry.h>
++#include <FindDirectory.h>
++#include <MessageRunner.h>
++#include <Path.h>
++#include <Screen.h>
++
++#include <algorithm>
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <virtio_info.h>
++
++
++static const uint32 kMsgPoll = 'poll';
++static const bigtime_t kPollInterval = 500000;
++
++
++class ResizeApp : public BApplication {
++public:
++	ResizeApp()
++		:
++		BApplication("application/x-vnd.Renku-resize"),
++		fDevice(-1),
++		fRunner(NULL),
++		fCandidateWidth(0),
++		fCandidateHeight(0),
++		fStablePolls(0),
++		fHostScale(_ReadHostScale())
++	{
++	}
++
++	~ResizeApp()
++	{
++		delete fRunner;
++		if (fDevice >= 0)
++			close(fDevice);
++	}
++
++	void ReadyToRun()
++	{
++		// R Retina's rretina_resize does the same; leave the screen to it
++		BEntry rretina("/boot/system/bin/rretina_resize");
++		if (rretina.Exists()) {
++			Quit();
++			return;
++		}
++
++		fDevice = _OpenDevice();
++		if (fDevice < 0) {
++			Quit();
++			return;
++		}
++		BMessage poll(kMsgPoll);
++		fRunner = new BMessageRunner(be_app_messenger, &poll, kPollInterval);
++	}
++
++	void MessageReceived(BMessage* message)
++	{
++		if (message->what == kMsgPoll)
++			_Poll();
++		else
++			BApplication::MessageReceived(message);
++	}
++
++private:
++	static float _ReadHostScale()
++	{
++		BPath path;
++		if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
++			|| path.Append("rretina_resize") != B_OK)
++			return 1.0f;
++
++		float scale = 1.0f;
++		FILE* file = fopen(path.Path(), "r");
++		if (file == NULL)
++			return scale;
++		char line[128];
++		while (fgets(line, sizeof(line), file) != NULL) {
++			float value;
++			if (sscanf(line, " host_scale %f", &value) == 1
++				&& value >= 1.0f && value <= 4.0f)
++				scale = value;
++		}
++		fclose(file);
++		return scale;
++	}
++
++	static int _OpenDevice(const char* directoryPath = "/dev/graphics")
++	{
++		// virtio_gpu publishes its node as /dev/graphics/virtio/<n>
++		BDirectory directory(directoryPath);
++		BEntry entry;
++		while (directory.GetNextEntry(&entry) == B_OK) {
++			BPath path;
++			if (entry.GetPath(&path) != B_OK)
++				continue;
++			if (entry.IsDirectory()) {
++				if (strncmp(path.Leaf(), "virtio", 6) == 0) {
++					int device = _OpenDevice(path.Path());
++					if (device >= 0)
++						return device;
++				}
++				continue;
++			}
++			if (strncmp(directoryPath, "/dev/graphics/virtio", 20) != 0
++				&& strncmp(path.Leaf(), "virtio", 6) != 0)
++				continue;
++			int device = open(path.Path(), O_RDWR);
++			if (device < 0)
++				continue;
++			virtio_gpu_preferred_size size;
++			if (ioctl(device, VIRTIO_GPU_GET_PREFERRED_SIZE, &size,
++					sizeof(size)) == 0)
++				return device;
++			close(device);
++		}
++		return -1;
++	}
++
++	void _Poll()
++	{
++		virtio_gpu_preferred_size size;
++		if (ioctl(fDevice, VIRTIO_GPU_GET_PREFERRED_SIZE, &size,
++				sizeof(size)) != 0)
++			return;
++
++		// Screen's UI scale choice rewrites it at any time
++		fHostScale = _ReadHostScale();
++
++		uint32 width = (uint32)(size.width * fHostScale + 0.5f);
++		uint32 height = (uint32)(size.height * fHostScale + 0.5f);
++		if (width > size.max_width || height > size.max_height) {
++			// keep the aspect ratio inside what the frame buffer holds
++			double scale = std::min((double)size.max_width / width,
++				(double)size.max_height / height);
++			width = (uint32)(width * scale);
++			height = (uint32)(height * scale);
++		}
++		width &= ~7u;
++			// app_server's frame buffer rows must be a multiple of 8 pixels:
++			// 2298 pixels wide drew every row shifted (a sheared screen)
++		if (width < 640 || height < 400)
++			return;
++
++		if (width != fCandidateWidth || height != fCandidateHeight) {
++			fCandidateWidth = width;
++			fCandidateHeight = height;
++			fStablePolls = 0;
++			return;
++		}
++		if (++fStablePolls != 2)
++			return;
++			// acts once per new size, after a second without change
++
++		BScreen screen;
++		display_mode mode;
++		if (screen.GetMode(&mode) != B_OK)
++			return;
++		if (mode.virtual_width == width && mode.virtual_height == height)
++			return;
++
++		mode.virtual_width = width;
++		mode.virtual_height = height;
++		mode.timing.h_display = width;
++		mode.timing.v_display = height;
++		mode.timing.h_sync_start = width + 48;
++		mode.timing.h_sync_end = width + 80;
++		mode.timing.h_total = width + 160;
++		mode.timing.v_sync_start = height + 3;
++		mode.timing.v_sync_end = height + 8;
++		mode.timing.v_total = height + 40;
++		mode.timing.pixel_clock = (uint32)((uint64)mode.timing.h_total
++			* mode.timing.v_total * 60 / 1000);
++		mode.h_display_start = 0;
++		mode.v_display_start = 0;
++
++		status_t status = screen.SetMode(&mode);
++		syslog(LOG_INFO, "rretina_resize: %" B_PRIu32 "x%" B_PRIu32 ": %s\n",
++			width, height, strerror(status));
++	}
++
++	int				fDevice;
++	BMessageRunner*	fRunner;
++	uint32			fCandidateWidth;
++	uint32			fCandidateHeight;
++	int32			fStablePolls;
++	float			fHostScale;
++};
++
++
++int
++main()
++{
++	ResizeApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/bin/renku_resize.rdef b/src/bin/renku_resize.rdef
+new file mode 100644
+index 00000000..6f577399
+--- /dev/null
++++ b/src/bin/renku_resize.rdef
+@@ -0,0 +1 @@
++resource app_signature "application/x-vnd.Renku-resize";

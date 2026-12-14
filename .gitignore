@@ -4,8 +4,13 @@
 *.image
 *.img
 *.qcow2
+*.clean
+*.before-restore
 serial.log
 serial-bridged.log
+serial*.log.[0-9]*
+serial*.log.qemu-args
+reports/
 
 # Cross-compiled per-architecture binaries -- regenerate with
 # appmarket/tools/cross-build.sh rather than committing these.

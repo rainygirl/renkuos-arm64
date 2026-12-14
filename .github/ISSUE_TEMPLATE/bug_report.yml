@@ -1,0 +1,30 @@
+name: Bug report
+description: RenkuOS arm64 crashed, did not boot, or does something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        After a crash or a failed boot, the launcher writes a report
+        (`renku-report-*.zip` in `reports/`, in `~/Library/Application Support/Renku`
+        for MacRenkuOS) and a link that opens this form with a summary filled in.
+        `run-qemu-renku-arm64.sh --report` writes one for the last run.
+        Please attach the .zip below.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Report summary
+      description: Filled in by the launcher's link; paste summary.txt from the report otherwise.
+      render: text
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Report
+      description: Drag the renku-report-*.zip here.

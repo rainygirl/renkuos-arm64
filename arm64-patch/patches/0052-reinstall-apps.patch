@@ -1,0 +1,405 @@
+From: RENKU arm64
+Subject: [PATCH] renku_apps: put back the apps installed before a new live image
+
+The live session's system, /boot/system/packages included, lives in a
+qcow2 overlay that belongs to one ISO: a new release starts with nothing
+installed through pkgman or R AppMarket. The home folder is on a volume of
+its own (0048) and stays, so keep the list of installed apps there.
+
+renku_apps (src/bin, started by a data/launch/user job) does nothing when
+/boot/home is on the boot volume. Otherwise it records what
+/boot/system/packages holds at the first login of a fresh system -- a new
+image, or the overlay deleted to reset it, told apart by a marker it
+leaves in /boot/system/settings, which goes with the overlay -- as the
+image's own packages, and from then on keeps the names of the packages
+installed beyond those in ~/config/settings/renku/apps, every 20 seconds
+after the packages directory changes. At the first login of the next
+fresh system it installs whatever on that list it does not have, with pkgman
+(all at once, else one by one, retried for ten minutes while nothing
+installs), and says so in a notification. What cannot be installed stays
+on the list and is tried again at the next login. Packages in
+~/config/packages need nothing: they are on the home volume already.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0051 applied.
+
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 6a89e024..cfe37d48 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	renice
+ 	renku_grow_boot
+ 	renku_resize
++	renku_apps
+ 	renku_webdavd
+ 	resattr
+ 	resizefs
+diff --git a/data/launch/user b/data/launch/user
+index a41f5e75..c35a0c20 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -24,6 +24,13 @@ target desktop {
+ 		no_safemode
+ 	}
+ 
++	# Puts back, after a new live image, the apps installed before it (see
++	# src/bin/renku_apps.cpp); quits when the home folder is on /boot.
++	job x-vnd.Renku-apps {
++		launch /bin/renku_apps
++		no_safemode
++	}
++
+ 	job x-vnd.Haiku-LaunchBox {
+ 		launch /system/apps/LaunchBox
+ 		if setting ~/config/settings/LaunchBox/main_settings autostart
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index cefff76f..432bcf1d 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -19,6 +19,7 @@ AddResources fortune : fortune.rdef ;
+ AddResources hey : hey.rdef ;
+ AddResources mimeset : mimeset.rdef ;
+ AddResources mountvolume : mountvolume.rdef ;
++AddResources renku_apps : renku_apps.rdef ;
+ AddResources renku_resize : renku_resize.rdef ;
+ AddResources notify : notify.rdef ;
+ AddResources setmime : setmime.rdef ;
+@@ -182,6 +183,11 @@ StdBinCommands
+ 	renku_resize.cpp
+ 	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
+ 
++# puts back the apps installed before a new live image (needs the home volume)
++StdBinCommands
++	renku_apps.cpp
++	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++
+ # commands that need libstdc++ only
+ StdBinCommands
+ 	diff_zip.cpp
+diff --git a/src/bin/renku_apps.cpp b/src/bin/renku_apps.cpp
+new file mode 100644
+index 00000000..d16a5f5e
+--- /dev/null
++++ b/src/bin/renku_apps.cpp
+@@ -0,0 +1,312 @@
++/*
++ * renku_apps: puts back the apps installed before a new RenkuOS image.
++ *
++ * The live session's system -- /boot/system/packages included -- is in a
++ * qcow2 overlay that belongs to one ISO, so a new release starts without
++ * anything installed with pkgman or R AppMarket; the home folder is on a
++ * volume of its own and stays (arm64-patch 0048). This keeps, in that home
++ * volume, the names of the system packages that are not the image's own
++ * (~/config/settings/renku/apps), and on the first login of a new image
++ * installs those again with pkgman.
++ *
++ * The image's own packages are what /boot/system/packages holds at the
++ * first login of a fresh system -- a new image, or the overlay deleted to
++ * reset it -- told apart by a marker this leaves in the system's settings
++ * (/boot/system/settings/renku_apps), which lives and goes with the
++ * overlay. Anything installed after that is the user's: kept in the list
++ * while installed, dropped when removed. Packages
++ * that cannot be installed again (no network yet, gone from the
++ * repository) stay on the list and are tried again at the next login.
++ *
++ * Does nothing when the home folder is on the boot volume (an installed
++ * disk, or a live session without a home volume): nothing to put back.
++ *
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ */
++
++#include <Application.h>
++#include <FindDirectory.h>
++#include <Notification.h>
++#include <Path.h>
++
++#include <dirent.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <set>
++#include <string>
++
++
++typedef std::set<std::string> NameSet;
++
++static const char* kPackagesDir = "/boot/system/packages";
++static const int kInstallAttempts = 20;
++static const int kRetrySeconds = 30;
++static const int kWatchSeconds = 20;
++
++static BPath sSettings;
++
++
++static std::string
++SettingsFile(const char* name)
++{
++	BPath path(sSettings);
++	path.Append(name);
++	return path.Path();
++}
++
++
++static bool
++ValidName(const std::string& name)
++{
++	if (name.empty())
++		return false;
++	for (size_t i = 0; i < name.size(); i++) {
++		char c = name[i];
++		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
++				|| (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '+'))
++			return false;
++	}
++	return true;
++}
++
++
++// Names of the packages in /boot/system/packages: "<name>-<version>-...".
++static NameSet
++Installed()
++{
++	NameSet names;
++	DIR* dir = opendir(kPackagesDir);
++	if (dir == NULL)
++		return names;
++	while (struct dirent* entry = readdir(dir)) {
++		size_t length = strlen(entry->d_name);
++		if (length < 6 || strcmp(entry->d_name + length - 5, ".hpkg") != 0)
++			continue;
++		const char* dash = strchr(entry->d_name, '-');
++		if (dash == NULL)
++			continue;
++		std::string name(entry->d_name, dash - entry->d_name);
++		if (ValidName(name))
++			names.insert(name);
++	}
++	closedir(dir);
++	return names;
++}
++
++
++static bool
++ReadSet(const std::string& file, NameSet& names)
++{
++	names.clear();
++	FILE* f = fopen(file.c_str(), "r");
++	if (f == NULL)
++		return false;
++	char line[256];
++	while (fgets(line, sizeof(line), f) != NULL) {
++		line[strcspn(line, "\r\n")] = '\0';
++		if (ValidName(line))
++			names.insert(line);
++	}
++	fclose(f);
++	return true;
++}
++
++
++static void
++WriteSet(const std::string& file, const NameSet& names)
++{
++	std::string temp = file + ".new";
++	FILE* f = fopen(temp.c_str(), "w");
++	if (f == NULL)
++		return;
++	for (NameSet::const_iterator it = names.begin(); it != names.end(); ++it)
++		fprintf(f, "%s\n", it->c_str());
++	if (fclose(f) == 0)
++		rename(temp.c_str(), file.c_str());
++	else
++		unlink(temp.c_str());
++}
++
++
++static void
++WriteLine(const std::string& file, const std::string& text)
++{
++	FILE* f = fopen(file.c_str(), "w");
++	if (f == NULL)
++		return;
++	fprintf(f, "%s\n", text.c_str());
++	fclose(f);
++}
++
++
++static NameSet
++Minus(const NameSet& a, const NameSet& b)
++{
++	NameSet result;
++	for (NameSet::const_iterator it = a.begin(); it != a.end(); ++it) {
++		if (b.find(*it) == b.end())
++			result.insert(*it);
++	}
++	return result;
++}
++
++
++static std::string
++Join(const NameSet& names, const char* separator)
++{
++	std::string text;
++	for (NameSet::const_iterator it = names.begin(); it != names.end(); ++it) {
++		if (!text.empty())
++			text += separator;
++		text += *it;
++	}
++	return text;
++}
++
++
++static void
++Notify(const char* title, const std::string& content)
++{
++	BNotification notification(B_INFORMATION_NOTIFICATION);
++	notification.SetGroup("RenkuOS");
++	notification.SetTitle(title);
++	notification.SetContent(content.c_str());
++	notification.Send();
++}
++
++
++static bool
++Pkgman(const NameSet& names)
++{
++	std::string command = "/bin/pkgman install -y";
++	for (NameSet::const_iterator it = names.begin(); it != names.end(); ++it)
++		command += " " + *it;
++	command += " >/dev/null 2>&1";
++	return system(command.c_str()) == 0;
++}
++
++
++// Installs what is pending, all at once and else one by one (one package
++// gone from the repository fails the whole transaction), until nothing is
++// left or the attempts run out. Returns what is still not installed.
++static NameSet
++Restore(NameSet pending)
++{
++	Notify("Reinstalling your apps",
++		"From before the update: " + Join(pending, ", "));
++	for (int attempt = 0; attempt < kInstallAttempts; attempt++) {
++		if (attempt > 0)
++			sleep(kRetrySeconds);
++		if (!Pkgman(pending)) {
++			for (NameSet::const_iterator it = pending.begin();
++					it != pending.end(); ++it) {
++				NameSet one;
++				one.insert(*it);
++				Pkgman(one);
++			}
++		}
++		NameSet left = Minus(pending, Installed());
++		if (left.size() != pending.size())
++			WriteSet(SettingsFile("apps-pending"), left);
++		bool progress = left.size() < pending.size();
++		pending = left;
++		if (pending.empty())
++			break;
++		// something installed, so the network works: what is left is gone
++		// from the repository, and another try now will not change that
++		if (progress)
++			break;
++	}
++	if (pending.empty())
++		Notify("Your apps are back", "Reinstalled everything from before the update.");
++	else {
++		Notify("Some apps could not be reinstalled",
++			Join(pending, ", ") + " -- tried again at the next login.");
++	}
++	WriteSet(SettingsFile("apps-pending"), pending);
++	return pending;
++}
++
++
++int
++main()
++{
++	BApplication app("application/x-vnd.Renku-apps");
++
++	struct stat bootStat, homeStat;
++	if (stat("/boot", &bootStat) != 0 || stat("/boot/home", &homeStat) != 0
++			|| bootStat.st_dev == homeStat.st_dev) {
++		// the home folder is on the boot volume: nothing to put back
++		return 0;
++	}
++
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &sSettings) != B_OK)
++		return 1;
++	sSettings.Append("renku");
++	mkdir(sSettings.Path(), 0755);
++
++	NameSet pending;
++	ReadSet(SettingsFile("apps-pending"), pending);
++
++	BPath marker;
++	if (find_directory(B_SYSTEM_SETTINGS_DIRECTORY, &marker) != B_OK)
++		return 1;
++	marker.Append("renku_apps");
++	if (access(marker.Path(), F_OK) != 0) {
++		// The first login of a fresh system: what is installed is the
++		// image's own. Everything the list has beyond that is put back.
++		NameSet image = Installed();
++		WriteSet(SettingsFile("image-packages"), image);
++		NameSet apps;
++		if (ReadSet(SettingsFile("apps"), apps)) {
++			NameSet missing = Minus(apps, image);
++			pending.insert(missing.begin(), missing.end());
++			WriteSet(SettingsFile("apps-pending"), pending);
++		}
++		WriteLine(marker.Path(), "the packages in /boot/system/packages at the "
++			"first login of this system are in ~/config/settings/renku/image-packages");
++	}
++
++	NameSet image;
++	ReadSet(SettingsFile("image-packages"), image);
++
++	pending = Minus(pending, Installed());
++	if (!pending.empty()) {
++		syslog(LOG_INFO, "renku_apps: reinstalling %s",
++			Join(pending, " ").c_str());
++		pending = Restore(pending);
++	} else
++		unlink(SettingsFile("apps-pending").c_str());
++
++	// From now on, keep the list up to date: the user's apps are what is
++	// installed beyond the image's own, and what could not be put back yet.
++	std::string appsFile = SettingsFile("apps");
++	NameSet written;
++	bool haveWritten = ReadSet(appsFile, written);
++	struct timespec lastChange = {0, 0};
++	bool first = true;
++	for (;;) {
++		struct stat packagesStat;
++		if (stat(kPackagesDir, &packagesStat) == 0
++			&& (first || packagesStat.st_mtim.tv_sec != lastChange.tv_sec
++				|| packagesStat.st_mtim.tv_nsec != lastChange.tv_nsec)) {
++			lastChange = packagesStat.st_mtim;
++			first = false;
++			NameSet apps = Minus(Installed(), image);
++			apps.insert(pending.begin(), pending.end());
++			if (!haveWritten || apps != written) {
++				WriteSet(appsFile, apps);
++				written = apps;
++				haveWritten = true;
++			}
++		}
++		sleep(kWatchSeconds);
++	}
++	return 0;
++}
+diff --git a/src/bin/renku_apps.rdef b/src/bin/renku_apps.rdef
+new file mode 100644
+index 00000000..29a7f394
+--- /dev/null
++++ b/src/bin/renku_apps.rdef
+@@ -0,0 +1,3 @@
++resource app_signature "application/x-vnd.Renku-apps";
++
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;

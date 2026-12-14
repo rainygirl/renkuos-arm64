@@ -1,0 +1,346 @@
+Subject: [PATCH] arm64: QEMU's power button (ACPI GED), edge-triggered SPIs
+
+QMP system_powerdown -- QEMU's power button, what closing its window can
+send -- did nothing in this guest. QEMU's arm64 "virt" machine is a
+hardware-reduced ACPI machine: there is no fixed power button event, but a
+Generic Event Device (ACPI0013) whose interrupt makes the OS run its _EVT
+method, which notifies the power button device (PNP0C0C). Nothing in Haiku
+handles a GED, and acpi_button, which handles PNP0C0C and which power_daemon
+listens to, was only built for x86.
+
+- acpi_button is in the arm64 image. While its power button device is open
+  (power_daemon keeps it open), it also handles the GED: it reads the GED's
+  interrupts from _CRS, installs a handler for each, and runs _EVT with the
+  interrupt's number from a thread (AML cannot run in an interrupt
+  handler). _EVT's Notify reaches the button's notify handler as on x86,
+  and power_daemon shuts the system down.
+- arch_int_configure_io_interrupt() exists on arm64 now, for the GICv3
+  and the GICv2: QEMU's GED pulses its line, and both drivers made every
+  SPI level-triggered, so a pulse could come and go before the CPU took
+  it. The GED's _CRS says edge, and acpi_button configures that. QEMU
+  gives hvf a GICv3 and TCG a GICv2 unless told otherwise; with only the
+  GICv3 done, the power button worked on a Mac and did nothing under TCG.
+  Other controllers keep their own setting (the new
+  InterruptController::ConfigureInterrupt does nothing by default).
+
+run-qemu-renku-arm64.sh keeps asking renku_webdavd for the shutdown as well:
+images from before this patch need it.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 2554df15..04873856 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -407,6 +407,8 @@ SYSTEM_ADD_ONS_DRIVERS_POWER = [ FFilterByBuildFeatures
+ 		amd_thermal
+ 		pch_thermal
+ 	}@ # x86,x86_64
++	acpi_button@arm64
++		# QEMU's power button, through the GED it handles (see the driver)
+ 	axp15060@riscv64
+ 	jh7110_thermal@riscv64
+ ] ;
+diff --git a/src/add-ons/kernel/drivers/power/acpi_button/Jamfile b/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
+index bd3bc83f..2b5456fa 100644
+--- a/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
++++ b/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
+@@ -1,6 +1,9 @@
+ SubDir HAIKU_TOP src add-ons kernel drivers power acpi_button ;
+ 
+ UsePrivateKernelHeaders ;
++SubDirHdrs $(HAIKU_TOP) src add-ons kernel bus_managers acpi acpica include ;
++SubDirHdrs $(HAIKU_TOP) src add-ons kernel bus_managers acpi acpica include
++	platform ;
+ 
+ KernelAddon acpi_button :
+ 	acpi_button.cpp
+diff --git a/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp b/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
+index d18890ae..7a8b5d9b 100644
+--- a/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
++++ b/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
+@@ -9,7 +9,10 @@
+ 
+ 
+ #include <ACPI.h>
++#include "acpi.h"
+ 
++#include <KernelExport.h>
++#include <arch/int.h>
+ #include <fs/select_sync_pool.h>
+ 
+ #include <stdlib.h>
+@@ -76,6 +79,141 @@ acpi_button_fixed_handler(void *context)
+ }
+ 
+ 
++//	#pragma mark - Generic Event Device
++
++
++/*!	On hardware-reduced ACPI machines -- QEMU's arm64 "virt" among them --
++	the power button is no fixed event: a Generic Event Device (ACPI0013)
++	raises an interrupt, and its _EVT method, run with that interrupt's
++	number, sends the button device (PNP0C0C) its notification. Nothing else
++	handles a GED, so the power button device does while it is open: QMP's
++	system_powerdown then reaches power_daemon, which shuts the system down.
++*/
++
++#define GED_MAX_INTERRUPTS	8
++
++static int32 sGedUsers;
++static acpi_handle sGedHandle;
++static uint32 sGedInterrupts[GED_MAX_INTERRUPTS];
++static uint32 sGedInterruptCount;
++static int32 sGedPending;
++static sem_id sGedSem = -1;
++static thread_id sGedThread = -1;
++
++
++static acpi_status
++ged_resource_callback(acpi_resource* resource, void* context)
++{
++	if (resource->Type != ACPI_RESOURCE_TYPE_EXTENDED_IRQ)
++		return AE_OK;
++
++	const ACPI_RESOURCE_EXTENDED_IRQ& irq = resource->Data.ExtendedIrq;
++	for (uint32 i = 0; i < irq.InterruptCount
++			&& sGedInterruptCount < GED_MAX_INTERRUPTS; i++) {
++		uint32 vector = irq.Interrupts[i];
++		arch_int_configure_io_interrupt(vector,
++			irq.Triggering == ACPI_EDGE_SENSITIVE
++				? B_EDGE_TRIGGERED : B_LEVEL_TRIGGERED,
++			irq.Polarity == ACPI_ACTIVE_LOW
++				? B_LOW_ACTIVE_POLARITY : B_HIGH_ACTIVE_POLARITY);
++		sGedInterrupts[sGedInterruptCount++] = vector;
++	}
++	return AE_OK;
++}
++
++
++static int32
++ged_interrupt(void* data)
++{
++	atomic_or(&sGedPending, 1 << (int32)(addr_t)data);
++	release_sem_etc(sGedSem, 1, B_DO_NOT_RESCHEDULE);
++	return B_INVOKE_SCHEDULER;
++}
++
++
++static status_t
++ged_thread(void*)
++{
++	while (acquire_sem(sGedSem) == B_OK) {
++		int32 pending = atomic_and(&sGedPending, 0);
++		for (uint32 i = 0; i < sGedInterruptCount; i++) {
++			if ((pending & (1 << i)) == 0)
++				continue;
++			acpi_object_type argument;
++			argument.object_type = ACPI_TYPE_INTEGER;
++			argument.integer.integer = sGedInterrupts[i];
++			acpi_objects arguments = { 1, &argument };
++			status_t status = sAcpi->evaluate_method(sGedHandle, "_EVT",
++				&arguments, NULL);
++			if (status != B_OK)
++				ERROR("GED _EVT(%" B_PRIu32 "): %s\n", sGedInterrupts[i],
++					strerror(status));
++		}
++	}
++	return B_OK;
++}
++
++
++static void
++ged_start()
++{
++	if (atomic_add(&sGedUsers, 1) != 0)
++		return;
++
++	char path[256];
++	if (sAcpi->get_device("ACPI0013", 0, path, sizeof(path)) != B_OK
++		|| sAcpi->get_handle(NULL, path, &sGedHandle) != B_OK)
++		return;
++
++	sGedInterruptCount = 0;
++	sGedPending = 0;
++	if (sAcpi->walk_resources(sGedHandle, (char*)"_CRS",
++			ged_resource_callback, NULL) != B_OK
++		|| sGedInterruptCount == 0) {
++		ERROR("GED %s has no interrupt\n", path);
++		return;
++	}
++
++	sGedSem = create_sem(0, "acpi GED events");
++	if (sGedSem < 0)
++		return;
++	sGedThread = spawn_kernel_thread(ged_thread, "acpi GED",
++		B_NORMAL_PRIORITY, NULL);
++	if (sGedThread < 0) {
++		delete_sem(sGedSem);
++		sGedSem = -1;
++		return;
++	}
++	resume_thread(sGedThread);
++
++	for (uint32 i = 0; i < sGedInterruptCount; i++) {
++		if (install_io_interrupt_handler(sGedInterrupts[i], ged_interrupt,
++				(void*)(addr_t)i, 0) != B_OK) {
++			ERROR("GED: cannot handle interrupt %" B_PRIu32 "\n",
++				sGedInterrupts[i]);
++		}
++	}
++	TRACE("GED %s: %" B_PRIu32 " interrupt(s)\n", path, sGedInterruptCount);
++}
++
++
++static void
++ged_stop()
++{
++	if (atomic_add(&sGedUsers, -1) != 1 || sGedSem < 0)
++		return;
++
++	for (uint32 i = 0; i < sGedInterruptCount; i++)
++		remove_io_interrupt_handler(sGedInterrupts[i], ged_interrupt,
++			(void*)(addr_t)i);
++	delete_sem(sGedSem);
++	sGedSem = -1;
++	wait_for_thread(sGedThread, NULL);
++	sGedThread = -1;
++	sGedInterruptCount = 0;
++}
++
++
+ //	#pragma mark - device module API
+ 
+ 
+@@ -131,6 +269,8 @@ acpi_button_init_device(void *_cookie, void **cookie)
+ 			ACPI_DEVICE_NOTIFY, acpi_button_notify_handler, device) != B_OK) {
+ 			ERROR("can't install notify handler\n");
+ 		}
++		if (device->type == ACPI_EVENT_POWER_BUTTON)
++			ged_start();
+ 	}
+ 
+ 
+@@ -147,6 +287,8 @@ acpi_button_uninit_device(void *_cookie)
+ 		sAcpi->remove_fixed_event_handler(device->type,
+ 			acpi_button_fixed_handler);
+ 	} else {
++		if (device->type == ACPI_EVENT_POWER_BUTTON)
++			ged_stop();
+ 		device->acpi->remove_notify_handler(device->acpi_cookie,
+ 			ACPI_DEVICE_NOTIFY, acpi_button_notify_handler);
+ 	}
+diff --git a/src/system/kernel/arch/arm/arch_int_gicv2.cpp b/src/system/kernel/arch/arm/arch_int_gicv2.cpp
+index 66f2bd80..63a4e0d2 100644
+--- a/src/system/kernel/arch/arm/arch_int_gicv2.cpp
++++ b/src/system/kernel/arch/arm/arch_int_gicv2.cpp
+@@ -120,6 +120,22 @@ GICv2InterruptController::DisableInterrupt(int32 irq)
+ }
+ 
+ 
++void
++GICv2InterruptController::ConfigureInterrupt(int32 irq, bool edgeTriggered)
++{
++	// Only SPIs: SGIs are always edge-triggered, and PPIs are per CPU.
++	uint32 count = ((fGicdRegs[GICD_REG_TYPER] & 0x1f) + 1) * 32;
++	if (irq < 32 || (uint32)irq >= count)
++		return;
++
++	// 2 bits per IRQ; the upper one set means edge-triggered
++	const uint32 bit = 1u << ((irq % 16) * 2 + 1);
++	uint32 config = fGicdRegs[GICD_REG_ICFGR + irq / 16];
++	config = edgeTriggered ? config | bit : config & ~bit;
++	fGicdRegs[GICD_REG_ICFGR + irq / 16] = config;
++}
++
++
+ void GICv2InterruptController::HandleInterrupt()
+ {
+ 	uint32_t iar = fGiccRegs[GICC_REG_IAR];
+diff --git a/src/system/kernel/arch/arm/arch_int_gicv2.h b/src/system/kernel/arch/arm/arch_int_gicv2.h
+index 40e2c3bc..69829c5d 100644
+--- a/src/system/kernel/arch/arm/arch_int_gicv2.h
++++ b/src/system/kernel/arch/arm/arch_int_gicv2.h
+@@ -14,6 +14,7 @@ public:
+ 	GICv2InterruptController(phys_addr_t gicd_regs = 0, phys_addr_t gicc_regs = 0);
+ 	void EnableInterrupt(int32 irq);
+ 	void DisableInterrupt(int32 irq);
++	void ConfigureInterrupt(int32 irq, bool edgeTriggered) override;
+ 	void HandleInterrupt();
+ 	void SendMulticastIci(CPUSet& cpuSet);
+ 	void SendBroadcastIci();
+diff --git a/src/system/kernel/arch/arm/soc.h b/src/system/kernel/arch/arm/soc.h
+index b89294d7..fc3be7bc 100644
+--- a/src/system/kernel/arch/arm/soc.h
++++ b/src/system/kernel/arch/arm/soc.h
+@@ -16,6 +16,10 @@ public:
+ 
+ 	virtual void HandleInterrupt() = 0;
+ 
++	// Edge- or level-triggered, for an interrupt not yet enabled. The
++	// controllers that do not implement it keep their own setting.
++	virtual void ConfigureInterrupt(int32 irq, bool edgeTriggered) {}
++
+ 	virtual void SendMulticastIci(CPUSet& cpuSet) {
+ 		panic("SendMulticastIci unimplemented");
+ 	}
+diff --git a/src/system/kernel/arch/arm64/arch_int.cpp b/src/system/kernel/arch/arm64/arch_int.cpp
+index 7d23b9c6..35b4bc61 100644
+--- a/src/system/kernel/arch/arm64/arch_int.cpp
++++ b/src/system/kernel/arch/arm64/arch_int.cpp
+@@ -59,6 +59,17 @@ arch_int_disable_io_interrupt(int32 irq)
+ }
+ 
+ 
++void
++arch_int_configure_io_interrupt(int32 irq, interrupt_trigger_mode mode,
++	interrupt_trigger_polarity polarity)
++{
++	// The GIC's SPIs are active-high: nothing to set for the polarity.
++	InterruptController *ic = InterruptController::Get();
++	if (ic != NULL)
++		ic->ConfigureInterrupt(irq, mode == B_EDGE_TRIGGERED);
++}
++
++
+ int32
+ arch_int_assign_to_cpu(int32 irq, int32 cpu)
+ {
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
+index 31dbf8bd..96100790 100644
+--- a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
++++ b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
+@@ -352,6 +352,24 @@ GICv3InterruptController::DisableInterrupt(int32_t vector)
+ }
+ 
+ 
++void
++GICv3InterruptController::ConfigureInterrupt(int32_t vector, bool edgeTriggered)
++{
++	// Only SPIs: SGIs are always edge-triggered, and PPIs are per CPU.
++	if (vector < 32 || vector >= fMaxInt)
++		return;
++
++	TRACE("configure vector %u %s-triggered\n", vector,
++		edgeTriggered ? "edge" : "level");
++
++	const uint32 bit = 1u << ((vector % 16) * 2 + 1);
++	uint32 config = GICD_ICFGR(vector / 16);
++	config = edgeTriggered ? config | bit : config & ~bit;
++	GICD_ICFGR(vector / 16) = config;
++	_WaitForMask(&GICD_CTLR, GICD_CTLR_RWP, 0);
++}
++
++
+ void
+ GICv3InterruptController::HandleInterrupt()
+ {
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.h b/src/system/kernel/arch/arm64/arch_int_gicv3.h
+index 53caacb7..92c1b731 100644
+--- a/src/system/kernel/arch/arm64/arch_int_gicv3.h
++++ b/src/system/kernel/arch/arm64/arch_int_gicv3.h
+@@ -19,6 +19,7 @@ public:
+ 
+ 	void EnableInterrupt(int32 irq) override;
+ 	void DisableInterrupt(int32 irq) override;
++	void ConfigureInterrupt(int32 irq, bool edgeTriggered) override;
+ 	void HandleInterrupt() override;
+ 	void SendMulticastIci(CPUSet& cpuSet) override;
+ 	void SendUnicastIci(int32 target_cpu) override;

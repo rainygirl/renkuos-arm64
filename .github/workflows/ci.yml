@@ -7,7 +7,10 @@
 #               RenkuOS/Source commit the build uses
 #   boot-smoke  tests/boot-smoke.sh -- the latest release's live ISO (or
 #               iso_url) boots headless through run-qemu-renku-arm64.sh, on
-#               an arm64 runner, and shuts down the way the launcher expects
+#               an arm64 runner, and shuts down the way the launcher expects;
+#               then tests/desktop-e2e.sh: desktop, network, WebPositive,
+#               the window size, the power button, the home disk (skipped
+#               for a release from before arm64-patch 0048-0050)
 #
 # Building the ISO itself takes hours: that is build.yml, run by hand.
 name: CI
@@ -62,7 +65,7 @@ jobs:
 
   boot-smoke:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Install QEMU
@@ -85,6 +88,10 @@ jobs:
         env:
           SMOKE_DIR: ${{ runner.temp }}/smoke
         run: tests/boot-smoke.sh "$RUNNER_TEMP/renku-arm64-live.iso"
+      - name: Desktop end to end
+        env:
+          E2E_DIR: ${{ runner.temp }}/e2e
+        run: tests/desktop-e2e.sh "$RUNNER_TEMP/renku-arm64-live.iso"
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -92,4 +99,8 @@ jobs:
           name: boot-smoke-logs
           path: |
             ${{ runner.temp }}/smoke/*.log
+            ${{ runner.temp }}/e2e/*.log
+            ${{ runner.temp }}/e2e/serial.log.*
+            ${{ runner.temp }}/e2e/*.ppm
+            ${{ runner.temp }}/e2e/reports/
           if-no-files-found: ignore

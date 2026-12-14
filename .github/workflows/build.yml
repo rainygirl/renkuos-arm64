@@ -6,7 +6,9 @@
 # build-renku-arm64-iso.sh runs directly on Linux (no Docker), inside an
 # ubuntu:22.04 container -- the same distribution the Mac's build container
 # uses. The ISOs are kept as a workflow artifact for a week; this workflow
-# does not publish a release.
+# does not publish a release. It does keep copies of the packages the build
+# downloaded from other servers, in the build-deps prerelease
+# (tools/build-deps.py), which later builds fall back to.
 name: Build ISO
 
 on:
@@ -20,6 +22,8 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: write   # the build-deps release
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     container: ubuntu:22.04
@@ -57,6 +61,10 @@ jobs:
           SKIP_CROSS_TOOLS: "1"
           RENKU_LIVE_BUILD: "1"
         run: ./build-renku-arm64-iso.sh "$GITHUB_WORKSPACE/out/renku-arm64-live.iso"
+      - name: Keep copies of the packages it downloaded
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/build-deps.py archive "$RENKU_WORK_DIR/external-packages.tsv"
       - uses: actions/upload-artifact@v4
         with:
           name: renku-arm64-iso
@@ -67,7 +75,7 @@ jobs:
   boot-smoke:
     needs: build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -84,10 +92,20 @@ jobs:
         env:
           SMOKE_DIR: ${{ runner.temp }}/smoke
         run: tests/boot-smoke.sh out/renku-arm64-live.iso
+      - name: Desktop end to end
+        env:
+          E2E_DIR: ${{ runner.temp }}/e2e
+          E2E_REQUIRE: "1"
+        run: tests/desktop-e2e.sh out/renku-arm64-live.iso
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: boot-smoke-logs
-          path: ${{ runner.temp }}/smoke/*.log
+          path: |
+            ${{ runner.temp }}/smoke/*.log
+            ${{ runner.temp }}/e2e/*.log
+            ${{ runner.temp }}/e2e/serial.log.*
+            ${{ runner.temp }}/e2e/*.ppm
+            ${{ runner.temp }}/e2e/reports/
           if-no-files-found: ignore

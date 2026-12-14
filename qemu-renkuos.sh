@@ -9,9 +9,11 @@
 # notch strip included, at the panel's native resolution (R Retina picks 2x).
 #
 # Data lives in ~/Library/Application Support/Renku, shared with MacRenkuOS
-# (`renkuos` command). Writes persist in renku-arm64-live-overlay.qcow2 there;
-# delete it to reset. Extra args pass to the launcher (e.g. --window, --clipboard,
-# --restore to boot the copy kept after the last clean shutdown).
+# (`renkuos` command). Writes persist in renku-arm64-live-overlay.qcow2 there
+# (delete it to reset the system), the home folder in renku-arm64-live-home.qcow2
+# (kept when a new release replaces the overlay; delete it to reset the home
+# folder). Extra args pass to the launcher (e.g. --window, --clipboard,
+# --restore to boot the copies kept after the last clean shutdown, --report).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
 set -euo pipefail
 
@@ -74,12 +76,28 @@ latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/l
 current=$(cat "$TAG_FILE" 2>/dev/null || true)
 if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   # A partial download of a different release cannot be resumed.
-  [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part"
+  [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part" "$ISO.gz.part"
   echo "$latest" > "$ISO.part.tag"
   log "Downloading the RenkuOS live image${latest:+ ($latest)}"
-  if curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL"; then
+  # gzip'd, a fifth smaller; releases from before it only have the .iso
+  got=0
+  if curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$ISO_URL.gz"; then
+    if gzip -dc "$ISO.gz.part" > "$ISO.part"; then
+      rm -f "$ISO.gz.part"
+      got=1
+    else
+      # a broken download: the plain image instead
+      rm -f "$ISO.gz.part" "$ISO.part"
+      curl -fL --retry 3 --progress-bar -o "$ISO.part" "$ISO_URL" && got=1
+    fi
+  elif [ ! -s "$ISO.gz.part" ]; then
+    rm -f "$ISO.gz.part"
+    curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL" && got=1
+  fi
+  if [ "$got" = 1 ]; then
     mv "$ISO.part" "$ISO"
-    # the overlay, and its clean copies, are bound to the old ISO
+    # the overlay, and its clean copies, are bound to the old ISO; the home
+    # disk (renku-arm64-live-home.qcow2) is not, and stays
     rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
     echo "$latest" > "$TAG_FILE"
   else

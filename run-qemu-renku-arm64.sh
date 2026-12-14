@@ -13,7 +13,9 @@
 #                                       included; what MacRenkuOS runs. Writes
 #                                       land in a qcow2 overlay next to the ISO
 #                                       that persists across runs (delete it to
-#                                       reset to a pristine live session)
+#                                       reset to a pristine live session);
+#                                       the home folder is on a disk of its
+#                                       own (see "Home folder" below)
 #   ./run-qemu-renku-arm64.sh --headless     no window; QMP control socket only
 #   ./run-qemu-renku-arm64.sh --tcg          force emulation over hvf
 #   ./run-qemu-renku-arm64.sh --bridged      add a second NIC on the real LAN
@@ -26,6 +28,9 @@
 #   ./run-qemu-renku-arm64.sh --restore      put back the copy of the disk taken
 #                                       after the last clean shutdown, then
 #                                       boot (see "Clean copies" below)
+#   ./run-qemu-renku-arm64.sh --report       make a report of the last run for
+#                                       a bug report, without booting (see
+#                                       "Reports" below)
 #
 # The disk (renku-arm64-vm.img, created empty on first run) persists between
 # runs. The installer medium is renku-arm64.iso, built by
@@ -62,6 +67,10 @@
 #   the guest is only reachable from this Mac, never from other machines on
 #   the LAN. (The forward used to listen on every interface, which put the
 #   guest's sshd on the LAN after all; it is bound to loopback now.)
+#   RENKU_FORWARD forwards more ports the same way, e.g. RENKU_FORWARD=8080:80
+#   to open a web server in the guest at http://127.0.0.1:8080 on the Mac
+#   ("8080:80,3000", "udp:5353:53": tcp unless it says udp; one number
+#   forwards that port to the same one).
 #   --bridged adds a SECOND NIC on vmnet-bridged, which puts the guest
 #   directly on the real network with its own DHCP-assigned IP, reachable
 #   from any machine on the LAN (sshd already runs at boot -- see AGENTS.md).
@@ -145,21 +154,23 @@
 #   QEMU on its own pulls the plug on all three, and a guest that loses
 #   power before its write-back cache is flushed can come up with a
 #   corrupted boot loader or system package (AGENTS.md, "Shut the guest
-#   down properly"). This guest does not act on QEMU's ACPI power button
-#   (system_powerdown), so instead:
+#   down properly"). A guest with arm64-patch 0049 acts on QEMU's ACPI power
+#   button (system_powerdown) by itself; older ones ignore it. So:
 #     - QEMU runs in a process group of its own, so Ctrl-C in this terminal
 #       reaches this script and not QEMU;
 #     - the notch dylib turns quitting QEMU's window (close button, Cmd-Q)
 #       into a QMP system_powerdown, and leaves QEMU running;
-#     - Ctrl-C (or SIGTERM/SIGHUP) and every POWERDOWN QEMU reports ask the
-#       guest to shut down: POST /.renku/shutdown to renku_webdavd with this
-#       run's control key, which runs /bin/shutdown in the guest. The guest
-#       then powers QEMU off itself.
+#     - Ctrl-C (or SIGTERM/SIGHUP) presses the power button too, and it and
+#       every POWERDOWN QEMU reports also ask the guest to shut down: POST
+#       /.renku/shutdown to renku_webdavd with this run's control key, which
+#       runs /bin/shutdown in the guest. The guest then powers QEMU off
+#       itself.
 #   Asking a second time (window or Ctrl-C) quits QEMU at once, for a guest
-#   that no longer answers. A guest from before the shutdown request (or
-#   one still booting after 15 s of asking) cannot take it: Ctrl-C then
-#   quits QEMU at once, as it always did, and a window close leaves it
-#   running -- closing it again is QEMU's own quit, confirmation and all.
+#   that no longer answers. When renku_webdavd does not take the request
+#   (an image from before it, or one still booting after 15 s of asking),
+#   Ctrl-C gives the power button 20 s more and then quits QEMU, and a
+#   window close leaves it running -- closing it again is QEMU's own quit,
+#   confirmation and all.
 #
 # Clean copies (on by default; RENKU_SNAPSHOT=0 turns them off):
 #   After the guest shuts down cleanly -- powered off from inside, which
@@ -167,9 +178,42 @@
 #   overlay, or renku-arm64-vm.img) is copied next to it as <name>.clean.
 #   The copy is an APFS clone (cp -c; a reflink on Linux): instant, and it
 #   only takes space as the two diverge. On a filesystem without clones no
-#   copy is made. --restore moves the current disk aside as
-#   <name>.before-restore and boots the clean copy instead -- for a guest
-#   that panics or no longer boots after QEMU was killed under it.
+#   copy is made. The live home disk (below) gets one too. --restore moves
+#   each disk that has a clean copy aside as <name>.before-restore and
+#   boots the clean copies instead -- for a guest that panics or no longer
+#   boots after QEMU was killed under it.
+#
+# Home folder (--live; RENKU_HOME_VOLUME=0 turns it off):
+#   The live overlay belongs to one ISO -- qemu-renkuos.sh deletes it when
+#   it downloads a new release -- so the home folder is kept on a disk of its
+#   own, renku-arm64-live-home.qcow2 next to the overlay (RENKU_HOME_DISK
+#   moves it), which a new ISO leaves alone. It is attached as a modern-only
+#   virtio-blk disk: a second USB disk with a file system on it hangs the
+#   boot, and a legacy virtio device shares port 0 with
+#   virtio-net in a guest from before arm64-patch 0051.
+#   It is created empty, RENKU_HOME_SIZE (64G) at most and growing as it is
+#   written, with a marker the guest looks for: a guest with arm64-patch
+#   0048 makes a "RenkuOS Home" volume of it on the first boot, copies the
+#   image's home folder there, and mounts it on /boot/home from then on.
+#   What a newer image adds to its home folder is copied over too. An older
+#   guest ignores the disk. Deleting it starts the home folder afresh.
+#
+# Reports (--report, and after a crash or a failed boot):
+#   A .zip in reports/ next to this script (RENKU_REPORT_DIR moves it) with
+#   the serial console log, QEMU's command line, and what this Mac and QEMU
+#   are -- the home folder's path is shortened to ~, and no keys are in it --
+#   plus a link that opens a GitHub issue with a summary filled in: attach
+#   the .zip to it. Written after a guest kernel panic and after a boot that
+#   failed at every vCPU count; --report writes one for the last run.
+#   The serial logs of the runs before are kept as serial.log.1 to .5
+#   (RENKU_SERIAL_KEEP changes how many; a report takes the last three too),
+#   so starting RenkuOS again after a crash no longer loses its log.
+#
+# For tests and CI: RENKU_SHARE_KEY sets the share key instead of a random
+# one (16 or more letters and digits); RENKU_VNC=127.0.0.1:N adds a VNC
+# display to --headless (QEMU's VNC server passes a client's desktop size to
+# the guest, as resizing the window does); RENKU_SHUTDOWN_REQUEST=0 leaves
+# shutting down to the power button alone.
 #
 # Linux (headless only, as CI runs it -- tests/boot-smoke.sh): firmware from
 # the qemu-efi-aarch64 package, KVM when /dev/kvm is usable, no audio, no
@@ -185,7 +229,7 @@ HDA_CODEC="hda-output"
 [ "${RENKU_MIC:-0}" = "1" ] && HDA_CODEC="hda-duplex"
 
 INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; CLIPBOARD=0; FULLSCREEN=1
-RESTORE=0
+RESTORE=0; REPORT=0
 for a in "$@"; do
 	case "$a" in
 		--install)   INSTALL=1 ;;
@@ -197,6 +241,7 @@ for a in "$@"; do
 		--fullscreen) FULLSCREEN=1 ;;
 		--window)    FULLSCREEN=0 ;;
 		--restore)   RESTORE=1 ;;
+		--report)    REPORT=1 ;;
 		*) echo "unknown option: $a" >&2; exit 1 ;;
 	esac
 done
@@ -219,7 +264,11 @@ chmod 700 "$RUN_DIR"
 new_key() {
 	od -An -tx1 -N16 /dev/urandom | tr -d ' \n'
 }
-SHARE_KEY="$(new_key)"
+SHARE_KEY="${RENKU_SHARE_KEY:-$(new_key)}"
+case "$SHARE_KEY" in
+	*[!A-Za-z0-9]*) echo "RENKU_SHARE_KEY: letters and digits only" >&2; exit 1 ;;
+esac
+[ "${#SHARE_KEY}" -ge 16 ] || { echo "RENKU_SHARE_KEY: 16 characters or more" >&2; exit 1; }
 CONTROL_KEY="$(new_key)"
 ( umask 077; printf '%s\n%s\n' "$SHARE_KEY" "$CONTROL_KEY" > "$RUN_DIR/keys" )
 EVENTS="$RUN_DIR/events.qmp"
@@ -231,6 +280,13 @@ LIVE_OVERLAY="$(dirname "$DISK")/renku-arm64-live-overlay.qcow2"
 BOOT_IMAGE="$DISK"
 [ "$LIVE" = "1" ] && BOOT_IMAGE="$LIVE_OVERLAY"
 SNAPSHOT="${RENKU_SNAPSHOT:-1}"
+# The live session's home folder (see "Home folder" above).
+HOME_VOLUME="${RENKU_HOME_VOLUME:-1}"
+[ "$LIVE" = "1" ] || HOME_VOLUME=0
+HOME_DISK="${RENKU_HOME_DISK:-$(dirname "$DISK")/renku-arm64-live-home.qcow2}"
+# Every disk a clean copy is kept of.
+SNAPSHOT_IMAGES=("$BOOT_IMAGE")
+[ "$HOME_VOLUME" = "1" ] && SNAPSHOT_IMAGES+=("$HOME_DISK")
 
 # A copy that shares its blocks with the original (APFS clone, reflink):
 # instant and free until either changes. Never a full copy -- that is many
@@ -246,14 +302,19 @@ clone_file() {	# $1 = from, $2 = to
 }
 
 if [ "$RESTORE" = "1" ]; then
-	[ -f "$BOOT_IMAGE.clean" ] || { echo "no clean copy to restore: $BOOT_IMAGE.clean does not exist" >&2; exit 1; }
-	if [ -f "$BOOT_IMAGE" ]; then
-		mv -f "$BOOT_IMAGE" "$BOOT_IMAGE.before-restore"
-	fi
-	clone_file "$BOOT_IMAGE.clean" "$BOOT_IMAGE" \
-		|| cp "$BOOT_IMAGE.clean" "$BOOT_IMAGE" \
-		|| { echo "could not restore $BOOT_IMAGE.clean" >&2; exit 1; }
-	echo "restored:  $BOOT_IMAGE from the clean copy of $(date -r "$BOOT_IMAGE.clean" '+%Y-%m-%d %H:%M') (the one it replaced is $BOOT_IMAGE.before-restore)"
+	restored=0
+	for image in "${SNAPSHOT_IMAGES[@]}"; do
+		[ -f "$image.clean" ] || continue
+		if [ -f "$image" ]; then
+			mv -f "$image" "$image.before-restore"
+		fi
+		clone_file "$image.clean" "$image" \
+			|| cp "$image.clean" "$image" \
+			|| { echo "could not restore $image.clean" >&2; exit 1; }
+		echo "restored:  $image from the clean copy of $(date -r "$image.clean" '+%Y-%m-%d %H:%M') (the one it replaced is $image.before-restore)"
+		restored=1
+	done
+	[ "$restored" = "1" ] || { echo "no clean copy to restore: $BOOT_IMAGE.clean does not exist" >&2; exit 1; }
 fi
 
 # A --bridged run execs qemu through sudo, so the QMP socket and serial log
@@ -270,9 +331,103 @@ SHARE="${RENKU_SHARE:-1}"
 SHARE_PORT="${RENKU_SHARE_PORT:-2280}"
 SHARE_BASE="http://127.0.0.1:$SHARE_PORT"
 SHARE_MNT="${RENKU_SHARE_MNT:-$HOME/Library/Application Support/Renku/RenkuOS}"
+
+# A report of the last run, for a bug report (see "Reports" above). $1 says
+# why. Prints where it is and the link to a new issue; never fails the run.
+REPO="${RENKU_REPO:-rainygirl/renkuos-arm64}"
+make_report() {
+	local why="$1" dir="${RENKU_REPORT_DIR:-$DIR/reports}" name work file url summary mode i
+	name="renku-report-$(date '+%Y%m%d-%H%M%S')"
+	work="$RUN_DIR/$name"
+	mkdir -p "$dir" "$work" 2>/dev/null || return 0
+	redact() {
+		sed -e "s#$HOME#~#g" -e "s#$SHARE_KEY#<share key>#g" -e "s#$CONTROL_KEY#<control key>#g"
+	}
+	mode=disk; [ "$LIVE" = "1" ] && mode=live; [ "$INSTALL" = "1" ] && mode=install
+	{
+		echo "reason:   $why"
+		echo "date:     $(date -u '+%Y-%m-%d %H:%M UTC')"
+		echo "mode:     $mode"
+		echo "accel:    ${ACCEL:-?} (cpu ${CPU:-?}), screen ${RES:-?}, memory ${RENKU_MEM:-8192} MB"
+		echo "host:     $(uname -srm)"
+		if [ "$OS" = "Darwin" ]; then
+			echo "macOS:    $(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2>/dev/null))"
+			echo "model:    $(sysctl -n hw.model 2>/dev/null), $(sysctl -n machdep.cpu.brand_string 2>/dev/null), $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GB"
+		fi
+		echo "qemu:     $("$(command -v qemu-system-aarch64 || echo false)" --version 2>/dev/null | head -1)"
+		if [ -f "$ISO" ]; then
+			echo "medium:   $(basename "$ISO"), $(wc -c < "$ISO" | tr -d ' ') bytes, $(date -r "$ISO" '+%Y-%m-%d %H:%M')"
+		fi
+		[ -f "$DIR/renku-arm64-live.tag" ] && echo "release:  $(cat "$DIR/renku-arm64-live.tag")"
+		echo "launcher: $(shasum -a 256 "${BASH_SOURCE[0]}" 2>/dev/null | cut -c1-12)"
+	} 2>/dev/null | redact > "$work/summary.txt"
+	[ -f "$SERIAL" ] && redact < "$SERIAL" > "$work/serial.log" 2>/dev/null
+	[ -f "$SERIAL.qemu-args" ] && redact < "$SERIAL.qemu-args" > "$work/qemu-args.txt" 2>/dev/null
+	# the runs before it too: the crash may be in one of those
+	for i in 1 2 3; do
+		[ -f "$SERIAL.$i" ] && redact < "$SERIAL.$i" > "$work/serial-previous-$i.log" 2>/dev/null
+	done
+	[ -f "$DIR/qemu.log" ] && redact < "$DIR/qemu.log" > "$work/launcher.log" 2>/dev/null
+	if command -v zip >/dev/null 2>&1; then
+		file="$dir/$name.zip"
+		(cd "$RUN_DIR" && zip -qr "$file" "$name") || return 0
+	else
+		file="$dir/$name.tar.gz"
+		tar czf "$file" -C "$RUN_DIR" "$name" || return 0
+	fi
+
+	summary="$(cat "$work/summary.txt")"
+	if [ -f "$work/serial.log" ]; then
+		summary="$summary
+
+last lines of the serial console:
+$(tail -n 40 "$work/serial.log" | cut -c1-200)"
+	fi
+	url="https://github.com/$REPO/issues/new?template=bug_report.yml&title=$(printf '%s' "$why" \
+		| perl -0777 -pe 's/([^A-Za-z0-9_.~-])/sprintf("%%%02X", ord($1))/ge')&diagnostics=$(printf '%s' "${summary:0:5000}" \
+		| perl -0777 -pe 's/([^A-Za-z0-9_.~-])/sprintf("%%%02X", ord($1))/ge')"
+	echo "report:   $file" >&2
+	echo "          open an issue with it attached: $url" >&2
+	if [ "$OS" = "Darwin" ]; then
+		# the launcher's output is a log file when MacRenkuOS runs it: also a
+		# link to double-click, next to the report
+		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>URL</key><string>%s</string></dict></plist>\n' \
+			"$(printf '%s' "$url" | sed 's/&/\&amp;/g')" > "$dir/$name - open an issue.webloc" 2>/dev/null || true
+		[ "$HEADLESS" = "1" ] || open -R "$file" 2>/dev/null || true
+	fi
+	return 0
+}
+
+if [ "$REPORT" = "1" ]; then
+	make_report "report requested by hand (--report)"
+	exit 0
+fi
+# RENKU_FORWARD="8080:80 udp:5353:53": more ports forwarded from this Mac
+# (127.0.0.1 only) to the guest, [tcp|udp:]<Mac port>:<guest port>, separated
+# by spaces or commas; one number forwards that port to the same one.
+EXTRA_FWD=""; FORWARDS=""
+fwd_specs="${RENKU_FORWARD:-}"
+for spec in ${fwd_specs//,/ }; do
+	proto=tcp
+	case "$spec" in tcp:*|udp:*) proto="${spec%%:*}"; spec="${spec#*:}" ;; esac
+	case "$spec" in *:*) host_port="${spec%%:*}"; guest_port="${spec#*:}" ;; *) host_port="$spec"; guest_port="$spec" ;; esac
+	for port in "$host_port" "$guest_port"; do
+		case "$port" in
+			''|*[!0-9]*) echo "RENKU_FORWARD: '$spec' is not [tcp|udp:]<Mac port>:<guest port>" >&2; exit 1 ;;
+		esac
+		if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+			echo "RENKU_FORWARD: port $port is out of range" >&2; exit 1
+		fi
+	done
+	if [ "$proto" = tcp ] && { [ "$host_port" = "$SSH_PORT" ] || [ "$host_port" = "$SHARE_PORT" ]; }; then
+		echo "RENKU_FORWARD: Mac port $host_port is already the SSH or share port" >&2; exit 1
+	fi
+	EXTRA_FWD="$EXTRA_FWD,hostfwd=$proto:127.0.0.1:$host_port-:$guest_port"
+	FORWARDS="${FORWARDS:+$FORWARDS, }$proto 127.0.0.1:$host_port -> guest $guest_port"
+done
 # renku_webdavd's port is forwarded even with RENKU_SHARE=0: the shutdown
 # request goes through it too. The guestfwd hands the guest this run's keys.
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys"
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
@@ -371,6 +526,31 @@ if [ "$LIVE" = "1" ]; then
 	MEDIA=(-drive file="$ISO_OVERLAY",if=none,id=drv0,format=qcow2
 	       -device usb-storage,bus=usb.0,drive=drv0)
 	echo "medium:   $ISO (live, writes persist in $ISO_OVERLAY -- delete it to reset)"
+	if [ "$HOME_VOLUME" = "1" ] && [ ! -f "$HOME_DISK" ]; then
+		# Empty, but for the marker that tells the guest it may make a
+		# volume of it (arm64-patch 0048): nothing else is ever initialized.
+		marker="$RUN_DIR/home-marker"
+		{ printf 'RENKUOS-HOME-BLANK'; head -c 494 /dev/zero; } > "$marker"
+		if qemu-img create -q -f qcow2 "$HOME_DISK.tmp" "${RENKU_HOME_SIZE:-64G}" \
+				&& qemu-io -f qcow2 -c "write -q -s $marker 0 512" "$HOME_DISK.tmp" >/dev/null \
+				&& mv -f "$HOME_DISK.tmp" "$HOME_DISK"; then
+			echo "home:     created $HOME_DISK"
+		else
+			rm -f "$HOME_DISK.tmp"
+			echo "could not create $HOME_DISK (needs qemu-img and qemu-io) -- the home folder stays in the overlay" >&2
+			HOME_VOLUME=0
+			SNAPSHOT_IMAGES=("$BOOT_IMAGE")
+		fi
+	fi
+	if [ "$HOME_VOLUME" = "1" ]; then
+		# virtio-blk, modern only (a second USB disk with a file system hangs
+		# the boot). Not legacy: before arm64-patch 0051 every legacy device's
+		# I/O ports read as port 0 in the guest, so a legacy disk there would
+		# be driven by virtio_net too; a modern-only one has no I/O ports.
+		MEDIA+=(-drive file="$HOME_DISK",if=none,id=home,format=qcow2,discard=unmap
+		        -device virtio-blk-pci,drive=home,disable-legacy=on)
+		echo "home:     $HOME_DISK (the home folder, kept when the ISO changes)"
+	fi
 elif [ "$INSTALL" = "1" ]; then
 	if [ ! -f "$ISO" ]; then
 		echo "installer medium not found: $ISO -- building it now (this can take a while)" >&2
@@ -430,6 +610,7 @@ GUEST_FULL="$(( ${RES%x*} * GUEST_SCALE ))x$(( ${RES#*x} * GUEST_SCALE ))"
 ENV_ARGS=()
 if [ "$HEADLESS" = "1" ]; then
 	DISPLAY_ARGS=(-display none "${GPU[@]}" -serial file:"$SERIAL")
+	[ -n "${RENKU_VNC:-}" ] && DISPLAY_ARGS+=(-vnc "$RENKU_VNC")
 else
 	# zoom-interpolation: the guest is scaled into the window's backing store
 	# (2940x1912 on a 2560x1664 panel set to "looks like 1470x956"), and
@@ -467,6 +648,7 @@ rm -f "$QMP"
 if [ "$LIVE" = "0" ]; then echo "disk:     $DISK"; fi
 echo "accel:    $ACCEL   cpu: $CPU"
 echo "serial:   $SERIAL"
+[ -z "$FORWARDS" ] || echo "forward:  $FORWARDS"
 echo "qmp:      $QMP"
 echo "screen:   $RES"
 
@@ -523,11 +705,35 @@ qmp() {
 # Launches qemu in the background (not exec'd -- the boot watchdog below
 # needs this script's own process alive to watch serial.log and, if it
 # must, kill and retry) and prints its PID.
+# The serial console of the last RENKU_SERIAL_KEEP (5) attempts is kept as
+# serial.log.1 (the one before this) to .5, with their QEMU command lines:
+# a guest that crashed is often simply started again, and that boot used to
+# overwrite the only log of the crash. A retry after a hung boot counts too.
+keep_serial_log() {
+	local keep="${RENKU_SERIAL_KEEP:-5}" i
+	[ -f "$SERIAL" ] || return 0
+	case "$keep" in ''|*[!0-9]*) keep=5 ;; esac
+	if [ "$keep" -eq 0 ]; then
+		rm -f "$SERIAL"
+		return 0
+	fi
+	rm -f "$SERIAL.$keep" "$SERIAL.$keep.qemu-args"
+	for ((i = keep - 1; i >= 1; i--)); do
+		[ -f "$SERIAL.$i" ] && mv -f "$SERIAL.$i" "$SERIAL.$((i + 1))"
+		[ -f "$SERIAL.$i.qemu-args" ] && mv -f "$SERIAL.$i.qemu-args" "$SERIAL.$((i + 1)).qemu-args"
+	done
+	mv -f "$SERIAL" "$SERIAL.1"
+	[ -f "$SERIAL.qemu-args" ] && mv -f "$SERIAL.qemu-args" "$SERIAL.1.qemu-args"
+	return 0
+}
+
 LAST_LAUNCH_PID=""
 launch_qemu() {
 	local args=() line
 	while IFS= read -r line; do args+=("$line"); done < <(qemu_args_for "$1")
+	keep_serial_log
 	rm -f "$SERIAL" "$EVENTS"
+	printf '%s\n' "$QEMU_BIN" "${args[@]}" > "$SERIAL.qemu-args" 2>/dev/null || true
 	"${OWN_GROUP[@]+"${OWN_GROUP[@]}"}" "${RUNNER[@]+"${RUNNER[@]}"}" \
 		"${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" "$QEMU_BIN" "${args[@]}" &
 	LAST_LAUNCH_PID=$!
@@ -549,6 +755,12 @@ boot_watchdog() {
 		if ! alive "$pid"; then
 			return 1
 		fi
+		# A shutdown that was asked for goes quiet on the serial console
+		# too: that is not the hang (seen under TCG, where the boot window
+		# is long enough to ask for one inside it).
+		if [ -d "$RUN_DIR/shutdown-asked" ] || [ -d "$RUN_DIR/powerdown-pressed" ]; then
+			return 1
+		fi
 		if [ -f "$SERIAL" ]; then
 			cur_size="$(wc -c <"$SERIAL" 2>/dev/null || echo 0)"
 			if [ "$cur_size" = "$last_size" ]; then
@@ -558,8 +770,15 @@ boot_watchdog() {
 			fi
 			last_size="$cur_size"
 			last_line="$(tail -n 1 "$SERIAL" 2>/dev/null || true)"
+			# Only while the log grows: a storm keeps adding these lines. A
+			# message that just repeated a few times before the console went
+			# quiet (an idle desktop) leaves the same last line too, and was
+			# killed as a storm.
 			case "$last_line" in
-				"Last message repeated"*) consecutive_repeats=$((consecutive_repeats + 1)) ;;
+				"Last message repeated"*)
+					if [ "$stalled_checks" = 0 ]; then
+						consecutive_repeats=$((consecutive_repeats + 1))
+					fi ;;
 				*) consecutive_repeats=0 ;;
 			esac
 			if [ "$consecutive_repeats" -ge 4 ]; then
@@ -669,6 +888,8 @@ share_mount_loop() {
 # without taking it: an image from before the shutdown request.
 request_guest_shutdown() {
 	local status i
+	# RENKU_SHUTDOWN_REQUEST=0 leaves it to the power button alone (tests)
+	[ "${RENKU_SHUTDOWN_REQUEST:-1}" = "1" ] || return 1
 	for i in $(seq 1 15); do
 		status="$(printf 'header = "Authorization: Bearer %s"\n' "$CONTROL_KEY" \
 			| curl -s -m 3 -o /dev/null -w '%{http_code}' -K - -X POST \
@@ -690,16 +911,24 @@ request_guest_shutdown() {
 # closing it again is QEMU's own quit, confirmation dialog and all, as it
 # was before the dylib took over the first close.
 guest_shutdown() {
-	local origin="$1"
+	local origin="$1" pid="$2" i
 	mkdir "$RUN_DIR/shutdown-asked" 2>/dev/null || return 0
 	echo "shutdown: asking RenkuOS to shut down cleanly (ask again to quit QEMU at once)" 2>/dev/null || true
+	# The power button, which a guest with arm64-patch 0049 acts on (the
+	# dylib has already pressed it for a window close).
+	[ "$origin" = window ] || qmp system_powerdown
 	if request_guest_shutdown; then
 		echo "shutdown: RenkuOS is shutting down; QEMU quits when it is done" 2>/dev/null || true
 	elif [ "$origin" = window ]; then
-		echo "shutdown: the guest did not take the request (an image from before it, or one that is not up) -- quit QEMU's window again to quit it without a clean shutdown" 2>/dev/null || true
+		echo "shutdown: renku_webdavd did not take the request (an image from before it, or one that is not up) -- if RenkuOS does not power off by itself, quit QEMU's window again to quit it without a clean shutdown" 2>/dev/null || true
 		rmdir "$RUN_DIR/shutdown-asked" 2>/dev/null || true
 	else
-		echo "shutdown: the guest did not take the request (an image from before it, or one that is not up) -- quitting QEMU without a clean shutdown" 2>/dev/null || true
+		echo "shutdown: renku_webdavd did not take the request (an image from before it, or one that is not up) -- giving the power button 20 s" 2>/dev/null || true
+		for i in $(seq 1 20); do
+			[ -n "$pid" ] && alive "$pid" || return 0
+			sleep 1
+		done
+		echo "shutdown: RenkuOS did not power off -- quitting QEMU without a clean shutdown" 2>/dev/null || true
 		qmp quit
 	fi
 }
@@ -716,7 +945,7 @@ qmp_events_loop() {
 	{ printf '{"execute":"qmp_capabilities"}\n'; while alive "$pid"; do sleep 2; done; } \
 		| nc -U "$EVENTS" 2>/dev/null | while IFS= read -r line; do
 			case "$line" in
-				*'"event"'*'"POWERDOWN"'*) guest_shutdown window & ;;
+				*'"event"'*'"POWERDOWN"'*) mkdir -p "$RUN_DIR/powerdown-pressed" 2>/dev/null; guest_shutdown window "$pid" & ;;
 				*'"event"'*'"SHUTDOWN"'*) printf '%s\n' "$line" > "$RUN_DIR/shutdown-event" ;;
 			esac
 		done
@@ -734,7 +963,7 @@ on_signal() {
 		echo "shutdown: quitting QEMU without a clean shutdown" 2>/dev/null || true
 		qmp quit
 	else
-		guest_shutdown signal &
+		guest_shutdown signal "${QEMU_PID:-${TRY_PID:-}}" &
 	fi
 }
 
@@ -796,6 +1025,7 @@ done
 
 if [ -z "$QEMU_PID" ]; then
 	echo "RenkuOS did not boot cleanly even at -smp 1 -- this is the host-side QEMU/hvf issue documented in AGENTS.md, not something a retry here can work around" >&2
+	make_report "boot hung at every vCPU count"
 	exit 1
 fi
 
@@ -810,13 +1040,16 @@ fi
 # A clean copy of the disk after the guest shut down by itself (see "Clean
 # copies" above); after anything else, a pointer to the last one.
 after_exit() {
-	if [ "$SNAPSHOT" = "1" ] && grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null \
-			&& [ -f "$BOOT_IMAGE" ]; then
-		if clone_file "$BOOT_IMAGE" "$BOOT_IMAGE.clean"; then
-			echo "snapshot: clean copy kept as $BOOT_IMAGE.clean (--restore boots it)"
-		else
-			echo "snapshot: no clean copy -- $(dirname "$BOOT_IMAGE") is not on a filesystem with clones (APFS)" >&2
-		fi
+	local image
+	if [ "$SNAPSHOT" = "1" ] && grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null; then
+		for image in "${SNAPSHOT_IMAGES[@]}"; do
+			[ -f "$image" ] || continue
+			if clone_file "$image" "$image.clean"; then
+				echo "snapshot: clean copy kept as $image.clean (--restore boots it)"
+			else
+				echo "snapshot: no clean copy -- $(dirname "$image") is not on a filesystem with clones (APFS)" >&2
+			fi
+		done
 	elif [ -f "$BOOT_IMAGE.clean" ]; then
 		echo "QEMU ended without a clean shutdown of the guest. If RenkuOS does not boot properly next time, --restore brings back the clean copy of $(date -r "$BOOT_IMAGE.clean" '+%Y-%m-%d %H:%M')." >&2
 	fi
@@ -837,8 +1070,10 @@ finish() {
 	after_exit
 	if [ -f "$PANIC_MARKER" ]; then
 		rm -f "$PANIC_MARKER"
+		make_report "guest panic"
 		exit 42
 	fi
+	[ "$1" = "0" ] || make_report "QEMU exited with status $1"
 	exit "$1"
 }
 

@@ -14,11 +14,13 @@ the x86 image.
 
 starts RenkuOS in one step, with nothing to build or download by hand. It
 installs QEMU with Homebrew if it is missing, fetches the launcher, downloads
-the live ISO from the latest release (again only when a newer release
-exists), and boots it with `--live` in macOS full screen over the whole
+the live ISO from the latest release (gzip'd, a fifth smaller; again only
+when a newer release exists), and boots it with `--live` in macOS full screen over the whole
 display, the notch strip included. Data and the persistent overlay live in
 `~/Library/Application Support/Renku` (delete
-`renku-arm64-live-overlay.qcow2` there to reset). Extra arguments pass to
+`renku-arm64-live-overlay.qcow2` there to reset the system, and
+`renku-arm64-live-home.qcow2` to reset the home folder -- see
+[Home folder](#home-folder)). Extra arguments pass to
 `run-qemu-renku-arm64.sh` (`--window`, `--clipboard`, ...);
 `FOREGROUND=1` keeps QEMU attached to the terminal. Needs only Homebrew and
 the Xcode Command Line Tools -- no Docker.
@@ -158,22 +160,47 @@ Mac cannot open it by guessing. Links inside the home folder that point
 out of it are not followed. An image from before this serves the whole
 boot volume at `/RenkuOS/` as it used to, and the launcher mounts that.
 
+## Home folder
+
+The live session's home folder is on a disk of its own,
+`renku-arm64-live-home.qcow2` next to the overlay. A new release replaces
+the overlay (it belongs to one ISO), but not this disk, so files, settings
+and browser profiles stay. The launcher creates it empty (64 GB at most,
+growing as it is written; `RENKU_HOME_SIZE` changes that); on the first boot
+RenkuOS makes a volume of it, copies its own home folder there and mounts it
+on `/boot/home` from then on (`0048`). What a newer release adds to the home
+folder is copied over too. `RENKU_HOME_VOLUME=0` keeps the home folder in
+the overlay, as before. Images from before this ignore the disk.
+
+Apps installed with pkgman or R AppMarket live in the overlay, so a new
+release, or a reset overlay, starts without them; RenkuOS keeps their names
+in the home folder (`~/config/settings/renku/apps`) and installs them again
+on the first login after that, with a notification (`0052`). An app that
+cannot be installed then (no network, gone from the repository) stays on
+the list and is tried again at the next login.
+
+## Window size
+
+Resizing the QEMU window resizes RenkuOS's screen to match, a second after
+the window stops changing (`0050`); full screen stays at the panel's own
+resolution. The UI scale setting in Screen applies to it.
+
 ## Shutting down
 
 Closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
-launcher no longer pulls the plug on the guest: the launcher asks RenkuOS
-to shut down (through `renku_webdavd`, with a key only it knows, since
-RenkuOS does not act on QEMU's ACPI power button), and QEMU quits once
-the guest has powered off. Asking a second time quits at once. An image
-from before this cannot take the request: Ctrl-C then quits QEMU at once,
-as it always did, and a closed window stays open -- closing it again is
-QEMU's own quit, with its confirmation.
+launcher no longer pulls the plug on the guest: RenkuOS acts on QEMU's
+power button (`0049`), and the launcher also asks it to shut down through
+`renku_webdavd`, with a key only it knows; QEMU quits once the guest has
+powered off. Asking a second time quits at once. An image from before this
+cannot take either: Ctrl-C then quits QEMU after 20 seconds, and a closed
+window stays open -- closing it again is QEMU's own quit, with its
+confirmation.
 
-After every clean shutdown the disk the guest booted from is kept as
-`<name>.clean` next to it -- an APFS clone, instant and taking space only
-as the two diverge. If the guest panics or stops booting after QEMU was
-killed under it, `--restore` boots that copy (the broken one is kept as
-`<name>.before-restore`):
+After every clean shutdown the disks the guest booted from -- the overlay or
+installed disk, and the home disk -- are kept as `<name>.clean` next to
+them: APFS clones, instant and taking space only as they diverge. If the
+guest panics or stops booting after QEMU was killed under it, `--restore`
+boots those copies (the broken ones are kept as `<name>.before-restore`):
 
 ```sh
 ./run-qemu-renku-arm64.sh --live --restore      # or ./qemu-renkuos.sh --restore
@@ -181,18 +208,49 @@ killed under it, `--restore` boots that copy (the broken one is kept as
 
 `RENKU_SNAPSHOT=0` turns the copies off.
 
+## Reporting a problem
+
+After a guest crash, or a boot that failed at every vCPU count, the launcher
+writes a report to `reports/` next to it (for MacRenkuOS, in
+`~/Library/Application Support/Renku/reports`): a .zip with the serial
+console log, QEMU's command line, and what the Mac and QEMU are, with the
+home folder's path shortened to `~`. It also prints a link -- and, in
+Finder, leaves a `.webloc` next to the .zip -- that opens a GitHub issue
+with a summary filled in; attach the .zip to it. `--report` writes one for
+the last run:
+
+```sh
+./run-qemu-renku-arm64.sh --report
+```
+
+The serial console logs of the runs before the last are kept too, as
+`serial.log.1` (the one before) to `serial.log.5` -- starting RenkuOS again
+after a crash no longer overwrites the crash's log -- and a report takes
+the last three. `RENKU_SERIAL_KEEP` changes how many are kept.
+
 ## Tests and CI
 
 ```sh
 tests/webdavd.sh                  # renku_webdavd, built and tested on the Mac (or Linux)
 tests/patches-apply.sh            # the patches apply to the pinned RenkuOS/Source commit
 tests/boot-smoke.sh some-live.iso # boot headless, check it comes up and shuts down cleanly
+tests/desktop-e2e.sh some-live.iso
+    # boot twice: the desktop on the screen (QMP screendump), HTTPS, WebPositive,
+    # the screen following a new size, a RENKU_FORWARD port, the power button,
+    # the home folder kept across a new overlay, an app installed again on it
 ```
 
-GitHub Actions runs all three on every push (`.github/workflows/ci.yml`;
-the boot test on an arm64 runner, against the latest release's live ISO),
-and builds both ISOs and boots the live one when run by hand
-(`.github/workflows/build.yml`, Actions > Build ISO).
+GitHub Actions runs all of them on every push (`.github/workflows/ci.yml`;
+the boot tests on an arm64 runner, against the latest release's live ISO),
+and builds both ISOs and runs the boot tests on the new live one when run
+by hand (`.github/workflows/build.yml`, Actions > Build ISO).
+
+The build downloads packages it does not build -- HaikuPorts' bootstrap
+packages, RenkuPorts' WebKit, R Chromium -- from servers that keep only what
+they publish now (R Chromium's revisions are replaced within hours). Build
+ISO keeps a copy of each in this repository's `build-deps` prerelease, which
+the build falls back to, and a daily workflow (`.github/workflows/deps.yml`,
+`tools/build-deps.py`) fails if one is gone from its server with no copy.
 
 ## SSH
 
@@ -205,6 +263,19 @@ ssh -p 2222 baron@127.0.0.1
 works with a key in `~/config/settings/ssh/authorized_keys` (Haiku's
 `~/.ssh` equivalent). Password login does not work -- see
 [`arm64-patch/README.md`](arm64-patch/README.md) for why.
+
+## More ports
+
+`RENKU_FORWARD` forwards more ports from the Mac (127.0.0.1 only) to the
+guest, for a web server or a development server running in RenkuOS:
+
+```sh
+RENKU_FORWARD=8080:80 ./qemu-renkuos.sh        # http://127.0.0.1:8080 -> the guest's port 80
+RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
+```
+
+Each is `[tcp|udp:]<Mac port>:<guest port>`; one number forwards that port to
+the same one.
 
 ## Known limitations
 

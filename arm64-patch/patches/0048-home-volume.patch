@@ -1,0 +1,392 @@
+Subject: [PATCH] home folder on a disk of its own, kept across live images
+
+The live medium's writes land in a qcow2 overlay of the ISO, the home folder
+included, and an overlay belongs to one ISO: qemu-renkuos.sh deletes it when
+it downloads a new release, and everything the user kept went with it.
+
+run-qemu-renku-arm64.sh --live now also attaches a disk of its own
+(renku-arm64-live-home.qcow2, over AHCI), which outlives both. At boot,
+after /boot is mounted and before packagefs mounts the home packagefs on
+/boot/home/config:
+
+- A BFS volume named "RenkuOS Home" on a whole, writable disk is mounted on
+  /boot/home.
+- A writable disk with no file system that starts with
+  "RENKUOS-HOME-BLANK" -- the launcher writes it into a disk it has just
+  created -- is initialized as that volume first. No other disk is ever
+  initialized.
+- Whatever the image's /boot/home has and the volume does not is copied
+  onto it, attributes included (Tracker keeps icon positions and file types
+  in them): all of it into a new volume, and what a newer image added.
+  The image is told apart by the creation time of the boot volume's root
+  directory, which the volume keeps in config/settings/renku_home_image, so
+  a file the user deleted comes back only with a new image.
+
+Anything that fails -- no such disk, a volume that does not mount -- leaves
+/boot/home where it was, on the boot volume. A read-only boot volume (a real
+CD) is left alone.
+
+This is kernel code (vfs_boot.cpp) rather than a boot script because nothing
+in user space runs before the home packagefs is mounted inside /boot/home,
+and mounting over /boot/home later would hide that mount and the files
+already open in it.
+diff --git a/src/system/kernel/fs/vfs_boot.cpp b/src/system/kernel/fs/vfs_boot.cpp
+index d7bcfafc..922ce68a 100644
+--- a/src/system/kernel/fs/vfs_boot.cpp
++++ b/src/system/kernel/fs/vfs_boot.cpp
+@@ -13,7 +13,14 @@
+ #include <stdio.h>
+ #include <strings.h>
+ 
++#include <dirent.h>
++#include <fcntl.h>
+ #include <fs_info.h>
++#include <fs_interface.h>
++#include <NodeMonitor.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
+ #include <OS.h>
+ 
+ #include <boot/kernel_args.h>
+@@ -490,6 +497,328 @@ vfs_bootstrap_file_systems(void)
+ }
+ 
+ 
++//	#pragma mark - RenkuOS home volume
++
++
++/*!	The live medium's own writes, the home folder included, land in a qcow2
++	overlay of the ISO, and a new ISO needs a new overlay. QEMU's launcher
++	(run-qemu-renku-arm64.sh) also attaches a disk of its own that outlives
++	both; the home folder lives on it:
++
++	- A BFS volume named kHomeVolumeName on a whole disk is mounted on
++	  /boot/home, before the home packagefs that is mounted on
++	  /boot/home/config.
++	- A disk that starts with kHomeVolumeMarker and holds no file system is
++	  one the launcher has just created: it is initialized as that volume
++	  first. Nothing else is ever initialized.
++	- What the image has in /boot/home and the volume does not is copied to
++	  it, attributes included: all of it into a new volume, and what a new
++	  image added. The image is told by the creation time of the boot
++	  volume's root, kept on the volume in kHomeStampFile, so a file the
++	  user deleted comes back only with a new image.
++
++	Anything that fails leaves /boot/home as it was, on the boot volume.
++*/
++
++
++static const char* const kHomeVolumeName = "RenkuOS Home";
++static const char kHomeVolumeMarker[] = "RENKUOS-HOME-BLANK";
++static const char* const kHomeMountPoint = "/boot/home";
++static const char* const kHomeSeedMountPoint = "/renku_home_seed";
++static const char* const kHomeStampFile = "config/settings/renku_home_image";
++static const size_t kHomeCopyBufferSize = 64 * 1024;
++
++
++static bool
++has_home_marker(const char* path)
++{
++	int fd = _kern_open(-1, path, O_RDONLY, 0);
++	if (fd < 0)
++		return false;
++
++	char* block = (char*)malloc(512);
++	bool found = false;
++	if (block != NULL) {
++		found = _kern_read(fd, 0, block, 512) == 512
++			&& memcmp(block, kHomeVolumeMarker,
++				sizeof(kHomeVolumeMarker) - 1) == 0;
++		free(block);
++	}
++	_kern_close(fd);
++	return found;
++}
++
++
++static void
++copy_home_attributes(int from, int to)
++{
++	int dir = _kern_open_attr_dir(from, NULL, false);
++	if (dir < 0)
++		return;
++
++	char* buffer = (char*)malloc(sizeof(struct dirent) + B_FILE_NAME_LENGTH);
++	if (buffer == NULL) {
++		_kern_close(dir);
++		return;
++	}
++	struct dirent* entry = (struct dirent*)buffer;
++	while (_kern_read_dir(dir, entry,
++			sizeof(struct dirent) + B_FILE_NAME_LENGTH, 1) == 1) {
++		// the kernel has no _kern_{stat,read,write}_attr: an attribute is
++		// opened as a file
++		int fromAttribute = _kern_open_attr(from, NULL, entry->d_name, 0,
++			O_RDONLY);
++		if (fromAttribute < 0)
++			continue;
++		struct stat st;
++		if (_kern_read_stat(fromAttribute, NULL, false, &st, sizeof(st))
++				!= B_OK || st.st_size < 0 || st.st_size > 1024 * 1024) {
++			_kern_close(fromAttribute);
++			continue;
++		}
++		void* data = malloc(st.st_size > 0 ? st.st_size : 1);
++		if (data != NULL
++			&& _kern_read(fromAttribute, 0, data, st.st_size) == st.st_size) {
++			int toAttribute = _kern_open_attr(to, NULL, entry->d_name,
++				st.st_type, O_WRONLY | O_CREAT | O_TRUNC);
++			if (toAttribute >= 0) {
++				_kern_write(toAttribute, 0, data, st.st_size);
++				_kern_close(toAttribute);
++			}
++		}
++		free(data);
++		_kern_close(fromAttribute);
++	}
++	free(buffer);
++	_kern_close(dir);
++}
++
++
++static void
++copy_home_file(int fromDir, int toDir, const char* name, const struct stat& st,
++	char* buffer)
++{
++	int from = _kern_open(fromDir, name, O_RDONLY, 0);
++	if (from < 0)
++		return;
++	int to = _kern_open(toDir, name, O_WRONLY | O_CREAT | O_EXCL,
++		st.st_mode & S_IUMSK);
++	if (to < 0) {
++		_kern_close(from);
++		return;
++	}
++
++	ssize_t bytes;
++	while ((bytes = _kern_read(from, -1, buffer, kHomeCopyBufferSize)) > 0) {
++		if (_kern_write(to, -1, buffer, bytes) != bytes)
++			break;
++	}
++	copy_home_attributes(from, to);
++
++	struct stat times = st;
++	_kern_write_stat(to, NULL, false, &times, sizeof(times),
++		B_STAT_MODIFICATION_TIME | B_STAT_CREATION_TIME);
++	_kern_close(to);
++	_kern_close(from);
++}
++
++
++/*!	Copies what \a fromDir has and \a toDir does not, down the tree. */
++static void
++copy_missing_home_entries(int fromDir, int toDir, char* buffer, int depth)
++{
++	if (depth > 32)
++		return;
++
++	char* entryBuffer = (char*)malloc(sizeof(struct dirent) + B_FILE_NAME_LENGTH);
++	if (entryBuffer == NULL)
++		return;
++	struct dirent* entry = (struct dirent*)entryBuffer;
++
++	{
++		while (_kern_read_dir(fromDir, entry,
++				sizeof(struct dirent) + B_FILE_NAME_LENGTH, 1) == 1) {
++			const char* name = entry->d_name;
++			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
++				continue;
++
++			struct stat st;
++			if (_kern_read_stat(fromDir, name, false, &st, sizeof(st)) != B_OK)
++				continue;
++			struct stat existing;
++			bool exists = _kern_read_stat(toDir, name, false, &existing,
++				sizeof(existing)) == B_OK;
++
++			if (S_ISDIR(st.st_mode)) {
++				if (exists && !S_ISDIR(existing.st_mode))
++					continue;
++				if (!exists) {
++					if (_kern_create_dir(toDir, name, st.st_mode & S_IUMSK)
++							!= B_OK)
++						continue;
++				}
++				int from = _kern_open_dir(fromDir, name);
++				int to = _kern_open_dir(toDir, name);
++				if (from >= 0 && to >= 0) {
++					if (!exists)
++						copy_home_attributes(from, to);
++					copy_missing_home_entries(from, to, buffer, depth + 1);
++				}
++				if (from >= 0)
++					_kern_close(from);
++				if (to >= 0)
++					_kern_close(to);
++			} else if (exists) {
++				continue;
++			} else if (S_ISLNK(st.st_mode)) {
++				size_t size = kHomeCopyBufferSize - 1;
++				if (_kern_read_link(fromDir, name, buffer, &size) == B_OK) {
++					buffer[size] = '\0';
++					_kern_create_symlink(toDir, name, buffer,
++						st.st_mode & S_IUMSK);
++				}
++			} else if (S_ISREG(st.st_mode)) {
++				copy_home_file(fromDir, toDir, name, st, buffer);
++			}
++		}
++	}
++	free(entryBuffer);
++}
++
++
++/*!	Copies into the volume mounted at \a mountPoint what the image's home
++	folder has and it does not, if the image is not the one it last did
++	this for.
++*/
++static void
++seed_home_volume(const char* mountPoint)
++{
++	struct stat bootRoot;
++	if (_kern_read_stat(-1, "/boot", false, &bootRoot, sizeof(bootRoot))
++			!= B_OK)
++		return;
++	char stamp[64];
++	snprintf(stamp, sizeof(stamp), "%" B_PRIdTIME ".%ld\n",
++		bootRoot.st_crtim.tv_sec, bootRoot.st_crtim.tv_nsec);
++
++	int volume = _kern_open_dir(-1, mountPoint);
++	if (volume < 0)
++		return;
++
++	char old[64] = {};
++	int stampFile = _kern_open(volume, kHomeStampFile, O_RDONLY, 0);
++	if (stampFile >= 0) {
++		_kern_read(stampFile, 0, old, sizeof(old) - 1);
++		_kern_close(stampFile);
++	}
++	if (strcmp(old, stamp) == 0) {
++		_kern_close(volume);
++		return;
++	}
++
++	int image = _kern_open_dir(-1, kHomeMountPoint);
++	char* buffer = (char*)malloc(kHomeCopyBufferSize);
++	if (image >= 0 && buffer != NULL) {
++		dprintf("home: copying what this image's home folder adds\n");
++		copy_missing_home_entries(image, volume, buffer, 0);
++
++		stampFile = _kern_open(volume, kHomeStampFile,
++			O_WRONLY | O_CREAT | O_TRUNC, 0644);
++		if (stampFile >= 0) {
++			_kern_write(stampFile, 0, stamp, strlen(stamp));
++			_kern_close(stampFile);
++		}
++	}
++	free(buffer);
++	if (image >= 0)
++		_kern_close(image);
++	_kern_close(volume);
++}
++
++
++static void
++mount_home_volume()
++{
++	KDiskDeviceManager* manager = KDiskDeviceManager::Default();
++
++	KPath path;
++	bool blank = false;
++	partition_id partition = -1;
++	off_t size = 0;
++	{
++		KDiskDevice* device;
++		int32 cookie = 0;
++		while ((device = manager->NextDevice(&cookie)) != NULL) {
++			if (device->Path() == NULL || device->IsReadOnly())
++				continue;
++			const char* type = device->ContentType();
++			const char* name = device->ContentName();
++			if (type != NULL && strcmp(type, kPartitionTypeBFS) == 0
++				&& name != NULL && strcmp(name, kHomeVolumeName) == 0) {
++				path.SetTo(device->Path());
++				break;
++			}
++			if (type == NULL && has_home_marker(device->Path())) {
++				path.SetTo(device->Path());
++				blank = true;
++				partition = device->ID();
++				size = device->Size();
++				break;
++			}
++		}
++	}
++	if (path.Path() == NULL || path.Path()[0] == '\0')
++		return;
++
++	if (blank) {
++		file_system_module_info* bfs;
++		if (get_module("file_systems/bfs" B_CURRENT_FS_API_VERSION,
++				(module_info**)&bfs) != B_OK)
++			return;
++		int fd = _kern_open(-1, path.Path(), O_RDWR, 0);
++		status_t status = fd >= 0 ? (status_t)fd : B_ERROR;
++		if (fd >= 0) {
++			status = bfs->initialize(fd, partition, kHomeVolumeName, "", size,
++				-1);
++			_kern_fsync(fd, false);
++			_kern_close(fd);
++		}
++		put_module("file_systems/bfs" B_CURRENT_FS_API_VERSION);
++		// initialize() also rescans the partition, which can fail on a
++		// volume it made: the mount below says whether there is one
++		dprintf("home: initialized %s as \"%s\": %s\n", path.Path(),
++			kHomeVolumeName, strerror(status));
++	}
++
++	// Seed it while the image's home folder is still in sight.
++	status_t made = _kern_create_dir(-1, kHomeSeedMountPoint, 0755);
++	if (made == B_OK || made == B_FILE_EXISTS) {
++		dev_t seed = _kern_mount(kHomeSeedMountPoint, path.Path(), "bfs", 0,
++			NULL, 0);
++		if (seed < 0) {
++			dprintf("home: could not mount %s: %s\n", path.Path(),
++				strerror(seed));
++			_kern_remove_dir(-1, kHomeSeedMountPoint);
++			return;
++		}
++		seed_home_volume(kHomeSeedMountPoint);
++		_kern_unmount(kHomeSeedMountPoint, 0);
++		_kern_remove_dir(-1, kHomeSeedMountPoint);
++	}
++
++	dev_t home = _kern_mount(kHomeMountPoint, path.Path(), "bfs", 0, NULL, 0);
++	if (home < 0) {
++		dprintf("home: could not mount %s on %s: %s\n", path.Path(),
++			kHomeMountPoint, strerror(home));
++		return;
++	}
++	// The home packagefs needs its packages folder.
++	_kern_create_dir(-1, "/boot/home/config", 0755);
++	_kern_create_dir(-1, "/boot/home/config/packages", 0755);
++	dprintf("home: %s mounted on %s\n", path.Path(), kHomeMountPoint);
++}
++
++
+ void
+ vfs_mount_boot_file_system(kernel_args* args)
+ {
+@@ -575,6 +904,11 @@ vfs_mount_boot_file_system(kernel_args* args)
+ 		_kern_create_symlink(-1, path, "/boot", 0777);
+ 	}
+ 
++	// The home folder, if it lives on a disk of its own; before packagefs
++	// mounts the home packagefs inside it.
++	if (!gReadOnlyBootDevice)
++		mount_home_volume();
++
+ 	// If we're booting off a packaged system, mount packagefs.
+ 	struct stat st;
+ 	if (bootVolume.GetBool(BOOT_VOLUME_PACKAGED, false)

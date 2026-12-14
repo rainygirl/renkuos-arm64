@@ -1,0 +1,22 @@
+# Every day: is each package the build downloads from another server still
+# there, and is there a copy of it in the build-deps release? A package gone
+# from both fails this workflow -- the next ISO build would fail on it; one
+# gone from its server but kept is a warning (the build uses the copy).
+# tools/build-deps.py; the list comes from the last Build ISO run.
+name: Build dependencies
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the packages the build downloads
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/build-deps.py check

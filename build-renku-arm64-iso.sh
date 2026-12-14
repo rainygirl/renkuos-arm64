@@ -264,6 +264,24 @@ done
 GEN="$WORK_DIR/generated.arm64"
 mkdir -p "$GEN/download"
 cp -f "$PATCH_DIR"/packages/*.hpkg "$GEN/download/"
+
+# Every package below comes from someone else's server, which keeps only
+# what it publishes now. Each is listed in $EXTERNAL_LIST (name, SHA-256,
+# URL, local path), and one the server no longer has is taken from the
+# copies tools/build-deps.py keeps in this repository's build-deps release.
+DEPS_MIRROR="${RENKU_DEPS_MIRROR:-https://github.com/rainygirl/renkuos-arm64/releases/download/build-deps}"
+EXTERNAL_LIST="$WORK_DIR/external-packages.tsv"
+: > "$EXTERNAL_LIST"
+external_package() {  # <file> <url>: list a package the build downloaded
+	printf '%s\t%s\t%s\t%s\n' "$(basename "$1")" "$(sha256sum "$1" | cut -d' ' -f1)" "$2" "$1" >> "$EXTERNAL_LIST"
+}
+fetch_external() {  # <url> <file>: from its server, else from the copies
+	curl -fsSL --retry 5 -o "$2" "$1" && return 0
+	echo "WARN: $(basename "$2") is gone from $1 -- taking the copy in $DEPS_MIRROR" >&2
+	local name
+	name="$(basename "$2")"
+	curl -fsSL --retry 5 -o "$2" "$DEPS_MIRROR/${name//\~/.}"	# GitHub's "~" -> "."
+}
 log "Staged $(ls "$PATCH_DIR"/packages/*.hpkg | wc -l | tr -d ' ') packages into download/"
 
 # ---------------------------------------------------------------------------
@@ -281,11 +299,17 @@ log "Staging generic bootstrap packages HaikuPorts doesn't mirror after HAIKU_NO
 # stages later. Haiku's CDN hosts them under $PRISTINE_REPO_SHA256, the
 # repository file's own checksum from before patching (see above) -- that's
 # the checksum they were actually published under.
-python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" <<'PYEOF'
-import re, subprocess, sys, urllib.request, urllib.error
+python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" "$PATCH_DIR/packages" "$DEPS_MIRROR" "$EXTERNAL_LIST" <<'PYEOF'
+import hashlib, re, subprocess, sys, urllib.request, urllib.error
 from pathlib import Path
 
 download_dir, pristine_sha = Path(sys.argv[1]), sys.argv[2]
+own_packages = {p.name for p in Path(sys.argv[3]).glob("*.hpkg")}
+# Staged by a step of their own, not from this repository's server: R
+# Chromium (0042) is fetched and re-vendored for the live image only, and an
+# install build must not find the original (vendor RENKU) in download/.
+staged_elsewhere = {"rchromium"}
+mirror, external_list = sys.argv[4], Path(sys.argv[5])
 repo_file = Path("haiku/build/jam/repositories/HaikuPorts/arm64")
 # Comments stripped first, on the whole file -- some of them contain a ';'
 # of their own (prose, not jam syntax), and finding the rule's terminating
@@ -349,6 +373,8 @@ for entry, arch in wanted:
 	if "-" not in entry:
 		continue
 	name, version = entry.split("-", 1)
+	if name in staged_elsewhere:
+		continue
 	filename = f"{name}-{version}-{arch}.hpkg"
 	path = download_dir / filename
 	if path.exists() and is_hpkg(path):
@@ -356,20 +382,29 @@ for entry, arch in wanted:
 	path.unlink(missing_ok=True)	# left empty or partial by an interrupted run
 	todo.append(filename)
 
-def fetch(filename):
+def fetch_from(url, filename):
 	part = download_dir / (filename + ".part")
 	try:
-		with urllib.request.urlopen(f"{base}/{filename}", timeout=60) as resp, \
+		with urllib.request.urlopen(url, timeout=60) as resp, \
 				open(part, "wb") as out:
 			while chunk := resp.read(1 << 20):
 				out.write(chunk)
 		if not is_hpkg(part):
 			raise ValueError("not an hpkg file")
 		part.rename(download_dir / filename)
-		return filename, None
+		return None
 	except Exception as e:
 		part.unlink(missing_ok=True)
-		return filename, e
+		return e
+
+def fetch(filename):
+	error = fetch_from(f"{base}/{filename}", filename)
+	# GitHub stores "~" in an asset name as "."
+	if error is not None and fetch_from(f"{mirror}/{filename.replace('~', '.')}", filename) is None:
+		print(f"WARN: {filename} is gone from {base} -- took the copy in {mirror}",
+			file=sys.stderr)
+		error = None
+	return filename, error
 
 # The arm64 repository's server limits each connection to a few hundred
 # KB/s, so fetch several at once.
@@ -391,6 +426,18 @@ if failed:
 		file=sys.stderr)
 if not fetched and not failed:
 	print("all declared packages already present in download/")
+
+with open(external_list, "a") as out:
+	for entry, arch in wanted:
+		if "-" not in entry:
+			continue
+		name, version = entry.split("-", 1)
+		filename = f"{name}-{version}-{arch}.hpkg"
+		path = download_dir / filename
+		if name in staged_elsewhere or filename in own_packages or not path.exists():
+			continue
+		digest = hashlib.sha256(path.read_bytes()).hexdigest()
+		out.write(f"{filename}\t{digest}\t{base}/{filename}\t{path}\n")
 PYEOF
 
 # ---------------------------------------------------------------------------
@@ -412,11 +459,12 @@ if [ -f "$RP_DEF" ]; then
 		want=$(awk -v f="$f" '$2 == f { print $1 }' "$RP_DEF.sha256")
 		[ -n "$want" ] || die "$f: no SHA-256 in $RP_DEF.sha256"
 		if [ "$(sha256sum "$GEN/download/$f" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
-			curl -fsSL --retry 5 -o "$GEN/download/$f" "$rp_url/packages/$f"
+			fetch_external "$rp_url/packages/$f" "$GEN/download/$f" || die "$f: could not download"
 			[ "$(sha256sum "$GEN/download/$f" | cut -d' ' -f1)" = "$want" ] \
 				|| { rm -f "$GEN/download/$f"; die "$f: SHA-256 mismatch"; }
 			echo "fetched $f"
 		fi
+		external_package "$GEN/download/$f" "$rp_url/packages/$f"
 	done
 fi
 
@@ -452,9 +500,15 @@ log "Staging R Chromium for the live image (0042)"
 	PACKAGE_TOOL="$(find "$GEN/objects" -type f -name package -path '*tools/package/package' 2>/dev/null | head -1)"
 	[ -n "$PACKAGE_TOOL" ] || die "host package tool not found after building <build>package"
 
-	RCHROMIUM_HPKG="rchromium-154.0.8036.0-31-arm64.hpkg"
-	curl -fL -o "$WORK_DIR/$RCHROMIUM_HPKG.orig" \
-		"https://pkgman.rainygirl.com/arm64/packages/$RCHROMIUM_HPKG"
+	# the version 0042 puts in the repository list, so the two cannot differ
+	RCHROMIUM_HPKG="$(grep -oE 'rchromium-[0-9][^[:space:]]*' haiku/build/jam/repositories/HaikuPorts/arm64 | head -1)-arm64.hpkg"
+	[ "$RCHROMIUM_HPKG" != "-arm64.hpkg" ] || die "no rchromium version in the arm64 repository list (0042)"
+	RCHROMIUM_URL="https://pkgman.rainygirl.com/arm64/packages/$RCHROMIUM_HPKG"
+	mkdir -p "$WORK_DIR/external"
+	fetch_external "$RCHROMIUM_URL" "$WORK_DIR/external/$RCHROMIUM_HPKG" \
+		|| die "$RCHROMIUM_HPKG: could not download"
+	external_package "$WORK_DIR/external/$RCHROMIUM_HPKG" "$RCHROMIUM_URL"
+	cp -f "$WORK_DIR/external/$RCHROMIUM_HPKG" "$WORK_DIR/$RCHROMIUM_HPKG.orig"
 
 	RVDIR="$WORK_DIR/rchromium-revendor"
 	rm -rf "$RVDIR"
