@@ -79,6 +79,10 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part" "$ISO.gz.part"
   echo "$latest" > "$ISO.part.tag"
   log "Downloading the RenkuOS live image${latest:+ ($latest)}"
+  # half a GB that is downloaded again anyway: not for Time Machine
+  # (run-qemu-renku-arm64.sh does the same for the ISO itself)
+  touch "$ISO.gz.part" "$ISO.part"
+  tmutil addexclusion "$ISO.gz.part" "$ISO.part" >/dev/null 2>&1 || true
   # gzip'd, a fifth smaller; releases from before it only have the .iso
   got=0
   if curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$ISO_URL.gz"; then

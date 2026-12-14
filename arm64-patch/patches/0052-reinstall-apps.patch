@@ -6,8 +6,7 @@ qcow2 overlay that belongs to one ISO: a new release starts with nothing
 installed through pkgman or R AppMarket. The home folder is on a volume of
 its own (0048) and stays, so keep the list of installed apps there.
 
-renku_apps (src/bin, started by a data/launch/user job) does nothing when
-/boot/home is on the boot volume. Otherwise it records what
+renku_apps (src/bin, started by a data/launch/user job) records what
 /boot/system/packages holds at the first login of a fresh system -- a new
 image, or the overlay deleted to reset it, told apart by a marker it
 leaves in /boot/system/settings, which goes with the overlay -- as the
@@ -19,8 +18,20 @@ fresh system it installs whatever on that list it does not have, with pkgman
 installs), and says so in a notification. What cannot be installed stays
 on the list and is tried again at the next login. Packages in
 ~/config/packages need nothing: they are on the home volume already.
+When /boot/home is on the boot volume (an installed disk), nothing went
+and nothing is put back; the list is kept all the same, for what follows.
 
-Verified against RenkuOS/Source ba4356ca with patches 0001-0051 applied.
+It also tells about updates to those apps: five minutes after login (or a
+day after the last check, if that is later) and then once a day, it runs
+pkgman refresh and compares, with the package kit, the installed versions
+with the newest in the repositories. Newer ones are named in a
+notification, which runs pkgman update for them in a Terminal when clicked;
+the same versions are not named twice (~/config/settings/renku/
+apps-updates). With no network, it tries again in an hour.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0051 applied
+(the update check: 0001-0054).
+
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
 index 6a89e024..cfe37d48 100644
@@ -53,7 +64,7 @@ index a41f5e75..c35a0c20 100644
  		launch /system/apps/LaunchBox
  		if setting ~/config/settings/LaunchBox/main_settings autostart
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index cefff76f..432bcf1d 100644
+index cefff76f..6a3f04be 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -19,6 +19,7 @@ AddResources fortune : fortune.rdef ;
@@ -64,24 +75,25 @@ index cefff76f..432bcf1d 100644
  AddResources renku_resize : renku_resize.rdef ;
  AddResources notify : notify.rdef ;
  AddResources setmime : setmime.rdef ;
-@@ -182,6 +183,11 @@ StdBinCommands
+@@ -182,6 +183,12 @@ StdBinCommands
  	renku_resize.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  
 +# puts back the apps installed before a new live image (needs the home volume)
++# and tells about updates to them
 +StdBinCommands
 +	renku_apps.cpp
-+	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++	: be package [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
 +
  # commands that need libstdc++ only
  StdBinCommands
  	diff_zip.cpp
 diff --git a/src/bin/renku_apps.cpp b/src/bin/renku_apps.cpp
 new file mode 100644
-index 00000000..d16a5f5e
+index 00000000..4d99e31b
 --- /dev/null
 +++ b/src/bin/renku_apps.cpp
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,485 @@
 +/*
 + * renku_apps: puts back the apps installed before a new RenkuOS image.
 + *
@@ -102,8 +114,14 @@ index 00000000..d16a5f5e
 + * that cannot be installed again (no network yet, gone from the
 + * repository) stay on the list and are tried again at the next login.
 + *
-+ * Does nothing when the home folder is on the boot volume (an installed
-+ * disk, or a live session without a home volume): nothing to put back.
++ * Puts nothing back when the home folder is on the boot volume (an
++ * installed disk, or a live session without a home volume): nothing went.
++ *
++ * Also, everywhere: a few minutes after login and then once a day, has
++ * pkgman refresh the repositories and tells, in a notification, which of
++ * those apps have a newer version there; clicking it runs pkgman update for
++ * them in a Terminal. The same versions are not told about twice
++ * (~/config/settings/renku/apps-updates).
 + *
 + * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
 + */
@@ -112,6 +130,11 @@ index 00000000..d16a5f5e
 +#include <FindDirectory.h>
 +#include <Notification.h>
 +#include <Path.h>
++#include <StringList.h>
++#include <package/PackageInfo.h>
++#include <package/PackageInfoSet.h>
++#include <package/PackageRoster.h>
++#include <package/RepositoryCache.h>
 +
 +#include <dirent.h>
 +#include <errno.h>
@@ -122,16 +145,23 @@ index 00000000..d16a5f5e
 +#include <syslog.h>
 +#include <unistd.h>
 +
++#include <map>
 +#include <set>
 +#include <string>
 +
++using namespace BPackageKit;
++
 +
 +typedef std::set<std::string> NameSet;
++typedef std::map<std::string, BPackageVersion> VersionMap;
 +
 +static const char* kPackagesDir = "/boot/system/packages";
 +static const int kInstallAttempts = 20;
 +static const int kRetrySeconds = 30;
 +static const int kWatchSeconds = 20;
++static const time_t kFirstUpdateCheck = 5 * 60;
++static const time_t kUpdateCheckInterval = 24 * 60 * 60;
++static const time_t kUpdateRetry = 60 * 60;
 +
 +static BPath sSettings;
 +
@@ -196,6 +226,25 @@ index 00000000..d16a5f5e
 +		line[strcspn(line, "\r\n")] = '\0';
 +		if (ValidName(line))
 +			names.insert(line);
++	}
++	fclose(f);
++	return true;
++}
++
++
++// Every line, whatever it holds.
++static bool
++ReadLines(const std::string& file, NameSet& lines)
++{
++	lines.clear();
++	FILE* f = fopen(file.c_str(), "r");
++	if (f == NULL)
++		return false;
++	char line[256];
++	while (fgets(line, sizeof(line), f) != NULL) {
++		line[strcspn(line, "\r\n")] = '\0';
++		if (line[0] != '\0')
++			lines.insert(line);
 +	}
 +	fclose(f);
 +	return true;
@@ -318,17 +367,134 @@ index 00000000..d16a5f5e
 +}
 +
 +
++// #pragma mark - updates
++
++
++struct Newest {
++	const NameSet*		names;
++	BPackageArchitecture architecture;
++	VersionMap			versions;
++};
++
++
++static bool
++CollectNewest(void* context, const BPackageInfo& info)
++{
++	Newest* newest = (Newest*)context;
++	std::string name = info.Name().String();
++	if (newest->names->find(name) == newest->names->end())
++		return true;
++	if (info.Architecture() != newest->architecture
++		&& info.Architecture() != B_PACKAGE_ARCHITECTURE_ANY) {
++		return true;
++	}
++	VersionMap::iterator found = newest->versions.find(name);
++	if (found == newest->versions.end())
++		newest->versions[name] = info.Version();
++	else if (info.Version().Compare(found->second) > 0)
++		found->second = info.Version();
++	return true;
++}
++
++
++// The apps with a newer version in a repository than the one installed,
++// as "<name> <version>". False when the repositories could not be read
++// afresh (no network): nothing is known then.
++static bool
++FindUpdates(const NameSet& apps, NameSet& updates, NameSet& names)
++{
++	updates.clear();
++	names.clear();
++	if (system("/bin/pkgman refresh >/dev/null 2>&1") != 0)
++		return false;
++
++	BPackageRoster roster;
++	BPackageInfoSet active;
++	if (roster.GetActivePackages(B_PACKAGE_INSTALLATION_LOCATION_SYSTEM,
++			active) != B_OK) {
++		return false;
++	}
++	VersionMap installed;
++	Newest newest;
++	newest.names = &apps;
++	newest.architecture = B_PACKAGE_ARCHITECTURE_ANY;
++	for (BPackageInfoSet::Iterator it = active.GetIterator(); it.HasNext();) {
++		const BPackageInfo* info = it.Next();
++		std::string name = info->Name().String();
++		if (apps.find(name) == apps.end())
++			continue;
++		installed[name] = info->Version();
++		if (info->Architecture() != B_PACKAGE_ARCHITECTURE_ANY)
++			newest.architecture = info->Architecture();
++	}
++	if (installed.empty())
++		return true;
++
++	BStringList repositories;
++	if (roster.GetRepositoryNames(repositories) != B_OK)
++		return false;
++	for (int32 i = 0; i < repositories.CountStrings(); i++) {
++		BRepositoryCache cache;
++		if (roster.GetRepositoryCache(repositories.StringAt(i), &cache) == B_OK)
++			cache.GetPackageInfos(&CollectNewest, &newest);
++	}
++
++	for (VersionMap::const_iterator it = installed.begin();
++			it != installed.end(); ++it) {
++		VersionMap::const_iterator found = newest.versions.find(it->first);
++		if (found == newest.versions.end()
++			|| found->second.Compare(it->second) <= 0) {
++			continue;
++		}
++		updates.insert(it->first + " " + found->second.ToString().String());
++		names.insert(it->first);
++	}
++	return true;
++}
++
++
++// Checks for updates to the user's apps; returns when to check next.
++static time_t
++CheckUpdates(const NameSet& apps)
++{
++	time_t now = time(NULL);
++	NameSet updates, names;
++	if (!FindUpdates(apps, updates, names))
++		return now + kUpdateRetry;
++	WriteLine(SettingsFile("apps-updates-checked"), std::to_string((long long)now));
++
++	NameSet told;
++	ReadLines(SettingsFile("apps-updates"), told);
++	if (!updates.empty() && updates != told) {
++		syslog(LOG_INFO, "renku_apps: updates for %s", Join(names, " ").c_str());
++		BNotification notification(B_INFORMATION_NOTIFICATION);
++		notification.SetGroup("RenkuOS");
++		notification.SetMessageID("renku_apps updates");
++		notification.SetTitle(names.size() == 1
++			? "An app update is available" : "App updates are available");
++		notification.SetContent((Join(updates, ", ")
++			+ " -- click to update").c_str());
++		notification.SetOnClickApp("application/x-vnd.Haiku-Terminal");
++		notification.AddOnClickArg("/bin/pkgman");
++		notification.AddOnClickArg("update");
++		for (NameSet::const_iterator it = names.begin(); it != names.end(); ++it)
++			notification.AddOnClickArg(it->c_str());
++		notification.Send();
++	}
++	WriteSet(SettingsFile("apps-updates"), updates);
++	return now + kUpdateCheckInterval;
++}
++
++
 +int
 +main()
 +{
 +	BApplication app("application/x-vnd.Renku-apps");
 +
 +	struct stat bootStat, homeStat;
-+	if (stat("/boot", &bootStat) != 0 || stat("/boot/home", &homeStat) != 0
-+			|| bootStat.st_dev == homeStat.st_dev) {
-+		// the home folder is on the boot volume: nothing to put back
-+		return 0;
-+	}
++	bool homeVolume = stat("/boot", &bootStat) == 0
++		&& stat("/boot/home", &homeStat) == 0
++		&& bootStat.st_dev != homeStat.st_dev;
 +
 +	if (find_directory(B_USER_SETTINGS_DIRECTORY, &sSettings) != B_OK)
 +		return 1;
@@ -361,7 +527,11 @@ index 00000000..d16a5f5e
 +	ReadSet(SettingsFile("image-packages"), image);
 +
 +	pending = Minus(pending, Installed());
-+	if (!pending.empty()) {
++	if (!homeVolume) {
++		// the home folder went nowhere: nothing to put back
++		pending.clear();
++		unlink(SettingsFile("apps-pending").c_str());
++	} else if (!pending.empty()) {
 +		syslog(LOG_INFO, "renku_apps: reinstalling %s",
 +			Join(pending, " ").c_str());
 +		pending = Restore(pending);
@@ -375,6 +545,19 @@ index 00000000..d16a5f5e
 +	bool haveWritten = ReadSet(appsFile, written);
 +	struct timespec lastChange = {0, 0};
 +	bool first = true;
++
++	// the first check a few minutes after login (not competing with it),
++	// unless the last one was less than a day ago
++	time_t nextCheck = time(NULL) + kFirstUpdateCheck;
++	NameSet checked;
++	if (ReadLines(SettingsFile("apps-updates-checked"), checked)
++		&& !checked.empty()) {
++		time_t last = (time_t)atoll(checked.begin()->c_str());
++		if (last + kUpdateCheckInterval > nextCheck
++			&& last <= time(NULL))
++			nextCheck = last + kUpdateCheckInterval;
++	}
++
 +	for (;;) {
 +		struct stat packagesStat;
 +		if (stat(kPackagesDir, &packagesStat) == 0
@@ -390,6 +573,8 @@ index 00000000..d16a5f5e
 +				haveWritten = true;
 +			}
 +		}
++		if (time(NULL) >= nextCheck && haveWritten)
++			nextCheck = CheckUpdates(written);
 +		sleep(kWatchSeconds);
 +	}
 +	return 0;

@@ -1,0 +1,43 @@
+From: RENKU arm64
+Subject: [PATCH] image: ship HarfBuzz for FreeType
+
+libfreetype loads libharfbuzz.so.0 with dlopen (FreeType's dynamic
+HarfBuzz, FT_CONFIG_OPTION_USE_HARFBUZZ_DYNAMIC) instead of linking it,
+so the freetype package does not require harfbuzz and the minimum image
+went without. Every program that loaded a font -- app_server first, and
+package_daemon's first-boot processing -- logged
+
+  runtime_loader: Cannot open file libharfbuzz.so.0 (needed by
+  /boot/system/lib/libfreetype.so.6.20.6)
+
+(109 times on one boot), and FreeType's autohinter had no shaping for
+complex scripts such as Hangul. harfbuzz needs graphite2; its other
+requirements (icu74, libpng16, freetype) are already on the image. Seen
+loaded in app_server (listimage) once both are installed.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0052 applied.
+
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index 68dfe4cb..0eab2747 100644
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -259,6 +259,19 @@ rule DefineDefaultBuildProfiles
+ 					;
+ 			}
+ 
++			# HarfBuzz for FreeType. libfreetype loads libharfbuzz.so.0 with
++			# dlopen (FreeType's dynamic HarfBuzz) rather than linking it, so
++			# its package does not require it and the image went without:
++			# every program that loaded fonts logged "Cannot open file
++			# libharfbuzz.so.0 (needed by libfreetype)", and the autohinter
++			# had no shaping for complex scripts such as Hangul.
++			if $(TARGET_PACKAGING_ARCH) = arm64 {
++				AddHaikuImageSystemPackages
++					graphite2
++					harfbuzz
++					;
++			}
++
+ 			# OpenSSH from the arm64 repository. The package has no launch
+ 			# script of its own: data/launch/sshd starts it at boot, after
+ 			# data/system/boot/SshdKeygen makes sure its settings and host keys

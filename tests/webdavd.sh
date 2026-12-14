@@ -10,7 +10,8 @@
 # Covers what the Mac side relies on: the share behind its secret path, the
 # old /RenkuOS/ path when the launcher offers no keys, the Host check, paths
 # confined to the root (symbolic links out of it, ".."), and the shutdown
-# request only with the control key.
+# and clock requests only with the control key (the clock one writes to a
+# file here: the Mac's own clock is not for a test to set).
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,6 +44,7 @@ chmod +x "$WORK/fake-shutdown"
 CXX="${CXX:-c++}"
 "$CXX" -std=c++17 -Wall -Wextra -Werror -O1 -pthread \
 	-DSHUTDOWN_COMMAND="\"$WORK/fake-shutdown\"" \
+	-DSET_TIME_FILE="\"$WORK/time-set\"" \
 	-o "$WORK/webdavd" "$WORK/renku_webdavd.cpp"
 pass "builds without warnings"
 
@@ -143,6 +145,22 @@ expect "MOVE inside the root" \
 	201 "$(code -X MOVE -H "Destination: $SHARE/newdir/b.txt" "$SHARE/sub/b.txt")"
 expect "a foreign Host is refused (DNS rebinding)" \
 	403 "$(code -X PROPFIND -H 'Depth: 0' -H 'Host: evil.example' "$SHARE/")"
+
+NOW="$(date +%s)"
+expect "time without a key is refused" \
+	403 "$(code -X POST "$BASE/.renku/time?s=$NOW")"
+expect "time with the share key is refused" \
+	403 "$(code -X POST -H "Authorization: Bearer $SHARE_KEY" "$BASE/.renku/time?s=$NOW")"
+expect "time must be a POST" \
+	405 "$(code -H "Authorization: Bearer $CONTROL_KEY" "$BASE/.renku/time?s=$NOW")"
+for bad in "" "s=" "s=12x" "s=-5" "s=1000" "t=$NOW" "s=$NOW&x=1" "s=99999999999999999"; do
+	expect "time refuses '$bad'" \
+		400 "$(code -X POST -H "Authorization: Bearer $CONTROL_KEY" "$BASE/.renku/time?$bad")"
+done
+[ ! -e "$WORK/time-set" ] && pass "...none of which set the clock" || fail "...none of which set the clock"
+expect "time with the control key" \
+	204 "$(code -X POST -H "Authorization: Bearer $CONTROL_KEY" "$BASE/.renku/time?s=$NOW")"
+expect "...sets the clock to it" "$NOW" "$(cat "$WORK/time-set" 2>/dev/null)"
 
 expect "shutdown without a key is refused" \
 	403 "$(code -X POST "$BASE/.renku/shutdown")"

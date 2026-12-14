@@ -301,6 +301,25 @@ clone_file() {	# $1 = from, $2 = to
 	mv -f "$tmp" "$2"
 }
 
+# Keeps files out of Time Machine's backups (tmutil's sticky exclusion, an
+# extended attribute on the file; an APFS clone keeps it). Only what can be
+# made again: the ISO, the live overlay when the home folder is on a disk of
+# its own (the system alone, a new one with every release), and the clean
+# and before-restore copies -- each as large as its disk, and every clean
+# shutdown makes them new. Never the home disk, nor an installed disk ($DISK
+# outside --live), which hold the user's files. RENKU_TM_EXCLUDE=0 leaves
+# everything to Time Machine.
+tm_exclude() {
+	[ "${RENKU_TM_EXCLUDE:-1}" = "1" ] && [ "$OS" = "Darwin" ] || return 0
+	command -v tmutil >/dev/null 2>&1 || return 0
+	local file
+	for file in "$@"; do
+		[ -e "$file" ] || continue
+		tmutil isexcluded "$file" 2>/dev/null | grep -q '^\[Excluded\]' && continue
+		tmutil addexclusion "$file" >/dev/null 2>&1 || true
+	done
+}
+
 if [ "$RESTORE" = "1" ]; then
 	restored=0
 	for image in "${SNAPSHOT_IMAGES[@]}"; do
@@ -587,6 +606,14 @@ else
 	MEDIA=(-drive file="$DISK",if=none,id=drv0,format=raw
 	       -device usb-storage,bus=usb.0,drive=drv0)
 fi
+
+# What Time Machine need not back up (see tm_exclude).
+tm_exclude "$ISO"
+[ "$INSTALL" = "1" ] && tm_exclude "$ISO_OVERLAY"
+[ "$LIVE" = "1" ] && [ "$HOME_VOLUME" = "1" ] && tm_exclude "$ISO_OVERLAY"
+for image in "${SNAPSHOT_IMAGES[@]}"; do
+	tm_exclude "$image.clean" "$image.before-restore"
+done
 
 # The guest's screen: the Mac's main display, in pixels, unless overridden.
 RES="${RENKU_RES:-}"
@@ -903,6 +930,72 @@ request_guest_shutdown() {
 	return 1
 }
 
+# Sets the guest's clock to the Mac's: it stands still while QEMU is paused
+# or the Mac sleeps, and the guest reads QEMU's RTC only when it boots.
+# renku_webdavd (0047) takes it with the control key, as it does the
+# shutdown request; an image from before that answers 404, and nothing
+# changes. Retries for a while when nothing answers: a guest just woken.
+send_guest_time() {
+	local status i
+	for i in $(seq 1 10); do
+		status="$(printf 'header = "Authorization: Bearer %s"\n' "$CONTROL_KEY" \
+			| curl -s -m 3 -o /dev/null -w '%{http_code}' -K - -X POST \
+				"$SHARE_BASE/.renku/time?s=$(date +%s)" 2>/dev/null || true)"
+		case "$status" in
+			204) echo "clock:    set the guest's clock to the Mac's ($1)" 2>/dev/null || true; return 0 ;;
+			000|"") sleep 2 ;;
+			*) return 1 ;;
+		esac
+	done
+	return 1
+}
+
+# Whether the share's mount answers: an ls of it, given 10 s. One that
+# never returns -- a mount the Mac's sleep left hanging -- is left behind.
+share_mount_answers() {
+	local pid i result="$RUN_DIR/share-ls"
+	rm -f "$result"
+	# not waited for: a process stuck on a dead mount may never end
+	( ls "$SHARE_MNT" >/dev/null 2>&1; echo $? > "$result" ) &
+	pid=$!
+	disown "$pid" 2>/dev/null || true
+	for i in $(seq 1 20); do
+		[ -s "$result" ] && { [ "$(cat "$result")" = 0 ]; return; }
+		sleep 0.5
+	done
+	kill -9 "$pid" 2>/dev/null || true
+	return 1
+}
+
+# After the Mac wakes: a mount that no longer answers while the server
+# itself does is unmounted, and share_mount_loop mounts it again. Only then:
+# a busy guest can be slow to answer for a while, and unmounting under a
+# copy in progress would break it.
+share_check_after_wake() {
+	mount | grep -qF " on $SHARE_MNT (" || return 0
+	share_mount_answers && return 0
+	[ "$(propfind_status "$SHARE_BASE/$SHARE_KEY/RenkuOS/")" = 207 ] \
+		|| [ "$(propfind_status "$SHARE_BASE/RenkuOS/")" = 207 ] || return 0
+	echo "shared:   the RenkuOS mount stopped answering after the Mac slept -- mounting it again" 2>/dev/null || true
+	share_unmount
+}
+
+# Notices the Mac waking: a 15 s sleep that took much longer means the Mac
+# (or QEMU) was asleep in between.
+wake_loop() {
+	local pid="$1" before after
+	trap '' HUP INT
+	while alive "$pid"; do
+		before="$(date +%s)"
+		sleep 15
+		after="$(date +%s)"
+		if [ $((after - before)) -gt 45 ]; then
+			send_guest_time "the Mac woke up" || true
+			[ "$SHARE" = "1" ] && share_check_after_wake
+		fi
+	done
+}
+
 # One clean shutdown per run, however many ways it was asked for (QEMU
 # reports a POWERDOWN for each window close; Ctrl-C asks directly).
 # $1 says who asked. If the guest cannot take the request -- an image from
@@ -947,6 +1040,9 @@ qmp_events_loop() {
 			case "$line" in
 				*'"event"'*'"POWERDOWN"'*) mkdir -p "$RUN_DIR/powerdown-pressed" 2>/dev/null; guest_shutdown window "$pid" & ;;
 				*'"event"'*'"SHUTDOWN"'*) printf '%s\n' "$line" > "$RUN_DIR/shutdown-event" ;;
+				# after a QMP stop/cont: the guest's clock missed the pause
+				*'"event"'*'"RESUME"'*) [ -f "$RUN_DIR/was-stopped" ] && { rm -f "$RUN_DIR/was-stopped"; send_guest_time "QEMU resumed" & } ;;
+				*'"event"'*'"STOP"'*) : > "$RUN_DIR/was-stopped" ;;
 			esac
 		done
 }
@@ -969,11 +1065,12 @@ on_signal() {
 
 SHARE_LOOP_PID=""
 EVENTS_LOOP_PID=""
+WAKE_LOOP_PID=""
 CLIP_PID=""
 cleanup() {
 	# (all of it || true: under set -e, one failing command here -- a loop
 	# that already ended -- would turn the exit status into 1)
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$CLIP_PID"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	if [ -n "$CLIP_PID" ]; then
@@ -1037,6 +1134,9 @@ if [ "$SHARE" = "1" ]; then
 	SHARE_LOOP_PID=$!
 fi
 
+wake_loop "$QEMU_PID" &
+WAKE_LOOP_PID=$!
+
 # A clean copy of the disk after the guest shut down by itself (see "Clean
 # copies" above); after anything else, a pointer to the last one.
 after_exit() {
@@ -1045,6 +1145,7 @@ after_exit() {
 		for image in "${SNAPSHOT_IMAGES[@]}"; do
 			[ -f "$image" ] || continue
 			if clone_file "$image" "$image.clean"; then
+				tm_exclude "$image.clean"
 				echo "snapshot: clean copy kept as $image.clean (--restore boots it)"
 			else
 				echo "snapshot: no clean copy -- $(dirname "$image") is not on a filesystem with clones (APFS)" >&2

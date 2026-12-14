@@ -106,10 +106,10 @@ index 275a18bf..17526dd6 100644
  	mountvolume.cpp
 diff --git a/src/bin/renku_webdavd.cpp b/src/bin/renku_webdavd.cpp
 new file mode 100644
-index 00000000..65b4b222
+index 00000000..a43163e1
 --- /dev/null
 +++ b/src/bin/renku_webdavd.cpp
-@@ -0,0 +1,1569 @@
+@@ -0,0 +1,1623 @@
 +/*
 + * renku_webdavd -- serves the boot volume over WebDAV so the Mac running this
 + * guest under QEMU can mount it as a network volume (Finder > Locations).
@@ -143,6 +143,11 @@ index 00000000..65b4b222
 + * /bin/shutdown: the launcher's way to shut the guest down cleanly when
 + * the Mac side is asked to quit, since this guest does not act on QEMU's
 + * ACPI power button.
++ *
++ * POST /.renku/time?s=<seconds since 1970, UTC>, with the same token, sets
++ * the guest's clock: it stands still while QEMU is paused or the Mac
++ * sleeps, and the guest cannot read QEMU's RTC again once it has booted,
++ * so the launcher sends the Mac's time after it wakes.
 + *
 + * Enough of RFC 4918 for macOS's webdavfs to mount it read-write: OPTIONS,
 + * PROPFIND (depth 0/1), GET/HEAD (single ranges), PUT (also chunked), MKCOL,
@@ -181,6 +186,10 @@ index 00000000..65b4b222
 +#include <string>
 +#include <vector>
 +
++#ifdef __HAIKU__
++#	include <OS.h>
++#endif
++
 +using std::string;
 +
 +// What POST /.renku/shutdown runs. Overridable at build time only for the
@@ -188,6 +197,27 @@ index 00000000..65b4b222
 +#ifndef SHUTDOWN_COMMAND
 +#	define SHUTDOWN_COMMAND "/bin/shutdown"
 +#endif
++
++// What POST /.renku/time does with the time it is given: on the guest, set
++// the clock; for those tests, write it to SET_TIME_FILE instead (the Mac's
++// clock is not for a test to set).
++static bool
++set_clock(time_t seconds)
++{
++#if defined(SET_TIME_FILE)
++	FILE* file = fopen(SET_TIME_FILE, "w");
++	if (file == NULL)
++		return false;
++	fprintf(file, "%lld\n", (long long)seconds);
++	return fclose(file) == 0;
++#elif defined(__HAIKU__)
++	set_real_time_clock((unsigned long)seconds);
++	return true;
++#else
++	(void)seconds;
++	return false;
++#endif
++}
 +
 +static string gRoot = "/boot";
 +static string gShare = "RenkuOS";
@@ -1439,8 +1469,10 @@ index 00000000..65b4b222
 +{
 +	Discard discard;
 +	c.keepAlive = c.ReadBody(r, discard) && c.keepAlive;
-+	string target = r.target.substr(0, r.target.find('?'));
-+	if (target != "/.renku/shutdown") {
++	size_t question = r.target.find('?');
++	string target = r.target.substr(0, question);
++	string query = question == string::npos ? "" : r.target.substr(question + 1);
++	if (target != "/.renku/shutdown" && target != "/.renku/time") {
 +		c.Respond(404);
 +		return;
 +	}
@@ -1452,6 +1484,28 @@ index 00000000..65b4b222
 +	// guest off.
 +	if (!control_authorized(r)) {
 +		c.Respond(403);
++		return;
++	}
++	if (target == "/.renku/time") {
++		// s=<digits> and nothing else; anything before 2020 is not a time
++		// the Mac would send.
++		long long seconds = -1;
++		if (query.compare(0, 2, "s=") == 0 && query.size() > 2
++			&& query.size() <= 14
++			&& query.find_first_not_of("0123456789", 2) == string::npos) {
++			seconds = atoll(query.c_str() + 2);
++		}
++		if (seconds < 1577836800LL) {
++			c.Respond(400);
++			return;
++		}
++		if (!set_clock((time_t)seconds)) {
++			c.Respond(500);
++			return;
++		}
++		fprintf(stderr, "renku_webdavd: the host set the clock to %lld\n",
++			seconds);
++		c.Respond(204);
 +		return;
 +	}
 +	fprintf(stderr, "renku_webdavd: the host asked to shut down\n");

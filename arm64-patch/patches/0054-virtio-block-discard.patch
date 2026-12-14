@@ -1,0 +1,291 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_block: discard (B_TRIM_DEVICE); trim /boot/home at boot
+
+The live session's home folder is on a qcow2 disk of its own (0048),
+attached with discard=unmap. QEMU can give a qcow2's unused clusters back
+to the Mac, but only for ranges the guest discards, and virtio_block took
+no discards: BFS and fstrim support B_TRIM_DEVICE, the driver answered
+B_DEV_INVALID_IOCTL. The disk file only ever grew, by everything written
+to the home folder and later deleted.
+
+virtio_block now negotiates VIRTIO_BLK_F_DISCARD, reads the discard limits
+from the device configuration (offset 36) and serves B_TRIM_DEVICE with
+VIRTIO_BLK_T_DISCARD requests, one range each (QEMU takes one per request,
+max_discard_seg = 1), rounded inwards to the discard alignment and split at
+max_discard_sectors. do_io() now waits for the device lock instead of
+returning B_BUSY: the I/O scheduler does not retry an operation it returns
+early for, and only now does anything else (a discard) take that lock.
+
+data/launch/system runs `fstrim /boot/home` once a boot, after the initial
+volumes are mounted, so space freed in one session is given back at the
+next boot. Where the home folder is on a disk that takes no discards, fstrim
+fails and nothing changes.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0053 applied.
+
+diff --git a/data/launch/system b/data/launch/system
+index de967a68..afff167d 100644
+--- a/data/launch/system
++++ b/data/launch/system
+@@ -71,6 +71,16 @@ service x-vnd.Renku-webdavd {
+ 	no_safemode
+ }
+ 
++job x-vnd.Renku-fstrim {
++	# Once a boot, discards the home volume's free space: on the live
++	# session's own home disk (0048), a virtio disk that takes discards
++	# (0054), QEMU then gives the space files deleted in the guest took up
++	# back to the Mac. Anywhere else the disk refuses, and nothing changes.
++	launch /bin/fstrim /boot/home
++	no_safemode
++	on initial_volumes_mounted
++}
++
+ job x-vnd.Haiku-cddb_lookup {
+ 	launch /system/bin/cddb_lookup
+ 	no_safemode
+diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
+index dde8e6b8..91df59f4 100644
+--- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
++++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
+@@ -42,6 +42,7 @@
+ #define VIRTIO_BLK_F_FLUSH	0x0200	/* Flush command supported */
+ #define VIRTIO_BLK_F_TOPOLOGY	0x0400	/* Topology information is available */
+ #define VIRTIO_BLK_F_CONFIG_WCE 0x0800	/* Writeback mode available in config */
++#define VIRTIO_BLK_F_DISCARD	0x2000	/* Discard command supported */
+ 
+ #define VIRTIO_BLK_ID_BYTES	20	/* ID string length */
+ 
+@@ -96,6 +97,9 @@ struct virtio_blk_config {
+ /* Cache flush command */
+ #define VIRTIO_BLK_T_FLUSH	4
+ 
++/* Discard command */
++#define VIRTIO_BLK_T_DISCARD	11
++
+ /* Get device ID command */
+ #define VIRTIO_BLK_T_GET_ID	8
+ 
+@@ -105,6 +109,25 @@ struct virtio_blk_config {
+ /* ID string length */
+ #define VIRTIO_BLK_ID_BYTES	20
+ 
++/*
++ * The discard limits, at this offset in the configuration (if
++ * VIRTIO_BLK_F_DISCARD): after writeback, a byte of padding and num_queues.
++ */
++#define VIRTIO_BLK_CONFIG_DISCARD_OFFSET	36
++
++struct virtio_blk_discard_config {
++	uint32_t max_discard_sectors;
++	uint32_t max_discard_seg;
++	uint32_t discard_sector_alignment;
++} __attribute__((packed));
++
++/* One range of a VIRTIO_BLK_T_DISCARD request, in 512-byte sectors. */
++struct virtio_blk_discard_write_zeroes {
++	uint64_t sector;
++	uint32_t num_sectors;
++	uint32_t flags;
++} __attribute__((packed));
++
+ /* This is the first element of the read scatter-gather list. */
+ struct virtio_blk_outhdr {
+ 	/* VIRTIO_BLK_T* */
+diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+index ad15b556..6d9e3c08 100644
+--- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
++++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+@@ -69,6 +69,10 @@ typedef struct {
+ 	uint32					physical_block_size;
+ 	status_t				media_status;
+ 
++	// if VIRTIO_BLK_F_DISCARD, in 512-byte sectors
++	uint32					max_discard_sectors;
++	uint32					discard_alignment;
++
+ 	mutex					lock;
+ 	int32					currentRequest;
+ 	ConditionVariable		interruptCondition;
+@@ -85,6 +89,7 @@ typedef struct {
+ #include <stdlib.h>
+ 
+ #include <fs/devfs.h>
++#include <kernel.h>
+ 
+ #include "dma_resources.h"
+ #include "IORequest.h"
+@@ -131,6 +136,8 @@ get_feature_name(uint64 feature)
+ 			return "topology";
+ 		case VIRTIO_BLK_F_CONFIG_WCE:
+ 			return "config wce";
++		case VIRTIO_BLK_F_DISCARD:
++			return "discard";
+ 	}
+ 	return NULL;
+ }
+@@ -192,9 +199,10 @@ do_io(void* cookie, IOOperation* operation)
+ {
+ 	virtio_block_driver_info* info = (virtio_block_driver_info*)cookie;
+ 
+-	MutexTryLocker locker(&info->lock);
+-	if (!locker.IsLocked())
+-		return B_BUSY;
++	// Waits rather than giving up: the I/O scheduler does not retry an
++	// operation this returns early for, and virtio_block_trim() holds the
++	// lock for the duration of a discard.
++	MutexLocker locker(&info->lock);
+ 
+ 	BStackOrHeapArray<physical_entry, 16> entries(operation->VecCount() + 2);
+ 
+@@ -253,6 +261,111 @@ do_io(void* cookie, IOOperation* operation)
+ }
+ 
+ 
++// One VIRTIO_BLK_T_DISCARD request with a single range: QEMU takes no more
++// than one per request (max_discard_seg = 1).
++static status_t
++do_discard(virtio_block_driver_info* info, uint64 sector, uint32 count)
++{
++	MutexLocker locker(&info->lock);
++
++	// header at 0, status byte right after it (as in do_io), range at 64
++	uint8* base = (uint8*)info->bufferAddr;
++	struct virtio_blk_outhdr* header = (struct virtio_blk_outhdr*)base;
++	header->type = VIRTIO_BLK_T_DISCARD;
++	header->sector = 0;
++	header->ioprio = 0;
++
++	uint8* ack = base + sizeof(struct virtio_blk_outhdr);
++	*ack = 0xff;
++
++	struct virtio_blk_discard_write_zeroes* range
++		= (struct virtio_blk_discard_write_zeroes*)(base + 64);
++	range->sector = sector;
++	range->num_sectors = count;
++	range->flags = 0;
++
++	physical_entry entries[3];
++	entries[0].address = info->bufferPhysAddr;
++	entries[0].size = sizeof(struct virtio_blk_outhdr);
++	entries[1].address = info->bufferPhysAddr + 64;
++	entries[1].size = sizeof(struct virtio_blk_discard_write_zeroes);
++	entries[2].address = info->bufferPhysAddr + sizeof(struct virtio_blk_outhdr);
++	entries[2].size = sizeof(uint8);
++
++	atomic_add(&info->currentRequest, 1);
++
++	ConditionVariableEntry entry;
++	info->interruptCondition.Add(&entry);
++
++	status_t result = info->virtio->queue_request_v(info->virtio_queue,
++		entries, 2, 1, (void*)(addr_t)info->currentRequest);
++	if (result == B_OK)
++		result = entry.Wait(B_RELATIVE_TIMEOUT, 10 * 1000 * 1000);
++	if (result != B_OK)
++		return EIO;
++
++	switch (*ack) {
++		case VIRTIO_BLK_S_OK:
++			return B_OK;
++		case VIRTIO_BLK_S_UNSUPP:
++			return B_UNSUPPORTED;
++		default:
++			return EIO;
++	}
++}
++
++
++// B_TRIM_DEVICE: discards the given byte ranges, rounded inwards to the
++// device's discard alignment and split at its largest discard. A host
++// that keeps the disk in a sparse file (QEMU with discard=unmap) gives the
++// space back to the Mac.
++static status_t
++virtio_block_trim(virtio_block_driver_info* info, fs_trim_data* trimData)
++{
++	trimData->trimmed_size = 0;
++	if ((info->features & VIRTIO_BLK_F_DISCARD) == 0)
++		return B_UNSUPPORTED;
++
++	const uint64 deviceSize = info->capacity * info->block_size;
++	uint64 alignment = (uint64)info->discard_alignment * 512;
++	if (alignment < info->block_size)
++		alignment = info->block_size;
++	uint64 maxLength = ROUNDDOWN((uint64)info->max_discard_sectors * 512,
++		alignment);
++	if (maxLength == 0)
++		maxLength = alignment;
++
++	uint64 trimmed = 0;
++	for (uint32 i = 0; i < trimData->range_count; i++) {
++		uint64 offset = trimData->ranges[i].offset;
++		uint64 size = trimData->ranges[i].size;
++		if (offset >= deviceSize)
++			return B_BAD_VALUE;
++		if (size > deviceSize - offset)
++			size = deviceSize - offset;
++
++		uint64 start = ROUNDUP(offset, alignment);
++		uint64 end = ROUNDDOWN(offset + size, alignment);
++		while (start < end) {
++			uint64 length = end - start;
++			if (length > maxLength)
++				length = maxLength;
++			status_t status = do_discard(info, start / 512,
++				(uint32)(length / 512));
++			if (status != B_OK) {
++				trimData->trimmed_size = trimmed;
++				return status;
++			}
++			trimmed += length;
++			start += length;
++		}
++	}
++
++	trimData->trimmed_size = trimmed;
++	return B_OK;
++}
++
++
+ //	#pragma mark - device module API
+ 
+ 
+@@ -272,6 +385,7 @@ virtio_block_init_device(void* _info, void** _cookie)
+ 			| VIRTIO_BLK_F_SEG_MAX | VIRTIO_BLK_F_GEOMETRY
+ 			| VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE
+ 			| VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_TOPOLOGY
++			| VIRTIO_BLK_F_DISCARD
+ 			| VIRTIO_FEATURE_RING_INDIRECT_DESC,
+ 		&info->features, &get_feature_name);
+ 
+@@ -283,6 +397,18 @@ virtio_block_init_device(void* _info, void** _cookie)
+ 
+ 	virtio_block_set_capacity(info);
+ 
++	if ((info->features & VIRTIO_BLK_F_DISCARD) != 0) {
++		struct virtio_blk_discard_config discard;
++		if (info->virtio->read_device_config(info->virtio_device,
++				VIRTIO_BLK_CONFIG_DISCARD_OFFSET, &discard,
++				sizeof(discard)) == B_OK
++			&& discard.max_discard_sectors != 0) {
++			info->max_discard_sectors = discard.max_discard_sectors;
++			info->discard_alignment = discard.discard_sector_alignment;
++		} else
++			info->features &= ~(uint64)VIRTIO_BLK_F_DISCARD;
++	}
++
+ 	TRACE("virtio_block: capacity: %" B_PRIu64 ", block_size %" B_PRIu32 "\n",
+ 		info->capacity, info->block_size);
+ 
+@@ -431,6 +557,11 @@ virtio_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+ 			return user_memcpy(buffer, &iconData, sizeof(device_icon));
+ 		}
+ 
++		case B_TRIM_DEVICE:
++			// devfs has copied the ranges into the kernel
++			ASSERT(IS_KERNEL_ADDRESS(buffer));
++			return virtio_block_trim(info, (fs_trim_data*)buffer);
++
+ 		/*case B_FLUSH_DRIVE_CACHE:
+ 			return synchronize_cache(info);*/
+ 	}
