@@ -1,0 +1,124 @@
+From: RENKU arm64
+Subject: [PATCH] Deskbar: stop the icon preloader before quitting
+
+Deskbar crashed now and then as the system shut down, a "double free" in
+its NodePreloader thread (seen once in CI, under TCG):
+
+  DEBUGGER: double free
+  ofree <- realloc <- BString::_Resize <- BString::_MakeWritable
+  <- BString::_DoAppend <- BPrivate::Storage::Mime::DatabaseLocation::_TypeToFilename
+  <- ... <- BRoster::_ResolveApp <- BLocaleRoster::GetLocalizedFileName
+  <- Model::CacheLocalizedName <- NodePreloader::PreloadOne
+
+InitIconPreloader() starts that thread in Tracker and in Deskbar: ten
+seconds after launch it walks the apps and preferences folders, caching
+icons and localized names. Tracker deletes the preloader in Quit(), which
+waits for the thread; Deskbar never did, so when it quit with the thread
+still at work (a shutdown soon after boot, a slow machine), exit() ran
+libbe's static destructors -- the MIME database location's directory list
+among them -- under the thread, which then appended to a string it had
+copied out of that freed list.
+
+StopIconPreloader() (libtracker) removes the preloader from its looper and
+deletes it, waiting for the thread; Deskbar's destructor calls it first.
+The thread now checks for the request between entries, so the wait is
+short, and unlocks before giving up when Tracker isn't running, which the
+destructor's wait would otherwise never get past.
+
+diff --git a/headers/private/tracker/tracker_private.h b/headers/private/tracker/tracker_private.h
+index a2f5b78d..a742dbde 100644
+--- a/headers/private/tracker/tracker_private.h
++++ b/headers/private/tracker/tracker_private.h
+@@ -48,6 +48,14 @@ _IMPEXP_TRACKER
+ #endif
+ void InitIconPreloader();
+ 
++#ifdef _IMPEXP_TRACKER
++_IMPEXP_TRACKER
++#endif
++void StopIconPreloader();
++	// stops the preloader InitIconPreloader() started, waiting for its
++	// thread: an application that quits with it still running has its
++	// libraries' static objects destroyed under it
++
+ // commands that may be issued to the tracker by other apps using messengers
+ 
+ const uint32 kFindButton = 'Tfnd';
+diff --git a/src/apps/deskbar/BarApp.cpp b/src/apps/deskbar/BarApp.cpp
+index 5ac34b8c..e85a5a71 100644
+--- a/src/apps/deskbar/BarApp.cpp
++++ b/src/apps/deskbar/BarApp.cpp
+@@ -154,6 +154,11 @@ TBarApp::TBarApp()
+ 
+ TBarApp::~TBarApp()
+ {
++	// Its thread would otherwise still be preloading icons, through
++	// libbe's MIME database, while exit() destroys that database's static
++	// objects: a double free in Deskbar as the system shuts down.
++	StopIconPreloader();
++
+ 	be_roster->StopWatching(this);
+ 
+ 	int32 teamCount = sBarTeamInfoList.CountItems();
+diff --git a/src/kits/tracker/NodePreloader.cpp b/src/kits/tracker/NodePreloader.cpp
+index 2173ba0d..fad61c34 100644
+--- a/src/kits/tracker/NodePreloader.cpp
++++ b/src/kits/tracker/NodePreloader.cpp
+@@ -187,6 +187,9 @@ NodePreloader::PreloadOne(const char* dirPath)
+ 			// only interrested in files
+ 			continue;
+ 
++		if (fQuitRequested)
++			return;
++
+ 		Model* model = new Model(&ref, true);
+ 		if (model->InitCheck() == B_OK && model->IconFrom() == kUnknownSource) {
+ 			TTracker::WatchNode(model->NodeRef(),
+@@ -217,6 +220,8 @@ NodePreloader::Preload()
+ 	BMessenger messenger(kTrackerSignature);
+ 	if (!messenger.IsValid()) {
+ 		// put out some message here!
++		fLock.Unlock();
++			// the destructor waits for it
+ 		return;
+ 	}
+ 
+@@ -225,7 +230,8 @@ NodePreloader::Preload()
+ 	if (find_directory(B_BEOS_APPS_DIRECTORY, &path) == B_OK)
+ 		PreloadOne(path.Path());
+ 
+-	if (find_directory(B_BEOS_PREFERENCES_DIRECTORY, &path) == B_OK)
++	if (!fQuitRequested
++		&& find_directory(B_BEOS_PREFERENCES_DIRECTORY, &path) == B_OK)
+ 		PreloadOne(path.Path());
+ 
+ 	fLock.Unlock();
+diff --git a/src/kits/tracker/Tracker.cpp b/src/kits/tracker/Tracker.cpp
+index a67c68d1..d4cbca0f 100644
+--- a/src/kits/tracker/Tracker.cpp
++++ b/src/kits/tracker/Tracker.cpp
+@@ -192,6 +192,24 @@ InitIconPreloader()
+ 	atomic_add(&lock, -1);
+ }
+ 
++
++void
++StopIconPreloader()
++{
++	NodePreloader* preloader = gPreloader;
++	if (preloader == NULL)
++		return;
++
++	gPreloader = NULL;
++	BLooper* looper = preloader->Looper();
++	if (looper != NULL && looper->Lock()) {
++		looper->RemoveHandler(preloader);
++		looper->Unlock();
++	}
++	delete preloader;
++		// waits for the preloader's thread to finish
++}
++
+ }	// namespace BPrivate
+ 
+ 

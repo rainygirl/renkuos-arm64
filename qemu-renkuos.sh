@@ -29,6 +29,15 @@ LOG="$DATA/qemu.log"
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# --status: the release, the disks and whether it runs; downloads nothing
+if [ "${1:-}" = "--status" ]; then
+  [ -x "$DATA/run-qemu-renku-arm64.sh" ] || { echo "RenkuOS has not been set up here yet ($DATA)."; exit 0; }
+  latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+    | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1) || true
+  RENKU_LATEST_TAG="$latest" RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img" \
+    exec "$DATA/run-qemu-renku-arm64.sh" --live --status
+fi
+
 if pgrep -f "qemu-system-aarch64.*renku-arm64-live-overlay" >/dev/null; then
   echo "RenkuOS live session is already running."
   exit 0
@@ -50,8 +59,10 @@ fetch() {  # $1 = repo path; keeps the cached copy when offline
   if curl -fsSL --max-time 20 -o "$1.part" "$RAW/$1"; then
     if ! cmp -s "$1.part" "$1"; then
       mv "$1.part" "$1"
-      # a changed source invalidates the built dylib
-      if [ "$1" = tools/qemu-notch/qemu-notch.m ]; then rm -f tools/qemu-notch/libqemu-notch.dylib; fi
+      # a changed source invalidates what is built from it
+      case "$1" in
+        tools/qemu-notch/*.m) rm -f tools/qemu-notch/libqemu-notch.dylib tools/qemu-notch/mic-status ;;
+      esac
     else
       rm -f "$1.part"
     fi
@@ -64,15 +75,21 @@ log "Fetching the launcher"
 fetch run-qemu-renku-arm64.sh
 fetch tools/qemu-notch/build.sh
 fetch tools/qemu-notch/qemu-notch.m
+fetch tools/qemu-notch/mic-status.m
 chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
-if [ ! -f tools/qemu-notch/libqemu-notch.dylib ]; then
+if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ]; then
   log "Building the notch dylib"
   tools/qemu-notch/build.sh >/dev/null || die "could not build libqemu-notch.dylib"
 fi
 
 # ---------------------------------------------------------------- live ISO
-latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-  | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1) || true
+release=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null) || true
+latest=$(printf '%s' "$release" | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1)
+# The SHA-256 GitHub itself computed for the release's ISO when it was
+# uploaded: a download that came out different (cut short, damaged, or
+# changed on the way) is not booted. Empty when the API gave none.
+want_sha=$(printf '%s' "$release" | perl -0777 -ne \
+  'print $1 if /"name":\s*"renku-arm64-live-current\.iso",(?:(?!"name").)*?"digest":\s*"sha256:([0-9a-f]{64})"/s')
 current=$(cat "$TAG_FILE" 2>/dev/null || true)
 if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   # A partial download of a different release cannot be resumed.
@@ -98,6 +115,15 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
     rm -f "$ISO.gz.part"
     curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL" && got=1
   fi
+  if [ "$got" = 1 ] && [ -n "$want_sha" ]; then
+    log "Checking the image"
+    have_sha=$(shasum -a 256 "$ISO.part" | cut -d' ' -f1)
+    if [ "$have_sha" != "$want_sha" ]; then
+      rm -f "$ISO.part" "$ISO.gz.part" "$ISO.part.tag"
+      echo "The downloaded image is not the one released (SHA-256 $have_sha, expected $want_sha)." >&2
+      got=0
+    fi
+  fi
   if [ "$got" = 1 ]; then
     mv "$ISO.part" "$ISO"
     # the overlay, and its clean copies, are bound to the old ISO; the home
@@ -105,7 +131,7 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
     rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
     echo "$latest" > "$TAG_FILE"
   else
-    [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to resume)"
+    [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to try again)"
     echo "Download failed; booting the cached image."
   fi
 fi

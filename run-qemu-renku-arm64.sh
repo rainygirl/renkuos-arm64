@@ -59,8 +59,12 @@
 #     driver)" when the process running this (Terminal, or whatever ran
 #     the curl|bash one-liner) has no microphone permission in macOS
 #     System Settings -- not something most people running this have
-#     granted. RENKU_MIC=1 switches back to hda-duplex for a guest
-#     recording app, once that permission is granted.
+#     granted. So the guest gets a microphone (hda-duplex) only when that
+#     permission is already granted, which tools/qemu-notch/mic-status
+#     reads without asking. RENKU_MIC=1 asks for it: macOS shows its
+#     dialog for the Terminal once, this launch goes on without it, and the
+#     next one has it once allowed.
+#     RENKU_MIC=0 never gives the guest one.
 #
 # Bridged networking (--bridged):
 #   The default NIC is QEMU usermode NAT (hostfwd tcp:127.0.0.1:2222-:22) --
@@ -243,10 +247,9 @@ OS="$(uname -s)"
 DISK="${RENKU_DISK:-$DIR/renku-arm64-vm.img}"
 ISO="${RENKU_ISO:-$DIR/renku-arm64.iso}"
 HDA_CODEC="hda-output"
-[ "${RENKU_MIC:-0}" = "1" ] && HDA_CODEC="hda-duplex"
 
 INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; CLIPBOARD=0; FULLSCREEN=1
-RESTORE=0; REPORT=0
+RESTORE=0; REPORT=0; STATUS=0
 for a in "$@"; do
 	case "$a" in
 		--install)   INSTALL=1 ;;
@@ -259,6 +262,7 @@ for a in "$@"; do
 		--window)    FULLSCREEN=0 ;;
 		--restore)   RESTORE=1 ;;
 		--report)    REPORT=1 ;;
+		--status)    STATUS=1 ;;
 		*) echo "unknown option: $a" >&2; exit 1 ;;
 	esac
 done
@@ -434,10 +438,95 @@ $(tail -n 40 "$work/serial.log" | cut -c1-200)"
 	return 0
 }
 
+# --status: what is there and whether it runs, without starting anything
+# (safe next to a running guest: it only reads).
+show_status() {
+	local file pid when virtual tm clean
+	echo "release:  $(cat "$(dirname "$ISO")/renku-arm64-live.tag" 2>/dev/null || cat "$DIR/renku-arm64-live.tag" 2>/dev/null || echo unknown)${RENKU_LATEST_TAG:+ (latest: $RENKU_LATEST_TAG)}"
+	if [ -f "$ISO" ]; then
+		echo "ISO:      $ISO, $(du -h "$ISO" | cut -f1 | tr -d ' '), $(date -r "$ISO" '+%Y-%m-%d %H:%M')"
+	else
+		echo "ISO:      $ISO (not downloaded)"
+	fi
+	pid="$(pgrep -f "qemu-system-aarch64.*($LIVE_OVERLAY|$DISK)" 2>/dev/null | head -1 || true)"
+	if [ -n "$pid" ]; then
+		echo "running:  yes, QEMU pid $pid for $(ps -o etime= -p "$pid" | tr -d ' ')"
+	else
+		echo "running:  no"
+	fi
+	for file in "$LIVE_OVERLAY" "$HOME_DISK" "$DISK"; do
+		[ -f "$file" ] || continue
+		virtual="$(qemu-img info -U "$file" 2>/dev/null | sed -n 's/^virtual size: \([^(]*\) (.*/\1/p' | sed 's/ *$//')"
+		tm=""
+		if [ "$OS" = "Darwin" ] && command -v tmutil >/dev/null 2>&1; then
+			if xattr "$file" 2>/dev/null | grep -q com_apple_backup_excludeItem; then
+				tm=", not in Time Machine"
+			else
+				tm=", in Time Machine"
+			fi
+		fi
+		clean="no clean copy"
+		[ -f "$file.clean" ] && clean="clean copy of $(date -r "$file.clean" '+%Y-%m-%d %H:%M')"
+		echo "disk:     $(basename "$file"): $(du -h "$file" | cut -f1 | tr -d ' ') used of ${virtual:-?}$tm; $clean"
+	done
+	[ "$SHARE" = "1" ] && mount | grep -qF " on $SHARE_MNT (" && echo "shared:   mounted at $SHARE_MNT"
+	when="$(ls -t "${RENKU_REPORT_DIR:-$DIR/reports}"/renku-report-*.zip "${RENKU_REPORT_DIR:-$DIR/reports}"/renku-report-*.tar.gz 2>/dev/null | head -1 || true)"
+	[ -n "$when" ] && echo "report:   last one $when"
+	[ -f "$SERIAL" ] && echo "serial:   $SERIAL (last run), $(date -r "$SERIAL" '+%Y-%m-%d %H:%M')"
+	return 0
+}
+if [ "$STATUS" = "1" ]; then
+	show_status
+	exit 0
+fi
+if [ "${RENKU_USB:-}" = "list" ]; then
+	# hubs left out: nothing to hand over
+	if [ "$OS" = "Darwin" ]; then
+		ioreg -p IOUSB -l -w0 | perl -ne '
+			sub out { printf("%04x:%04x  %s\n", $v, $p, $n) if defined $v && $c != 9 }
+			if (/\+-o (.+?)\@[0-9a-f]+\s+<class/) { out(); $n = $1; undef $v; $c = -1 }
+			$v = $1 if /"idVendor" = (\d+)/; $p = $1 if /"idProduct" = (\d+)/;
+			$c = $1 if /"bDeviceClass" = (\d+)/;
+			END { out() }' | sort -u
+	else
+		lsusb
+	fi
+	exit 0
+fi
+# RENKU_USB="046d:0942 0fd9:0080": USB devices of this Mac handed to the
+# guest, by vendor:product (RENKU_USB=list shows them), on an xhci
+# controller of their own -- the keyboard and tablet's controller stops
+# working with four devices on it. A device need not be plugged in yet:
+# QEMU takes it when it appears. macOS keeps a device its own drivers use
+# (a USB stick, a keyboard): QEMU then logs that it could not claim it and
+# the guest never sees it. Eject a stick in the Finder first; some devices
+# are only released to a QEMU run as root.
+USB_ARGS=()
+if [ -n "${RENKU_USB:-}" ]; then
+	usb_n=0
+	for usb in ${RENKU_USB//,/ }; do
+		case "$usb" in
+			[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+			*) echo "RENKU_USB: \"$usb\" is not vendor:product, four hex digits each (RENKU_USB=list shows them)" >&2; exit 1 ;;
+		esac
+		[ "$usb_n" = 0 ] && USB_ARGS=(-device qemu-xhci,id=usbhost)
+		USB_ARGS+=(-device "usb-host,bus=usbhost.0,vendorid=0x${usb%:*},productid=0x${usb#*:}")
+		usb_n=$((usb_n + 1))
+	done
+fi
+
 if [ "$REPORT" = "1" ]; then
 	make_report "report requested by hand (--report)"
 	exit 0
 fi
+# A QMP socket something still answers on belongs to a QEMU running now
+# (another instance started with the same RENKU_QMP): removing it would cut
+# that one off from its clean shutdown.
+if [ -S "$QMP" ] && perl -MIO::Socket::UNIX -e 'exit(IO::Socket::UNIX->new(Peer => shift) ? 0 : 1)' "$QMP" 2>/dev/null; then
+	echo "another QEMU is using $QMP -- give this one its own RENKU_QMP (and RENKU_DISK, RENKU_SERIAL, RENKU_SSH_PORT, RENKU_SHARE_PORT)" >&2
+	exit 1
+fi
+
 # RENKU_FORWARD="8080:80 udp:5353:53": more ports forwarded from this Mac
 # (127.0.0.1 only) to the guest, [tcp|udp:]<Mac port>:<guest port>, separated
 # by spaces or commas; one number forwards that port to the same one.
@@ -661,6 +750,17 @@ else
 	# QEMU's default nearest-neighbour scaling dithers; smooth it instead
 	COCOA=cocoa,zoom-to-fit=on,zoom-interpolation=on
 	[ "$FULLSCREEN" = "1" ] && COCOA="$COCOA,full-screen=on"
+	# Command works as on the Mac: QEMU hands the guest Command as Alt,
+	# RenkuOS's shortcut key (Cmd-C copies, Cmd-Q quits the app in front),
+	# and Option as the Windows key. Without it Command reached the guest as
+	# the Windows key, which shortcuts ignore. RENKU_SWAP_CMD=0 keeps QEMU's
+	# own mapping; a QEMU from before 7.1 has no such option (asked without
+	# opening a window: an unknown option fails before the machine does).
+	if [ "${RENKU_SWAP_CMD:-1}" = "1" ] \
+		&& ! qemu-system-aarch64 -display cocoa,swap-opt-cmd=on -M none-such 2>&1 \
+			| grep -q "swap-opt-cmd"; then
+		COCOA="$COCOA,swap-opt-cmd=on"
+	fi
 	DISPLAY_ARGS=(-display "$COCOA" "${GPU[@]}" -serial file:"$SERIAL")
 	# The dylib also turns quitting QEMU's window into a clean shutdown (see
 	# "Shutting down" above), so it is loaded with RENKU_NOTCH=0 too, its
@@ -686,9 +786,16 @@ else
 			HOLD_ARGS=(-S)
 		fi
 	fi
+	# Files dragged from the Finder onto the window are copied to RenkuOS's
+	# Desktop through the share (renku_webdavd), not the Mac's mount of it,
+	# which the copy does not need. RENKU_DROP=0 turns it off.
+	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ "${RENKU_DROP:-1}" = "1" ]; then
+		ENV_ARGS+=(QEMU_DROP_URL="$SHARE_BASE/$SHARE_KEY/RenkuOS/Desktop/")
+	fi
 fi
 
 rm -f "$QMP"
+[ "${#USB_ARGS[@]}" -gt 0 ] && echo "usb:      $RENKU_USB, handed to the guest"
 if [ "$LIVE" = "0" ]; then echo "disk:     $DISK"; fi
 echo "accel:    $ACCEL   cpu: $CPU"
 echo "serial:   $SERIAL"
@@ -702,17 +809,44 @@ AUDIO="${RENKU_AUDIO:-coreaudio}"
 QEMU_BIN="$(command -v qemu-system-aarch64)"
 [ -n "$QEMU_BIN" ] || { echo "qemu-system-aarch64 not found in PATH" >&2; exit 1; }
 
+# The microphone (see "RENKU_MIC" above): only with CoreAudio, and only
+# when macOS already lets the Terminal use it.
+if [ "$OS" = "Darwin" ] && [ "$AUDIO" = "coreaudio" ] && [ "${RENKU_MIC:-auto}" != "0" ]; then
+	MIC_STATUS="$DIR/tools/qemu-notch/mic-status"
+	if [ ! -x "$MIC_STATUS" ] && [ -f "$MIC_STATUS.m" ]; then
+		"$DIR/tools/qemu-notch/build.sh" >/dev/null 2>&1 || true
+	fi
+	mic="$("$MIC_STATUS" 2>/dev/null || echo unknown)"
+	if [ "$mic" = "authorized" ]; then
+		HDA_CODEC="hda-duplex"
+		echo "audio:    speakers and microphone"
+	elif [ "${RENKU_MIC:-auto}" = "1" ] && [ "$mic" = "undetermined" ]; then
+		echo "audio:    asking macOS for the microphone; quit and launch again once it is allowed" >&2
+		"$MIC_STATUS" --ask >/dev/null 2>&1 || true
+	elif [ "${RENKU_MIC:-auto}" = "1" ]; then
+		echo "audio:    no microphone: macOS says $mic for the Terminal (System Settings > Privacy & Security > Microphone)" >&2
+	fi
+fi
+
+
+# The firmware waited 5 s for a key before starting the boot loader --
+# half of a boot under hvf. QEMU's boot-menu-wait (in ms) replaces that
+# wait; RENKU_FW_WAIT=5000 brings it back, for reaching the firmware's
+# menu with Esc.
 qemu_args_for() {
 	# $1 = vCPU count for this attempt
 	printf '%s\n' \
 		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m "${RENKU_MEM:-8192}" \
-		-bios "$FW" \
+		-bios "$FW" -boot menu=on,splash-time="${RENKU_FW_WAIT:-0}" \
 		-device qemu-xhci,id=usb
 	printf '%s\n' "${MEDIA[@]}"
 	printf '%s\n' \
 		-device usb-kbd,bus=usb.0 \
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
+	if [ "${#USB_ARGS[@]}" -gt 0 ]; then
+		printf '%s\n' "${USB_ARGS[@]}"
+	fi
 	printf '%s\n' \
 		-audiodev "$AUDIO",id=snd0 -device intel-hda -device "$HDA_CODEC",audiodev=snd0 \
 		-qmp unix:"$QMP",server,nowait \

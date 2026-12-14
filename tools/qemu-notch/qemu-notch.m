@@ -44,8 +44,15 @@
 // listening for that, asks the guest to shut down (the guest powers QEMU
 // off itself once it has). Quitting again within a minute is QEMU's own
 // quit, confirmation and all, for a guest that does not answer.
-// QEMU_NOTCH_DISABLE=1 keeps only this (and the App Nap opt-out below),
-// leaving full screen to QEMU.
+// QEMU_NOTCH_DISABLE=1 keeps only this, file dropping (below) and the App
+// Nap opt-out, leaving full screen to QEMU.
+//
+// Dropping files: with QEMU_DROP_URL=<WebDAV folder URL ending in />, files
+// and folders dragged from the Finder onto QEMU's window are copied there
+// (run-qemu-renku-arm64.sh gives the guest's Desktop through renku_webdavd's
+// share, so they appear on RenkuOS's desktop) -- PUT for files, MKCOL for
+// folders, a name already taken getting " 2", " 3", ... before its
+// extension. A failure beeps and is logged.
 //
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
@@ -310,6 +317,125 @@ static NSApplicationTerminateReply ShouldTerminate(id self, SEL _cmd, NSApplicat
 // of App Nap for as long as QEMU runs; idle system sleep is still allowed.
 static id<NSObject> gNoNap;
 
+// ---------------------------------------------------------------- dropping
+static NSURL* gDropURL;
+static NSURLSession* gDropSession;
+
+static NSInteger DropStatus(NSMutableURLRequest* request, NSURL* file) {
+    __block NSInteger status = 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    void (^finish)(NSData*, NSURLResponse*, NSError*) = ^(NSData* d, NSURLResponse* r, NSError* e) {
+        if (e != nil)
+            fprintf(stderr, "qemu-notch: %s %s: %s\n", request.HTTPMethod.UTF8String,
+                request.URL.path.UTF8String, e.localizedDescription.UTF8String);
+        status = [r isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse*)r).statusCode : 0;
+        dispatch_semaphore_signal(done);
+    };
+    NSURLSessionTask* task = file != nil
+        ? [gDropSession uploadTaskWithRequest:request fromFile:file completionHandler:finish]
+        : [gDropSession dataTaskWithRequest:request completionHandler:finish];
+    [task resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return status;
+}
+
+static NSURL* DropTarget(NSURL* folder, NSString* name, BOOL directory) {
+    NSString* base = name.stringByDeletingPathExtension;
+    NSString* ext = name.pathExtension;
+    for (int i = 1; i < 1000; i++) {
+        NSString* candidate = i == 1 ? name
+            : ext.length > 0 && !directory ? [NSString stringWithFormat:@"%@ %d.%@", base, i, ext]
+                                           : [NSString stringWithFormat:@"%@ %d", name, i];
+        NSURL* url = [folder URLByAppendingPathComponent:candidate isDirectory:directory];
+        NSMutableURLRequest* head = [NSMutableURLRequest requestWithURL:url];
+        head.HTTPMethod = @"HEAD";
+        NSInteger status = DropStatus(head, nil);
+        if (status == 404)
+            return url;
+        if (status == 0 || status >= 500)
+            return nil;
+    }
+    return nil;
+}
+
+static BOOL DropOne(NSURL* source, NSURL* folder) {
+    NSNumber* isDirectory = nil, *isLink = nil;
+    [source getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
+    [source getResourceValue:&isLink forKey:NSURLIsSymbolicLinkKey error:nil];
+    if (isLink.boolValue)
+        return YES;  // not followed, as the share does not follow them either
+    NSURL* target = DropTarget(folder, source.lastPathComponent, isDirectory.boolValue);
+    if (target == nil)
+        return NO;
+    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:target];
+    if (!isDirectory.boolValue) {
+        request.HTTPMethod = @"PUT";
+        NSInteger status = DropStatus(request, source);
+        return status >= 200 && status < 300;
+    }
+    request.HTTPMethod = @"MKCOL";
+    NSInteger status = DropStatus(request, nil);
+    if (status < 200 || status >= 300)
+        return NO;
+    BOOL ok = YES;
+    NSArray<NSURL*>* children = [[NSFileManager defaultManager]
+        contentsOfDirectoryAtURL:source includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
+                         options:0 error:nil];
+    for (NSURL* child in children)
+        ok = DropOne(child, target) && ok;
+    return ok;
+}
+
+static NSDragOperation DraggingEntered(NSView* self, SEL _cmd, id<NSDraggingInfo> info) {
+    return [info.draggingPasteboard canReadObjectForClasses:@[[NSURL class]]
+                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]
+        ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info) {
+    NSArray<NSURL*>* files = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (files.count == 0)
+        return NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = YES;
+        for (NSURL* file in files) {
+            BOOL one = DropOne(file, gDropURL);
+            fprintf(stderr, "qemu-notch: dropped %s: %s\n", file.lastPathComponent.UTF8String,
+                one ? "copied to the guest" : "failed");
+            ok = one && ok;
+        }
+        if (!ok)
+            dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); });
+    });
+    return YES;
+}
+
+static void SetUpDropping(void) {
+    const char* url = getenv("QEMU_DROP_URL");
+    if (url == NULL || *url == '\0')
+        return;
+    gDropURL = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    Class view = objc_getClass("QemuCocoaView");
+    if (gDropURL == nil || view == Nil)
+        return;
+    NSURLSessionConfiguration* config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 60;
+    config.timeoutIntervalForResource = 24 * 3600;
+    config.HTTPMaximumConnectionsPerHost = 1;
+    gDropSession = [NSURLSession sessionWithConfiguration:config];
+    class_addMethod(view, @selector(draggingEntered:), (IMP)DraggingEntered, "Q@:@");
+    class_addMethod(view, @selector(draggingUpdated:), (IMP)DraggingEntered, "Q@:@");
+    class_addMethod(view, @selector(performDragOperation:), (IMP)PerformDragOperation, "c@:@");
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification
+                                                      object:nil queue:nil
+                                                  usingBlock:^(NSNotification* note) {
+        NSView* content = ((NSWindow*)note.object).contentView;
+        if ([content isKindOfClass:view])
+            [content registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }];
+}
+
 __attribute__((constructor)) static void Init(void) {
     gNoNap = [[NSProcessInfo processInfo]
         beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
@@ -323,6 +449,8 @@ __attribute__((constructor)) static void Init(void) {
         gShouldTerminate = method_setImplementation(terminate, (IMP)ShouldTerminate);
     else
         fprintf(stderr, "qemu-notch: no -[QemuCocoaAppController applicationShouldTerminate:]\n");
+
+    SetUpDropping();
 
     const char* disable = getenv("QEMU_NOTCH_DISABLE");
     if (disable != NULL && strcmp(disable, "1") == 0)
