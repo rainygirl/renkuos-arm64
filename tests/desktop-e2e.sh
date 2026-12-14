@@ -261,6 +261,14 @@ skip_old_image() {
 	fi
 	exit "$FAILED"
 }
+# The same for one check of something newer: the rest still runs.
+skip_check() {
+	if [ "${E2E_REQUIRE:-0}" = "1" ]; then
+		fail "$1"
+	else
+		echo "skip  $1 -- an image from before it"
+	fi
+}
 
 # SSH, with this test's key, through the share
 curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
@@ -352,6 +360,58 @@ else
 	fail "the screen stayed ${w}x${h} after a 1024x768 proposal"
 fi
 
+# HarfBuzz for FreeType (0053): app_server has it loaded
+if guest 'ls /boot/system/packages' 2>/dev/null | grep -q '^harfbuzz-'; then
+	if guest 'listimage app_server' 2>/dev/null | grep -q libharfbuzz; then
+		pass "app_server has HarfBuzz loaded"
+	else
+		fail "harfbuzz is installed but app_server did not load it"
+	fi
+else
+	skip_check "no harfbuzz package (0053)"
+fi
+
+# The clock after QEMU was stopped (as the Mac sleeping): the launcher
+# sets it through renku_webdavd (0047's POST /.renku/time) on RESUME
+clock_off() { local g; g="$(guest 'date +%s' 2>/dev/null)" || { echo 999; return; }; echo $(( $(date +%s) - g )); }
+if [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$SHARE_PORT/.renku/time?s=1")" = 404 ]; then
+	skip_check "renku_webdavd takes no time (0047)"
+else
+	qmp stop || fail "QMP stop failed"
+	sleep 30
+	qmp cont || fail "QMP cont failed"
+	clock_right() { local d; d="$(clock_off)"; [ "${d#-}" -le 3 ]; }
+	if wait_for 60 clock_right; then
+		pass "the guest's clock is right again after 30 s stopped"
+	else
+		fail "the guest's clock is $(clock_off) s behind after 30 s stopped"
+	fi
+fi
+
+# Time Machine: the overlay is excluded, the home disk is not
+HOME_DISK="$E2E_DIR/renku-arm64-live-home.qcow2"
+if command -v tmutil >/dev/null 2>&1; then
+	if tmutil isexcluded "$OVERLAY" | grep -q '^\[Excluded\]' \
+		&& ! tmutil isexcluded "$HOME_DISK" | grep -q '^\[Excluded\]'; then
+		pass "Time Machine: the overlay is excluded, the home disk is not"
+	else
+		fail "Time Machine: $(tmutil isexcluded "$OVERLAY" | cut -c1-12) overlay, $(tmutil isexcluded "$HOME_DISK" | cut -c1-12) home disk"
+	fi
+fi
+
+# A file written and deleted: its clusters stay allocated in the home disk
+# until the next boot's fstrim discards them (0054), measured below
+TRIM_TESTED=0
+if guest 'grep -q x-vnd.Renku-fstrim /boot/system/data/launch/system' 2>/dev/null; then
+	if guest 'dd if=/dev/zero of=/boot/home/e2e-big bs=1048576 count=300 2>/dev/null && sync && rm /boot/home/e2e-big && sync'; then
+		TRIM_TESTED=1
+	else
+		fail "could not write 300 MB to the home folder"
+	fi
+else
+	skip_check "no fstrim at boot (0054)"
+fi
+
 guest 'echo kept > /boot/home/e2e-kept && sync' || fail "could not write to the home folder"
 
 # QEMU's power button alone
@@ -367,6 +427,19 @@ if wait_for 180 launcher_gone; then
 else
 	fail "the guest did not power off within 180s of the power button"
 	stop_guest
+fi
+
+# MB of the home disk that hold data (qemu-img map), and that the file
+# takes on the Mac (du)
+allocated_mb() {
+	qemu-img map --output=json "$HOME_DISK" 2>/dev/null | python3 -I -c '
+import json, sys
+print(sum(e["length"] for e in json.load(sys.stdin) if e.get("data")) // 1048576)'
+}
+file_mb() { du -k "$HOME_DISK" | awk '{ print int($1 / 1024) }'; }
+if [ "$TRIM_TESTED" = 1 ]; then
+	ALLOCATED_BEFORE="$(allocated_mb)"
+	FILE_BEFORE="$(file_mb)"
 fi
 
 # --- second boot, from a new overlay ------------------------------------------
@@ -395,4 +468,15 @@ if grep -q '^snapshot: ' "$E2E_DIR/launcher-2.log"; then
 	pass "SIGTERM shut the guest down cleanly"
 else
 	fail "SIGTERM did not shut the guest down cleanly"
+fi
+
+if [ "$TRIM_TESTED" = 1 ]; then
+	ALLOCATED_AFTER="$(allocated_mb)"
+	FILE_AFTER="$(file_mb)"
+	echo "      home disk: $ALLOCATED_BEFORE -> $ALLOCATED_AFTER MB of data, file $FILE_BEFORE -> $FILE_AFTER MB on disk"
+	if [ -n "$ALLOCATED_AFTER" ] && [ $((ALLOCATED_BEFORE - ALLOCATED_AFTER)) -ge 250 ]; then
+		pass "fstrim at boot freed the deleted 300 MB in the home disk"
+	else
+		fail "the home disk still holds the deleted 300 MB after a boot ($ALLOCATED_BEFORE -> $ALLOCATED_AFTER MB)"
+	fi
 fi

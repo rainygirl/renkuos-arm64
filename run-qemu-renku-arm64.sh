@@ -197,6 +197,23 @@
 #   image's home folder there, and mounts it on /boot/home from then on.
 #   What a newer image adds to its home folder is copied over too. An older
 #   guest ignores the disk. Deleting it starts the home folder afresh.
+#   A guest with arm64-patch 0054 discards the volume's free space at every
+#   boot, and QEMU (discard=unmap) gives that space back to the Mac.
+#
+# Sleep:
+#   The guest's clock stands still while the Mac sleeps or QEMU is stopped,
+#   and the guest reads QEMU's RTC only at boot. A loop here notices a
+#   sleep (15 s that took much longer) and QMP's RESUME after a STOP, and
+#   sets the guest's clock to the Mac's through renku_webdavd (0047's
+#   POST /.renku/time, with the control key). After a sleep it also
+#   remounts the share if the mount stopped answering while the guest
+#   still does.
+#
+# Time Machine (RENKU_TM_EXCLUDE=0 turns it off):
+#   The ISO, the live overlay when the home disk is in use, and the .clean
+#   and .before-restore copies are excluded from Time Machine (tmutil
+#   addexclusion): all of it can be made again, and the copies are new
+#   after every clean shutdown. The home disk and an installed disk are not.
 #
 # Reports (--report, and after a crash or a failed boot):
 #   A .zip in reports/ next to this script (RENKU_REPORT_DIR moves it) with

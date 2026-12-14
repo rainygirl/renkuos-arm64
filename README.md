@@ -160,6 +160,9 @@ Mac cannot open it by guessing. Links inside the home folder that point
 out of it are not followed. An image from before this serves the whole
 boot volume at `/RenkuOS/` as it used to, and the launcher mounts that.
 
+After the Mac wakes from sleep, a mount that no longer answers while the
+guest itself does is unmounted and mounted again.
+
 ## Home folder
 
 The live session's home folder is on a disk of its own,
@@ -178,6 +181,33 @@ in the home folder (`~/config/settings/renku/apps`) and installs them again
 on the first login after that, with a notification (`0052`). An app that
 cannot be installed then (no network, gone from the repository) stays on
 the list and is tried again at the next login.
+
+Those apps are also checked for updates, a few minutes after login and then
+once a day: when a repository has a newer version, a notification names it,
+and clicking it runs `pkgman update` for them in a Terminal (`0052`).
+
+Files deleted in the guest give their space back to the Mac at the next
+boot: RenkuOS discards the home volume's free space then (`fstrim`, `0054`),
+and QEMU drops those parts of the home disk.
+
+## Sleep and the clock
+
+The guest's clock stands still while the Mac sleeps (or QEMU is paused),
+and RenkuOS reads the clock QEMU gives it only when it boots. After a sleep
+the launcher sets the guest's clock to the Mac's, through `renku_webdavd`
+with the same key as the shutdown request (`0047`); an image from before
+this keeps the time it had.
+
+## Time Machine
+
+The launcher keeps out of Time Machine's backups what can be made again:
+the ISO, the live overlay (when the home folder is on its own disk: the
+overlay then holds the system alone, which every release replaces), and the
+`.clean` and `.before-restore` copies, which are as large as their disks
+and new after every clean shutdown. The home disk, and an installed disk,
+are backed up as before. `RENKU_TM_EXCLUDE=0` leaves everything to Time
+Machine (an exclusion already made stays: `tmutil removeexclusion` undoes
+it).
 
 ## Window size
 
