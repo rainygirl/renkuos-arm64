@@ -828,6 +828,15 @@ ENV_ARGS=()
 if [ "$HEADLESS" = "1" ]; then
 	DISPLAY_ARGS=(-display none "${GPU[@]}" -serial file:"$SERIAL")
 	[ -n "${RENKU_VNC:-}" ] && DISPLAY_ARGS+=(-vnc "$RENKU_VNC")
+	# Memory the guest gives back (0061) leaves QEMU's footprint on macOS
+	# only through the dylib's madvise (see "virtio-balloon" below): loaded
+	# without a window for that alone.
+	if [ "$OS" = "Darwin" ] && [ "${RENKU_BALLOON:-1}" = "1" ]; then
+		NOTCH="$DIR/tools/qemu-notch/libqemu-notch.dylib"
+		{ [ -f "$NOTCH" ] && [ ! "$DIR/tools/qemu-notch/qemu-notch.m" -nt "$NOTCH" ]; } \
+			|| "$DIR/tools/qemu-notch/build.sh" >/dev/null 2>&1 || true
+		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_HEADLESS=1)
+	fi
 else
 	# zoom-interpolation: the guest is scaled into the window's backing store
 	# (2940x1912 on a 2560x1664 panel set to "looks like 1470x956"), and

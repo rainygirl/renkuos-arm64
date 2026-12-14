@@ -121,7 +121,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0058-notifications-to-mac` | `notification_server`가 보여 주는 알림(진행률 알림 제외)을 `~/config/cache/renku-mac-notifications` 폴더가 있으면 그 안에도 파일로 씁니다. 실행기가 공유를 통해 그 폴더를 만들고, 파일을 가져가 맥의 알림 센터에 띄웁니다(`run-qemu-renku-arm64.sh`의 "Mac notifications" 참고). |
 | `0059-rchromium-script-in-package` | `0041`의 R Chromium 설치는 한 번도 실행되지 않았습니다. `AddFilesToHaikuImage system boot`는 스크립트를 볼륨의 `/boot/system/boot`에 두는데, packagefs가 그곳을 가립니다(packages, settings, cache, var, non-packaged만 보임). 이제 다른 부팅 스크립트와 함께 haiku 패키지에 들어 있습니다. |
 | `0060-host-trackpad-scrolling` | QEMU의 Cocoa 창은 스크롤 이벤트마다 한 칸씩 굴리므로 트랙패드 스크롤이 뚝뚝 끊깁니다. input_server 장치 `renku_scroll`이 2283 포트로 (호스트에서만) 한 칸의 몇 분의 일 단위 "dx dy" 줄을 받아 `B_MOUSE_WHEEL_CHANGED`로 보냅니다. 실행기의 dylib은 정밀 스크롤의 변화량을 QEMU 대신 그곳으로 보냅니다. |
-| `0061-virtio-balloon-free-page-reporting` | QEMU는 게스트가 한 번이라도 쓴 메모리를 계속 붙잡고 있습니다. virtio balloon 드라이버는 한 번도 장치에 붙지 않았고(virtio 버스 관리자 안에서 `drivers/misc` 모듈 이름을 씀), 초기화되지 않은 플래그와 풀리지 않는 예약도 있었습니다. 이제 독립 모듈이 되어 호스트의 목표치를 따르고, 빈 메모리를 2 MiB 단위로 알려(free page reporting) QEMU가 버리게 합니다. macOS에서는 실행기의 dylib이 QEMU의 `MADV_DONTNEED`를 `MADV_FREE_REUSABLE`로 바꿉니다. 그러지 않으면 돌려준 메모리가 QEMU의 사용량에서 빠지지 않습니다. |
+| `0061-virtio-balloon-free-page-reporting` | QEMU는 게스트가 한 번이라도 쓴 메모리를 계속 붙잡고 있습니다. virtio balloon 드라이버는 한 번도 장치에 붙지 않았고(virtio 버스 관리자 안에서 `drivers/misc` 모듈 이름을 씀), 초기화되지 않은 플래그와 풀리지 않는 예약도 있었습니다. 이제 독립 모듈이 되어 호스트의 목표치를 따르고, 빈 메모리를 2 MiB 단위로 알려(free page reporting) QEMU가 버리게 합니다. macOS에서는 그것만으로는 아무것도 풀리지 않고, hvf에서는 게스트가 건드린 메모리가 VM에 매핑되어 있는 동안 QEMU의 몫으로 남습니다. 실행기의 dylib이 그 범위를 VM의 매핑에서 잠깐 빼고, 새 익명 매핑으로 덮은 뒤 다시 매핑합니다(게스트에서 2.5 GB를 쓰고 놓았을 때 QEMU 메모리 3.4 GB → 1.6 GB). |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

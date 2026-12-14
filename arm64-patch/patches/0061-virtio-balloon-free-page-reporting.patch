@@ -15,18 +15,24 @@ src/add-ons/kernel/busses/virtio/virtio_balloon: the driver moved into a
 module of its own, as the other virtio device drivers are, rewritten.
 It inflates and deflates to the host's target as the device asks (telling
 the host before reusing a page, VIRTIO_BALLOON_F_MUST_TELL_HOST), and it
-reports free pages (VIRTIO_BALLOON_F_REPORTING): when 64 MB more than at
-the last report is free, it takes free memory in 2 MiB runs -- the host
-discards in its own page size, 16K on Apple Silicon -- up to 32 a request
-and leaving 128 MiB, tells the host, which discards them, and frees them
-again, cleared (vm_page_free_cleared(), new in vm_page.cpp: a page the host
-discarded reads back as zeros, so the page scrubber need not clear it).
+reports free pages (VIRTIO_BALLOON_F_REPORTING): once 64 MB have been freed
+since the last pass -- counted as pages are freed (vm_page_take_freed_count(),
+new in vm_page.cpp), since memory used and freed between two looks leaves
+free memory as it was -- it takes all free memory but 128 MiB in 2 MiB runs
+(the host discards in its own page size, 16K on Apple Silicon), up to 32 a
+request, tells the host, which discards them, and frees them again, cleared
+(vm_page_free_cleared(), new too: they were cleared before being reported,
+so they read as zeros whatever the host did, and the page scrubber, which
+would bring them back by clearing them, leaves them alone).
 
 The launcher adds the device (virtio-balloon-pci with free-page-reporting,
-RENKU_BALLOON=0 leaves it out), and its qemu-notch dylib turns QEMU's
-madvise(MADV_DONTNEED) into MADV_FREE_REUSABLE: on macOS DONTNEED leaves
-the pages counted against QEMU, so nothing given back ever showed in
-Activity Monitor (measured: 1 GB discarded, footprint 1026 -> 2 MB).
+RENKU_BALLOON=0 leaves it out). On macOS QEMU's madvise(MADV_DONTNEED) frees
+nothing, and under hvf guest memory the VM has touched stays QEMU's as long
+as it is mapped into the VM whatever is done to QEMU's side of it; the
+launcher's qemu-notch dylib (loaded without a window too) takes the range
+out of the VM's map, puts a fresh anonymous mapping over it and maps it back
+-- what Linux's MADV_DONTNEED does (measured: 2.5 GB used and freed in the
+guest, QEMU's footprint 3.4 GB while used, 1.6 GB a few seconds after).
 
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
 index 6930c58b..b7b56350 100644
@@ -41,14 +47,15 @@ index 6930c58b..b7b56350 100644
  AddFilesToPackage add-ons kernel console :
  	vga_text
 diff --git a/headers/private/kernel/vm/vm_page.h b/headers/private/kernel/vm/vm_page.h
-index 8f7d474e..43597d17 100644
+index 8f7d474e..828d9262 100644
 --- a/headers/private/kernel/vm/vm_page.h
 +++ b/headers/private/kernel/vm/vm_page.h
-@@ -44,6 +44,7 @@ status_t vm_mark_page_inuse(page_num_t page);
+@@ -44,6 +44,8 @@ status_t vm_mark_page_inuse(page_num_t page);
  status_t vm_mark_page_range_inuse(page_num_t startPage, page_num_t length);
  void vm_page_free_etc(VMCache* cache, vm_page* page,
  	vm_page_reservation* reservation);
 +void vm_page_free_cleared(vm_page* page);
++page_num_t vm_page_take_freed_count();
  
  void vm_page_set_state(struct vm_page *page, int state);
  void vm_page_requeue(struct vm_page *page, bool tail, struct VMPageQueue** _queue);
@@ -388,7 +395,7 @@ index 00000000..4373d728
 +	;
 diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
 new file mode 100644
-index 00000000..3234b779
+index 00000000..7bd273f5
 --- /dev/null
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
 @@ -0,0 +1,433 @@
@@ -421,7 +428,7 @@ index 00000000..3234b779
 +static const size_t kReportRuns = 32;
 +// keeping this much unused for RenkuOS itself (128 MiB)
 +static const page_num_t kReportReserve = 32768;
-+// once free memory grew by this much since the last pass (64 MiB)
++// again once this much was freed since the last pass (64 MiB)
 +static const page_num_t kReportAgainAfter = 16384;
 +// looked at this often (and after the host changes the balloon's size)
 +static const bigtime_t kReportInterval = 10000000;
@@ -456,7 +463,7 @@ index 00000000..3234b779
 +	fArea(-1),
 +	fThread(-1),
 +	fActualSize(0),
-+	fUnusedAfterReport(0),
++	fFreedSinceReport(0),
 +	fReported(false),
 +	fRunning(true)
 +{
@@ -693,18 +700,19 @@ index 00000000..3234b779
 +	the host, and given back as cleared pages: whatever the host does with
 +	them they read as zeros, and the page scrubber, which clears free pages
 +	in the background, has nothing to do on them (it would bring them back).
-+	Done again only once free memory grew by kReportAgainAfter.
++	Done again once kReportAgainAfter pages were freed since: counted as they
++	are freed (vm_page_take_freed_count()), since memory used and freed
++	between two looks leaves free memory as it was. A pass takes all free
++	memory but kReportReserve, the pages already handed over too -- which
++	are cleared already, so that costs neither side much.
 +*/
 +void
 +VirtioBalloonDevice::_ReportFreePages()
 +{
-+	page_num_t unused = vm_page_num_unused_pages();
-+	if (fReported && unused < fUnusedAfterReport + kReportAgainAfter) {
-+		if (unused < fUnusedAfterReport)
-+			fUnusedAfterReport = unused;
-+				// used since: growing from here is what counts
++	fFreedSinceReport += vm_page_take_freed_count();
++	if (fReported && fFreedSinceReport < kReportAgainAfter)
 +		return;
-+	}
++	fFreedSinceReport = 0;
 +
 +	physical_address_restrictions restrictions = {};
 +	restrictions.alignment = kReportRunPages * B_PAGE_SIZE;
@@ -752,7 +760,6 @@ index 00000000..3234b779
 +			break;
 +	}
 +
-+	fUnusedAfterReport = vm_page_num_unused_pages();
 +	fReported = true;
 +}
 +
@@ -829,7 +836,7 @@ diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h b/src
 similarity index 77%
 rename from src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h
 rename to src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
-index 15599b6a..df0e3aa4 100644
+index 15599b6a..d7962b24 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
 @@ -18,7 +18,7 @@
@@ -871,7 +878,7 @@ index 15599b6a..df0e3aa4 100644
 -			uint32				fDesiredSize;
  			uint32				fActualSize;
  
-+			page_num_t			fUnusedAfterReport;
++			page_num_t			fFreedSinceReport;
 +			bool				fReported;
 +
  			spinlock			fInterruptLock;
@@ -941,10 +948,35 @@ index b871dfb0..93d1da7d 100644
  /* Size of a PFN in the balloon interface. */
  #define VIRTIO_BALLOON_PFN_SHIFT 12
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index 6541b88b..4cdf4da1 100644
+index 6541b88b..d33112e2 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
-@@ -3186,6 +3186,23 @@ vm_page_free_etc(VMCache* cache, vm_page* page,
+@@ -96,6 +96,8 @@ static const int32 kPageUsageDecline = 1;
+ int32 gMappedPagesCount;
+ 
+ static VMPageQueue sFreePageQueue;
++static int64 sPagesFreedSinceTaken = 0;
++	// pages freed with what they held, for vm_page_take_freed_count()
+ static VMPageQueue sClearPageQueue;
+ static ModifiedPageQueue sDefaultModifiedPageQueue;
+ static VMPageQueue sInactivePageQueue;
+@@ -1538,6 +1540,7 @@ free_page(vm_page* page, bool clear)
+ 		page->SetState(PAGE_STATE_FREE);
+ 		sFreePageQueue.PrependUnlocked(page);
+ 		sFreePageCondition.NotifyAll();
++		atomic_add64(&sPagesFreedSinceTaken, 1);
+ 	}
+ 
+ 	locker.Unlock();
+@@ -1907,6 +1910,7 @@ free_cached_pages(uint32 pagesToFree, bool dontWait)
+ 			DEBUG_PAGE_ACCESS_END(page);
+ 			sFreePageQueue.PrependUnlocked(page);
+ 			locker.Unlock();
++			atomic_add64(&sPagesFreedSinceTaken, 1);
+ 
+ 			TA(StolenPage());
+ 
+@@ -3186,6 +3190,34 @@ vm_page_free_etc(VMCache* cache, vm_page* page,
  }
  
  
@@ -962,6 +994,17 @@ index 6541b88b..4cdf4da1 100644
 +
 +	free_page(page, true);
 +	unreserve_pages(1);
++}
++
++
++/*!	How many pages have gone into the free queue -- with what they held, not
++	cleared -- since the last call. virtio_balloon reports free memory to the
++	host again once enough of it has been used and freed.
++*/
++page_num_t
++vm_page_take_freed_count()
++{
++	return (page_num_t)atomic_get_and_set64(&sPagesFreedSinceTaken, 0);
 +}
 +
 +

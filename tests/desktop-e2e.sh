@@ -443,7 +443,8 @@ if guest 'test -e /boot/system/add-ons/Print/PDF' 2>/dev/null; then
 		guest "test -d '$printer'" 2>/dev/null && break
 		sleep 2
 	done
-	attrs="$(guest "catattr -d 'Driver Name' '$printer'; echo; catattr -d transport '$printer'; echo; catattr -d transport_address '$printer'; echo; catattr -d renku:mac-queue '$printer'" 2>/dev/null | tr -d '\0' || true)"
+	attrs="$(guest "catattr -d 'Driver Name' '$printer'; echo; catattr -d transport '$printer'; echo; catattr -d transport_address '$printer'; echo; catattr -d renku:mac-queue '$printer'" 2>/dev/null | tr -d '\0' | sed '/^$/d' || true)"
+	# (one value a line: catattr ends some with a newline of its own)
 	if [ "$attrs" = "$(printf 'PDF\nIPP\nipp://10.0.2.100:631/printers/e2e_queue\ne2e_queue')" ]; then
 		pass "the Mac's printer is set up, PDF through IPP"
 	else

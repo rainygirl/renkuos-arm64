@@ -63,6 +63,8 @@
 #include <poll.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <pthread.h>
+#include <Hypervisor/Hypervisor.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -444,20 +446,128 @@ static void SetUpDropping(void) {
 
 // Memory RenkuOS gives back. Its virtio balloon driver (arm64-patch 0061)
 // reports the memory it has no use for, and QEMU lets go of it with
-// madvise(MADV_DONTNEED) -- which on macOS keeps the pages, and the memory
-// QEMU takes from the Mac stays as large as it ever was (measured: a
-// gigabyte touched stays a gigabyte of footprint after MADV_DONTNEED or
-// MADV_FREE; after MADV_FREE_REUSABLE, 2 MB). The pages' contents are not
-// relied on afterwards either way (macOS's MADV_DONTNEED never cleared
-// them), so QEMU's MADV_DONTNEED becomes MADV_FREE_REUSABLE here.
-static int RenkuMadvise(void* address, size_t length, int advice) {
-    if (advice == MADV_DONTNEED && madvise(address, length, MADV_FREE_REUSABLE) == 0)
-        return 0;
-    return madvise(address, length, advice);
+// madvise(MADV_DONTNEED) -- which on macOS keeps the pages: memory the guest
+// once touched stays the Mac's footprint for as long as QEMU runs. Neither
+// MADV_FREE nor MADV_FREE_REUSABLE will do under hvf: the first frees
+// nothing, and the second takes pages off the footprint that the guest then
+// goes on using through the VM's own mapping without their coming back on
+// it -- memory the kernel may take away under pressure while it is in use.
+// What does what Linux's MADV_DONTNEED does (the range reads as zeros
+// afterwards and costs nothing until touched): a fresh anonymous mapping
+// over it. The VM maps guest memory on its own (hv_vm_map), so the range is
+// taken out of that map first and mapped back after, at the guest
+// addresses hv_vm_map/hv_vm_unmap, followed here, say it is at. The guest
+// reported the range and does not touch it meanwhile (an access that came
+// anyway would exit to QEMU, which carries it out on its own mapping).
+// Anything but guest memory mapped into the VM is left to madvise as it was.
+typedef struct {
+    uintptr_t address;
+    hv_ipa_t ipa;
+    size_t size;
+    hv_memory_flags_t flags;
+    bool protectedSince;    // hv_vm_protect on it: left alone
+} HvMapping;
+static HvMapping gHvMappings[512];
+static int gHvMappingCount;
+static pthread_mutex_t gHvLock = PTHREAD_MUTEX_INITIALIZER;
+
+static void ForgetHvRange(hv_ipa_t ipa, size_t size) {
+    // what is left of each mapping outside [ipa, ipa + size)
+    HvMapping kept[512];
+    int count = 0;
+    for (int i = 0; i < gHvMappingCount; i++) {
+        HvMapping m = gHvMappings[i];
+        hv_ipa_t end = m.ipa + m.size;
+        if (end <= ipa || m.ipa >= ipa + size) {
+            kept[count++] = m;
+            continue;
+        }
+        if (m.ipa < ipa && count < 512) {
+            HvMapping before = m;
+            before.size = ipa - m.ipa;
+            kept[count++] = before;
+        }
+        if (end > ipa + size && count < 512) {
+            HvMapping after = m;
+            after.ipa = ipa + size;
+            after.address = m.address + (after.ipa - m.ipa);
+            after.size = end - after.ipa;
+            kept[count++] = after;
+        }
+    }
+    memcpy(gHvMappings, kept, sizeof(HvMapping) * count);
+    gHvMappingCount = count;
 }
+
+static hv_return_t RenkuHvVmMap(void* address, hv_ipa_t ipa, size_t size, hv_memory_flags_t flags) {
+    hv_return_t result = hv_vm_map(address, ipa, size, flags);
+    if (result == HV_SUCCESS) {
+        pthread_mutex_lock(&gHvLock);
+        ForgetHvRange(ipa, size);
+        if (gHvMappingCount < 512) {
+            gHvMappings[gHvMappingCount++] = (HvMapping){
+                (uintptr_t)address, ipa, size, flags, false };
+        }
+        pthread_mutex_unlock(&gHvLock);
+    }
+    return result;
+}
+
+static hv_return_t RenkuHvVmUnmap(hv_ipa_t ipa, size_t size) {
+    hv_return_t result = hv_vm_unmap(ipa, size);
+    if (result == HV_SUCCESS) {
+        pthread_mutex_lock(&gHvLock);
+        ForgetHvRange(ipa, size);
+        pthread_mutex_unlock(&gHvLock);
+    }
+    return result;
+}
+
+static hv_return_t RenkuHvVmProtect(hv_ipa_t ipa, size_t size, hv_memory_flags_t flags) {
+    hv_return_t result = hv_vm_protect(ipa, size, flags);
+    pthread_mutex_lock(&gHvLock);
+    for (int i = 0; i < gHvMappingCount; i++) {
+        if (gHvMappings[i].ipa < ipa + size && ipa < gHvMappings[i].ipa + gHvMappings[i].size)
+            gHvMappings[i].protectedSince = true;
+    }
+    pthread_mutex_unlock(&gHvLock);
+    return result;
+}
+
+static int RenkuMadvise(void* address, size_t length, int advice) {
+    if (advice != MADV_DONTNEED)
+        return madvise(address, length, advice);
+
+    uintptr_t start = (uintptr_t)address;
+    bool replaced = false;
+    pthread_mutex_lock(&gHvLock);
+    for (int i = 0; i < gHvMappingCount; i++) {
+        HvMapping* m = &gHvMappings[i];
+        if (m->protectedSince || start < m->address
+            || start + length > m->address + m->size)
+            continue;
+        hv_ipa_t ipa = m->ipa + (start - m->address);
+        if (hv_vm_unmap(ipa, length) != HV_SUCCESS)
+            break;
+        replaced = mmap(address, length, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == address;
+        if (hv_vm_map(address, ipa, length, m->flags) != HV_SUCCESS) {
+            fprintf(stderr, "qemu-notch: could not map guest memory back at 0x%llx\n",
+                (unsigned long long)ipa);
+        }
+        break;
+    }
+    pthread_mutex_unlock(&gHvLock);
+    return replaced ? 0 : madvise(address, length, advice);
+}
+
 __attribute__((used, section("__DATA,__interpose")))
-static const struct { const void* replacement; const void* replacee; } gInterposeMadvise
-    = { (const void*)RenkuMadvise, (const void*)madvise };
+static const struct { const void* replacement; const void* replacee; } gInterposed[] = {
+    { (const void*)RenkuMadvise, (const void*)madvise },
+    { (const void*)RenkuHvVmMap, (const void*)hv_vm_map },
+    { (const void*)RenkuHvVmUnmap, (const void*)hv_vm_unmap },
+    { (const void*)RenkuHvVmProtect, (const void*)hv_vm_protect },
+};
 
 // Smooth scrolling. QEMU turns every scroll event into one whole wheel
 // notch for the guest, and a trackpad sends dozens of small ones a second:
@@ -557,6 +667,12 @@ static void SetUpScrolling(void) {
 }
 
 __attribute__((constructor)) static void Init(void) {
+    // Without a window (--headless) the dylib is loaded for RenkuMadvise
+    // alone, which works through __interpose whatever Init does.
+    const char* headless = getenv("QEMU_NOTCH_HEADLESS");
+    if (headless != NULL && strcmp(headless, "1") == 0)
+        return;
+
     gNoNap = [[NSProcessInfo processInfo]
         beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                  | NSActivityLatencyCritical
