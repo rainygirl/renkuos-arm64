@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0056
+### 오디오 너머: 0005-0057
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -117,6 +117,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0054-virtio-block-discard` | 홈 디스크(`0048`)는 `discard=unmap`으로 붙지만 `virtio_block`이 discard를 받지 않아서(BFS와 `fstrim`은 `B_TRIM_DEVICE`를 지원하는데 드라이버가 `B_DEV_INVALID_IOCTL`로 답함) 디스크 파일이 커지기만 했습니다. 이제 드라이버가 `VIRTIO_BLK_F_DISCARD`를 협상하고 `B_TRIM_DEVICE`를 `VIRTIO_BLK_T_DISCARD` 요청으로 처리합니다(QEMU에 맞춰 요청마다 범위 하나, discard 정렬로 맞추고 `max_discard_sectors`에서 나눔). `do_io()`는 I/O 스케줄러가 재시도하지 않는 `B_BUSY`를 돌려주는 대신 장치 락을 기다립니다. `data/launch/system` 작업이 부팅마다 한 번 `fstrim /boot/home`을 실행합니다. |
 | `0055-korean-input-method` | 한글이 보이기는 했지만 입력할 수 없었습니다. RENKU Apps의 한글 입력기 `koreanime`(두벌식/세벌식, Deskbar 표시, 한자)이 이미지에 들어갑니다. `arm64-patch/packages`에 vendor만 "Haiku Project"로 바꿔 넣었습니다(`.PackageInfo` 말고는 같음). 1.1.1부터는 첫 선호 언어가 한국어일 때만 스스로를 선택하고, 언어를 바꾸면(Locale 설정) 따라갑니다. 한국어로 바꾸면 바로 선택되고, 다른 언어로 바꾸면 keymap으로 돌아갑니다. 직접 설치하면 post-install 스크립트가 시스템 언어를 한국어로 바꾸는데, `system/settings/koreanime/keep_locale`이 있어서 이미지에서는 언어를 건드리지 않습니다. |
 | `0056-deskbar-stop-icon-preloader` | 종료할 때 Deskbar가 가끔 `NodePreloader` 스레드에서 double free로 죽었습니다(CI의 TCG에서 한 번 발생). Tracker와 Deskbar가 둘 다 시작하는 이 스레드는 실행 10초 뒤 앱과 설정의 아이콘과 번역된 이름을 미리 읽어 둡니다. Tracker는 `Quit()`에서 이 스레드를 지우며 끝나기를 기다리지만 Deskbar는 그러지 않아서, `exit()`가 libbe의 정적 MIME 데이터베이스 위치 객체를 스레드가 쓰는 도중에 해제했습니다. `StopIconPreloader()`(libtracker)가 Tracker와 같은 일을 하고 Deskbar 소멸자가 이를 부릅니다. 스레드는 항목 사이마다 종료 요청을 확인하고, Tracker가 없을 때 잠금을 쥔 채 끝나지 않습니다. |
+| `0057-print-to-mac` | 이미지에는 인쇄 기능이 전혀 없었습니다(`@minimum`이 `print_server`, Printers, 모든 드라이버와 전송 방식을 뺌). IPP, Print To File과 함께 이 포트의 자체 드라이버 `PDF`(MIT)를 넣었습니다. 최근 macOS는 PostScript 프린터가 아니면 PostScript를 받지 않지만, CUPS는 모든 프린터에서 PDF를 받습니다. 기존의 유일한 Haiku PDF 드라이버인 HaikuArchives의 PDFWriter는 PDFlib Lite 5.0.3에 기반하는데, 그 라이선스는 OS 전체를 "통합 제품"으로 보고 몇 가지 예외 말고는 상업 라이선스를 요구합니다. 각 페이지는 libprint가 150/300/600 dpi로 그린 것을, 흰색이 아닌 부분만 압축한 RGB 이미지로 담습니다. `data/system/boot/renku-mac-printers`(부팅마다 한 번)는 실행기가 10.0.2.100:2282로 건네는 목록으로 맥의 프린터를 만들고, 10.0.2.100:631의 맥 CUPS로 인쇄합니다(`run-qemu-renku-arm64.sh`의 "Printing" 참고). |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

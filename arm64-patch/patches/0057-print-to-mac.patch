@@ -1,0 +1,835 @@
+From: RENKU arm64
+Subject: [PATCH] printing: a PDF printer driver, and the Mac's printers
+
+The image had no printing at all: @minimum leaves out print_server, the
+Printers preferences and every driver and transport. They are back, with
+a driver of this port's own, PDF, and the IPP and Print To File
+transports.
+
+Why a new driver: a RenkuOS guest prints through the macOS CUPS of the Mac
+it runs on, and recent macOS takes PostScript only for a PostScript
+printer (it has no interpreter left; the Brother laser printer this was
+tried with lists application/pdf and application/vnd.cups-raster, not
+application/postscript), while CUPS takes PDF for every printer. The one
+PDF driver for Haiku, HaikuArchives' PDFWriter, is built on PDFlib Lite
+5.0.3, whose licence needs a commercial licence for any use but a few
+exemptions and names the whole operating system as the "integrated
+product" of a virtual printer driver.
+
+src/add-ons/print/drivers/pdf (MIT): libprint's GraphicsDriver renders each
+page band by band at the job's resolution (150, 300 or 600 dpi); the
+non-white part of each band becomes an RGB image XObject, deflated with
+zlib, placed the way PS Compatible places its rasters (landscape turned
+onto the portrait paper). The text is pixels, not text; the title is kept,
+in UTF-16. A4, A3, A5, B4, B5, Letter, Legal.
+
+data/system/boot/renku-mac-printers, run once a boot by data/launch/user's
+renku-mac-printers job: run-qemu-renku-arm64.sh offers the Mac's printers
+(from lpstat) at 10.0.2.100:2282 and its CUPS at 10.0.2.100:631 through
+QEMU guestfwd; each Mac printer becomes a PDF printer here on the IPP
+transport, named as on the Mac and marked renku:mac-queue, the Mac's
+default the default here when there is none yet. One the Mac no longer
+has is removed; printers made by hand are left alone; without a launcher
+that offers the list nothing changes.
+
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index e2d771c5..0afc63bb 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -223,6 +223,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
+ 	Locale
+ 	Network
+ 	Notifications
++	Printers
+ 	Screen
+ 	Shortcuts
+ 	Time
+@@ -284,6 +285,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+ 	notification_server
+ 	package_daemon
+ 	power_daemon
++	print_addon_server
++	print_server
+ 	registrar
+ 	syslog_daemon
+ ] ;
+@@ -339,9 +342,15 @@ SYSTEM_ADD_ONS_MEDIA =
+ 
+ SYSTEM_ADD_ONS_MEDIA_PLUGINS =  ;
+ 
+-SYSTEM_ADD_ONS_PRINT = ;
++# Printing reaches the Mac's printers through its CUPS, which takes PDF for
++# every printer (renku-mac-printers sets them up); a PDF file is a printer
++# too, with Print To File.
++SYSTEM_ADD_ONS_PRINT = PDF ;
+ 
+-SYSTEM_ADD_ONS_PRINT_TRANSPORT = ;
++SYSTEM_ADD_ONS_PRINT_TRANSPORT =
++	IPP
++	Print\ To\ File
++;
+ 
+ SYSTEM_ADD_ONS_SCREENSAVERS = ;
+ 
+@@ -557,3 +566,9 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+ 		= [ FDirName $(HAIKU_TOP) data system boot ] ;
+ 	AddFilesToHaikuImage system boot : $(renkuInstallRChromium) ;
+ }
++
++# The printers of the Mac running this guest, set up at every boot
++# (data/launch/user's renku-mac-printers job runs this).
++local renkuMacPrinters = renku-mac-printers ;
++SEARCH on $(renkuMacPrinters) = [ FDirName $(HAIKU_TOP) data system boot ] ;
++AddFilesToHaikuImage system boot : $(renkuMacPrinters) ;
+diff --git a/data/launch/user b/data/launch/user
+index c35a0c20..e09bec75 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -81,6 +81,13 @@ target desktop {
+ 		on network_available
+ 	}
+ 
++	job renku-mac-printers {
++		# The printers of the Mac this guest runs on, through its CUPS:
++		# see /boot/system/boot/renku-mac-printers.
++		launch /bin/sh /boot/system/boot/renku-mac-printers
++		on network_available
++	}
++
+ 	job renku-grow-boot {
+ 		# The RENKU live disk is a 300 MiB image at the start of a larger
+ 		# virtual disk: give its boot volume the rest (renku_grow_boot does
+diff --git a/data/system/boot/renku-mac-printers b/data/system/boot/renku-mac-printers
+new file mode 100644
+index 00000000..0bcfe815
+--- /dev/null
++++ b/data/system/boot/renku-mac-printers
+@@ -0,0 +1,65 @@
++#!/bin/sh
++# Sets up the printers of the Mac this guest runs on, as PDF printers that
++# print through the Mac's CUPS (data/launch/user's renku-mac-printers job,
++# once a boot).
++#
++# run-qemu-renku-arm64.sh offers two addresses through QEMU guestfwd:
++#   10.0.2.100:2282  the Mac's printers, one per line, "queue<TAB>name<TAB>
++#                    1 if it is the Mac's default, else 0", after a first
++#                    line "# renku printers"
++#   10.0.2.100:631   the Mac's CUPS (its socket: macOS's CUPS listens on no
++#                    TCP port), where every printer takes PDF
++# A printer is created once, named as on the Mac, and marked with the
++# attribute renku:mac-queue; one the Mac no longer has is removed. Printers
++# made by hand are left alone. Without a launcher that offers the list (an
++# older one, RENKU_PRINTERS=0) nothing changes.
++
++printers=/boot/home/config/settings/printers
++list=$(cat </dev/tcp/10.0.2.100/2282 2>/dev/null)
++case "$list" in
++	"# renku printers"*) ;;
++	*) exit 0 ;;
++esac
++
++# print_server is started on demand; hey cannot start it
++launch_roster start x-vnd.Be-PSRV >/dev/null 2>&1
++for i in 1 2 3 4 5 6 7 8 9 10; do
++	hey -s print_server count Printers >/dev/null 2>&1 && break
++	sleep 1
++done
++
++seen="|"
++default=""
++first=""
++while IFS='	' read -r queue name isDefault; do
++	case "$queue" in ""|"#"*) continue ;; esac
++	name=$(printf '%s' "${name:-$queue}" | tr '/' '-')
++	seen="$seen$queue|"
++	if [ ! -d "$printers/$name" ]; then
++		# hey takes a string value with its quotes
++		hey -s print_server create Printer with "name=\"$name\"" \
++			and 'driver="PDF"' and 'transport="IPP"' \
++			and "config=\"ipp://10.0.2.100:631/printers/$queue\"" >/dev/null 2>&1
++		[ -d "$printers/$name" ] \
++			&& addattr -t string renku:mac-queue "$queue" "$printers/$name"
++	fi
++	[ -n "$first" ] || first="$name"
++	[ "$isDefault" = 1 ] && default="$name"
++done <<LIST
++$list
++LIST
++
++for dir in "$printers"/*; do
++	[ -d "$dir" ] || continue
++	queue=$(catattr -d renku:mac-queue "$dir" 2>/dev/null) || continue
++	case "$seen" in
++		*"|$queue|"*) ;;
++		*) hey -s print_server delete Printer "\"$(basename "$dir")\"" >/dev/null 2>&1 ;;
++	esac
++done
++
++# the Mac's default (or its first printer) when there is no default here yet
++active=$(hey -o print_server get ActivePrinter 2>/dev/null)
++[ -n "${default:-$first}" ] && { [ -z "$active" ] || [ ! -d "$printers/$active" ]; } \
++	&& hey -s print_server set ActivePrinter to "\"${default:-$first}\"" >/dev/null 2>&1
++exit 0
+diff --git a/src/add-ons/print/drivers/Jamfile b/src/add-ons/print/drivers/Jamfile
+index 5b6a0d46..ac094e94 100644
+--- a/src/add-ons/print/drivers/Jamfile
++++ b/src/add-ons/print/drivers/Jamfile
+@@ -5,5 +5,6 @@ SubInclude HAIKU_TOP src add-ons print drivers gutenprint ;
+ SubInclude HAIKU_TOP src add-ons print drivers lpstyl ;
+ SubInclude HAIKU_TOP src add-ons print drivers pcl5 ;
+ SubInclude HAIKU_TOP src add-ons print drivers pcl6 ;
++SubInclude HAIKU_TOP src add-ons print drivers pdf ;
+ SubInclude HAIKU_TOP src add-ons print drivers postscript ;
+ SubInclude HAIKU_TOP src add-ons print drivers preview ;
+diff --git a/src/add-ons/print/drivers/pdf/Jamfile b/src/add-ons/print/drivers/pdf/Jamfile
+new file mode 100644
+index 00000000..4ffadbc5
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/Jamfile
+@@ -0,0 +1,18 @@
++SubDir HAIKU_TOP src add-ons print drivers pdf ;
++
++SubDirHdrs [ FDirName $(HAIKU_TOP) headers libs print libprint ] ;
++
++UseBuildFeatureHeaders zlib ;
++
++Includes [ FGristFiles PDF.cpp ] : [ BuildFeatureAttribute zlib : headers ] ;
++
++AddResources PDF : PDF.rdef ;
++
++Addon PDF :
++	PDFEntry.cpp
++	PDF.cpp
++	PDFCap.cpp
++	: be libprint.a shared localestub
++		[ BuildFeatureAttribute zlib : library ]
++		[ TargetLibstdc++ ]
++;
+diff --git a/src/add-ons/print/drivers/pdf/PDF.cpp b/src/add-ons/print/drivers/pdf/PDF.cpp
+new file mode 100644
+index 00000000..77b09e7f
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDF.cpp
+@@ -0,0 +1,345 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ *
++ * A printer driver that writes PDF, for printing through the macOS CUPS of
++ * the Mac a RenkuOS guest runs on: CUPS takes PDF for every printer, where
++ * PostScript (the PS Compatible driver's output) needs a PostScript printer
++ * or an interpreter recent macOS no longer has.
++ *
++ * Each page is what libprint's GraphicsDriver renders, band by band, at the
++ * job's resolution: every band's non-white part (get_valid_rect) becomes an
++ * RGB image XObject, compressed with zlib (/FlateDecode), placed on the page
++ * the way the PS Compatible driver places its rasters. So the PDF prints
++ * like the screen shows the page, but its text is pixels, not text.
++ */
++
++
++#include "PDF.h"
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++
++#include <Alert.h>
++#include <Bitmap.h>
++
++#include <zlib.h>
++
++#include "JobData.h"
++#include "PrinterData.h"
++#include "SpoolMetaData.h"
++#include "ValidRect.h"
++
++
++enum {
++	kCatalogObject = 1,
++	kPagesObject,
++	kInfoObject,
++	kFirstFreeObject
++};
++
++
++PDFDriver::PDFDriver(BMessage* message, PrinterData* printerData,
++	const PrinterCap* printerCap)
++	:
++	GraphicsDriver(message, printerData, printerCap),
++	fWritten(0),
++	fPageWidth(0),
++	fPageHeight(0)
++{
++}
++
++
++int
++PDFDriver::_NewObject()
++{
++	if (fOffsets.empty())
++		fOffsets.resize(kFirstFreeObject, 0);
++	fOffsets.push_back(0);
++	return (int)fOffsets.size() - 1;
++}
++
++
++void
++PDFDriver::_BeginObject(int object)
++{
++	if ((int)fOffsets.size() <= object)
++		fOffsets.resize(object + 1, 0);
++	fOffsets[object] = fWritten;
++	_Print("%d 0 obj\n", object);
++}
++
++
++void
++PDFDriver::_Write(const void* data, size_t size)
++{
++	WriteSpoolData(data, size);
++	fWritten += size;
++}
++
++
++void
++PDFDriver::_Print(const char* format, ...)
++{
++	char buffer[1024];
++	va_list args;
++	va_start(args, format);
++	int length = vsnprintf(buffer, sizeof(buffer), format, args);
++	va_end(args);
++	if (length < 0)
++		return;
++	if ((size_t)length >= sizeof(buffer))
++		length = sizeof(buffer) - 1;
++	_Write(buffer, length);
++}
++
++
++// A PDF text string: UTF-16BE with a byte order mark, as hex, so that any
++// title -- Hangul included -- survives.
++static std::string
++pdf_text_string(const std::string& utf8)
++{
++	std::string hex = "<FEFF";
++	char digits[8];
++	const unsigned char* s = (const unsigned char*)utf8.c_str();
++	while (*s != '\0') {
++		uint32 c;
++		int extra;
++		if (*s < 0x80) {
++			c = *s; extra = 0;
++		} else if ((*s & 0xe0) == 0xc0) {
++			c = *s & 0x1f; extra = 1;
++		} else if ((*s & 0xf0) == 0xe0) {
++			c = *s & 0x0f; extra = 2;
++		} else if ((*s & 0xf8) == 0xf0) {
++			c = *s & 0x07; extra = 3;
++		} else {
++			s++;
++			continue;
++		}
++		s++;
++		for (; extra > 0; extra--) {
++			if ((*s & 0xc0) != 0x80)
++				break;
++			c = (c << 6) | (*s++ & 0x3f);
++		}
++		if (extra > 0)
++			continue;
++		if (c >= 0x10000) {
++			c -= 0x10000;
++			snprintf(digits, sizeof(digits), "%04X",
++				(unsigned)(0xd800 + (c >> 10)));
++			hex += digits;
++			c = 0xdc00 + (c & 0x3ff);
++		}
++		snprintf(digits, sizeof(digits), "%04X", (unsigned)c);
++		hex += digits;
++	}
++	return hex + ">";
++}
++
++
++bool
++PDFDriver::StartDocument()
++{
++	try {
++		static const char kHeader[] = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
++		_Write(kHeader, sizeof(kHeader) - 1);
++
++		_BeginObject(kCatalogObject);
++		_Print("<< /Type /Catalog /Pages %d 0 R >>\nendobj\n", kPagesObject);
++
++		_BeginObject(kInfoObject);
++		std::string title = pdf_text_string(
++			GetSpoolMetaData()->GetDescription());
++		_Print("<< /Producer (RenkuOS PDF printer) /Title ");
++		_Write(title.c_str(), title.length());
++		_Print(" >>\nendobj\n");
++		return true;
++	} catch (TransportException& error) {
++		return false;
++	}
++}
++
++
++bool
++PDFDriver::StartPage(int)
++{
++	const JobData* job = GetJobData();
++	fPageWidth = job->GetPaperRect().Width();
++	fPageHeight = job->GetPaperRect().Height();
++	fPageImages.clear();
++	fContent.clear();
++
++	// The PS Compatible driver's coordinates: from the printable area's
++	// top left, y downwards, in pixels of the job's resolution; landscape
++	// turned a quarter onto the portrait paper.
++	char buffer[256];
++	const float left = job->GetPrintableRect().left;
++	const float top = job->GetPrintableRect().top;
++	if (job->GetOrientation() == JobData::kPortrait) {
++		snprintf(buffer, sizeof(buffer), "q 1 0 0 1 %.4f %.4f cm\n", left,
++			fPageHeight - top);
++	} else {
++		snprintf(buffer, sizeof(buffer),
++			"q 1 0 0 1 %.4f %.4f cm 0 1 -1 0 0 0 cm\n", top, left);
++	}
++	fContent += buffer;
++	snprintf(buffer, sizeof(buffer), "%.6f 0 0 %.6f 0 0 cm\n",
++		72.0 / job->GetXres(), -72.0 / job->GetYres());
++	fContent += buffer;
++	return true;
++}
++
++
++void
++PDFDriver::_WriteImage(const uint8* rgb, int width, int height, int x, int y)
++{
++	// deflated row by row: a page band is tens of megabytes uncompressed
++	std::string compressed;
++	z_stream stream;
++	memset(&stream, 0, sizeof(stream));
++	if (deflateInit(&stream, 6) != Z_OK)
++		throw TransportException("zlib: could not start compressing");
++
++	uint8 chunk[65536];
++	const size_t rowBytes = (size_t)width * 3;
++	for (int row = 0; row <= height; row++) {
++		bool last = row == height;
++		stream.next_in = last ? NULL : (Bytef*)(rgb + row * rowBytes);
++		stream.avail_in = last ? 0 : rowBytes;
++		do {
++			stream.next_out = chunk;
++			stream.avail_out = sizeof(chunk);
++			int result = deflate(&stream, last ? Z_FINISH : Z_NO_FLUSH);
++			if (result == Z_STREAM_ERROR) {
++				deflateEnd(&stream);
++				throw TransportException("zlib: could not compress a page");
++			}
++			compressed.append((const char*)chunk,
++				sizeof(chunk) - stream.avail_out);
++		} while (stream.avail_out == 0);
++	}
++	deflateEnd(&stream);
++
++	int object = _NewObject();
++	_BeginObject(object);
++	_Print("<< /Type /XObject /Subtype /Image /Width %d /Height %d "
++		"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
++		"/Length %zu >>\nstream\n", width, height, compressed.length());
++	_Write(compressed.data(), compressed.length());
++	_Print("\nendstream\nendobj\n");
++	fPageImages.push_back(object);
++
++	// the image's first row at the top: the coordinates run downwards
++	char buffer[160];
++	snprintf(buffer, sizeof(buffer), "q %d 0 0 %d %d %d cm /Im%d Do Q\n",
++		width, -height, x, y + height, object);
++	fContent += buffer;
++}
++
++
++bool
++PDFDriver::NextBand(BBitmap* bitmap, BPoint* offset)
++{
++	try {
++		BRect bounds = bitmap->Bounds();
++		RECT rc;
++		rc.left = (int)bounds.left;
++		rc.top = (int)bounds.top;
++		rc.right = (int)bounds.right;
++		rc.bottom = (int)bounds.bottom;
++
++		int height = rc.bottom - rc.top + 1;
++		int x = (int)offset->x;
++		int y = (int)offset->y;
++		const int pageHeight = GetPageHeight();
++		if (y + height > pageHeight)
++			height = pageHeight - y;
++		rc.bottom = height - 1;
++
++		if (height > 0 && get_valid_rect(bitmap, &rc)) {
++			const int width = rc.right - rc.left + 1;
++			const int rows = rc.bottom - rc.top + 1;
++			const int32 bytesPerRow = bitmap->BytesPerRow();
++			const uint8* source = (const uint8*)bitmap->Bits()
++				+ rc.top * bytesPerRow + rc.left * 4;
++
++			// B_RGB32 is blue, green, red, alpha in memory
++			std::vector<uint8> rgb((size_t)width * rows * 3);
++			uint8* out = &rgb[0];
++			for (int row = 0; row < rows; row++) {
++				const uint8* in = source + row * bytesPerRow;
++				for (int column = 0; column < width; column++, in += 4) {
++					*out++ = in[2];
++					*out++ = in[1];
++					*out++ = in[0];
++				}
++			}
++			_WriteImage(&rgb[0], width, rows, x + rc.left, y + rc.top);
++		}
++
++		if (y + height >= pageHeight) {
++			offset->x = -1.0;
++			offset->y = -1.0;
++		} else
++			offset->y += height;
++		return true;
++	} catch (TransportException& error) {
++		BAlert* alert = new BAlert("", error.What(), "OK");
++		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
++		alert->Go();
++		return false;
++	}
++}
++
++
++bool
++PDFDriver::EndPage(int)
++{
++	try {
++		fContent += "Q\n";
++		int content = _NewObject();
++		_BeginObject(content);
++		_Print("<< /Length %zu >>\nstream\n", fContent.length());
++		_Write(fContent.data(), fContent.length());
++		_Print("endstream\nendobj\n");
++
++		int page = _NewObject();
++		_BeginObject(page);
++		_Print("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.4f %.4f] "
++			"/Resources << /XObject <<", kPagesObject, fPageWidth, fPageHeight);
++		for (size_t i = 0; i < fPageImages.size(); i++)
++			_Print(" /Im%d %d 0 R", fPageImages[i], fPageImages[i]);
++		_Print(" >> >> /Contents %d 0 R >>\nendobj\n", content);
++		fPageObjects.push_back(page);
++		return true;
++	} catch (TransportException& error) {
++		return false;
++	}
++}
++
++
++bool
++PDFDriver::EndDocument(bool)
++{
++	try {
++		_BeginObject(kPagesObject);
++		_Print("<< /Type /Pages /Kids [");
++		for (size_t i = 0; i < fPageObjects.size(); i++)
++			_Print(" %d 0 R", fPageObjects[i]);
++		_Print(" ] /Count %zu >>\nendobj\n", fPageObjects.size());
++
++		off_t xref = fWritten;
++		_Print("xref\n0 %zu\n", fOffsets.size());
++		_Print("0000000000 65535 f \n");
++		for (size_t i = 1; i < fOffsets.size(); i++)
++			_Print("%010lld 00000 n \n", (long long)fOffsets[i]);
++		_Print("trailer\n<< /Size %zu /Root %d 0 R /Info %d 0 R >>\n"
++			"startxref\n%lld\n%%%%EOF\n", fOffsets.size(), kCatalogObject,
++			kInfoObject, (long long)xref);
++		return true;
++	} catch (TransportException& error) {
++		return false;
++	}
++}
+diff --git a/src/add-ons/print/drivers/pdf/PDF.h b/src/add-ons/print/drivers/pdf/PDF.h
+new file mode 100644
+index 00000000..59a3e573
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDF.h
+@@ -0,0 +1,48 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ */
++#ifndef PDF_DRIVER_H
++#define PDF_DRIVER_H
++
++
++#include <string>
++#include <vector>
++
++#include "GraphicsDriver.h"
++
++
++class PDFDriver : public GraphicsDriver {
++public:
++						PDFDriver(BMessage* message, PrinterData* printerData,
++							const PrinterCap* printerCap);
++
++protected:
++	virtual	bool		StartDocument();
++	virtual	bool		StartPage(int page);
++	virtual	bool		NextBand(BBitmap* bitmap, BPoint* offset);
++	virtual	bool		EndPage(int page);
++	virtual	bool		EndDocument(bool success);
++
++private:
++			int			_NewObject();
++			void		_BeginObject(int object);
++			void		_Write(const void* data, size_t size);
++			void		_Print(const char* format, ...)
++							__attribute__((format(printf, 2, 3)));
++			void		_WriteImage(const uint8* rgb, int width, int height,
++							int x, int y);
++
++			off_t		fWritten;
++			std::vector<off_t> fOffsets;
++				// of each object, by number (index 0 unused)
++			std::vector<int> fPageObjects;
++			std::vector<int> fPageImages;
++				// image objects on the current page
++			std::string	fContent;
++				// the current page's content stream
++			float		fPageWidth;
++			float		fPageHeight;
++};
++
++
++#endif // PDF_DRIVER_H
+diff --git a/src/add-ons/print/drivers/pdf/PDF.rdef b/src/add-ons/print/drivers/pdf/PDF.rdef
+new file mode 100644
+index 00000000..2ada00cf
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDF.rdef
+@@ -0,0 +1,15 @@
++resource app_signature "application/x-vnd.Renku-pdf-printer";
++
++resource app_flags B_SINGLE_LAUNCH;
++
++resource app_version {
++	major  = 1,
++	middle = 0,
++	minor  = 0,
++
++	variety = B_APPV_FINAL,
++	internal = 0,
++
++	short_info = "PDF",
++	long_info = "PDF printer driver for RenkuOS"
++};
+diff --git a/src/add-ons/print/drivers/pdf/PDFCap.cpp b/src/add-ons/print/drivers/pdf/PDFCap.cpp
+new file mode 100644
+index 00000000..5b01410a
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDFCap.cpp
+@@ -0,0 +1,108 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ *
++ * Paper sizes as in the PS Compatible driver; colour only (the page is an
++ * RGB image, and the printer that finally takes the PDF does any
++ * conversion to grey itself).
++ */
++
++
++#include "PDFCap.h"
++
++#include "PrinterData.h"
++
++
++#define TO72DPI(a)	(a * 72.0f / 600.0f)
++
++static const PaperCap a3("A3", false, JobData::kA3,
++	BRect(0.0f, 0.0f, TO72DPI(7014.0f), TO72DPI(9920.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(6894.0f), TO72DPI(9800.0f)));
++static const PaperCap a4("A4", true, JobData::kA4,
++	BRect(0.0f, 0.0f, TO72DPI(4960.0f), TO72DPI(7014.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(4840.0f), TO72DPI(6894.0f)));
++static const PaperCap a5("A5", false, JobData::kA5,
++	BRect(0.0f, 0.0f, TO72DPI(3506.0f), TO72DPI(4960.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(3386.0f), TO72DPI(4840.0f)));
++static const PaperCap b4("B4", false, JobData::kB4,
++	BRect(0.0f, 0.0f, TO72DPI(6070.0f), TO72DPI(8598.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(5950.0f), TO72DPI(8478.0f)));
++static const PaperCap b5("B5", false, JobData::kB5,
++	BRect(0.0f, 0.0f, TO72DPI(4298.0f), TO72DPI(6070.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(4178.0f), TO72DPI(5950.0f)));
++static const PaperCap letter("Letter", false, JobData::kLetter,
++	BRect(0.0f, 0.0f, TO72DPI(5100.0f), TO72DPI(6600.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(4980.0f), TO72DPI(6480.0f)));
++static const PaperCap legal("Legal", false, JobData::kLegal,
++	BRect(0.0f, 0.0f, TO72DPI(5100.0f), TO72DPI(8400.0f)),
++	BRect(TO72DPI(120.0f), TO72DPI(120.0f), TO72DPI(4980.0f), TO72DPI(8280.0f)));
++
++static const PaperSourceCap autobin("Auto", true, JobData::kAuto);
++
++static const ResolutionCap dpi150("150dpi", false, 0, 150, 150);
++static const ResolutionCap dpi300("300dpi", true, 1, 300, 300);
++static const ResolutionCap dpi600("600dpi", false, 2, 600, 600);
++
++static const ColorCap color("Color", true, JobData::kColor);
++
++static const PaperCap* papers[] = { &a4, &a3, &a5, &b4, &b5, &letter, &legal };
++static const PaperSourceCap* paperSources[] = { &autobin };
++static const ResolutionCap* resolutions[] = { &dpi150, &dpi300, &dpi600 };
++static const ColorCap* colors[] = { &color };
++
++
++PDFCap::PDFCap(const PrinterData* printerData)
++	:
++	PrinterCap(printerData)
++{
++}
++
++
++int
++PDFCap::CountCap(CapID capID) const
++{
++	switch (capID) {
++		case kPaper:
++			return sizeof(papers) / sizeof(papers[0]);
++		case kPaperSource:
++			return sizeof(paperSources) / sizeof(paperSources[0]);
++		case kResolution:
++			return sizeof(resolutions) / sizeof(resolutions[0]);
++		case kColor:
++			return sizeof(colors) / sizeof(colors[0]);
++		default:
++			return 0;
++	}
++}
++
++
++const BaseCap**
++PDFCap::GetCaps(CapID capID) const
++{
++	switch (capID) {
++		case kPaper:
++			return (const BaseCap**)papers;
++		case kPaperSource:
++			return (const BaseCap**)paperSources;
++		case kResolution:
++			return (const BaseCap**)resolutions;
++		case kColor:
++			return (const BaseCap**)colors;
++		default:
++			return NULL;
++	}
++}
++
++
++bool
++PDFCap::Supports(CapID capID) const
++{
++	switch (capID) {
++		case kPaper:
++		case kPaperSource:
++		case kResolution:
++		case kColor:
++			return true;
++		default:
++			return false;
++	}
++}
+diff --git a/src/add-ons/print/drivers/pdf/PDFCap.h b/src/add-ons/print/drivers/pdf/PDFCap.h
+new file mode 100644
+index 00000000..7e04ffee
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDFCap.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ */
++#ifndef PDF_CAP_H
++#define PDF_CAP_H
++
++
++#include "PrinterCap.h"
++
++
++class PDFCap : public PrinterCap {
++public:
++					PDFCap(const PrinterData* printerData);
++	virtual	int		CountCap(CapID) const;
++	virtual	bool	Supports(CapID) const;
++	virtual	const BaseCap** GetCaps(CapID) const;
++};
++
++
++#endif // PDF_CAP_H
+diff --git a/src/add-ons/print/drivers/pdf/PDFEntry.cpp b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
+new file mode 100644
+index 00000000..a632ed6c
+--- /dev/null
++++ b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
+@@ -0,0 +1,56 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ */
++
++
++#include "PDF.h"
++#include "PDFCap.h"
++#include "PrinterDriver.h"
++
++
++class PDFPrinterDriver : public PrinterDriver {
++public:
++	PDFPrinterDriver(BNode* printerFolder)
++		:
++		PrinterDriver(printerFolder)
++	{
++	}
++
++	const char* GetSignature() const
++	{
++		return "application/x-vnd.Renku-pdf-printer";
++	}
++
++	const char* GetDriverName() const
++	{
++		return "PDF";
++	}
++
++	const char* GetVersion() const
++	{
++		return "1.0";
++	}
++
++	const char* GetCopyright() const
++	{
++		return "PDF driver Copyright 2026 RENKU arm64.\n";
++	}
++
++	PrinterCap* InstantiatePrinterCap(PrinterData* printerData)
++	{
++		return new PDFCap(printerData);
++	}
++
++	GraphicsDriver* InstantiateGraphicsDriver(BMessage* settings,
++		PrinterData* printerData, PrinterCap* printerCap)
++	{
++		return new PDFDriver(settings, printerData, printerCap);
++	}
++};
++
++
++PrinterDriver*
++instantiate_printer_driver(BNode* printerFolder)
++{
++	return new PDFPrinterDriver(printerFolder);
++}

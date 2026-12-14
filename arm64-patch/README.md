@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0056
+### Beyond audio: 0005-0057
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -120,6 +120,7 @@ in the image rather than worked around in it:
 | `0054-virtio-block-discard` | The home disk (`0048`) is attached with `discard=unmap`, but `virtio_block` took no discards (BFS and `fstrim` support `B_TRIM_DEVICE`; the driver answered `B_DEV_INVALID_IOCTL`), so the disk file only grew. The driver now negotiates `VIRTIO_BLK_F_DISCARD` and serves `B_TRIM_DEVICE` with `VIRTIO_BLK_T_DISCARD` requests (one range each, as QEMU takes; rounded to the discard alignment, split at `max_discard_sectors`); `do_io()` waits for the device lock instead of returning `B_BUSY`, which the I/O scheduler never retries. A `data/launch/system` job runs `fstrim /boot/home` once a boot. |
 | `0055-korean-input-method` | Hangul showed but could not be typed. `koreanime` (RENKU Apps' Korean input method: 2-beolsik/3-beolsik, a Deskbar indicator, hanja) is on the image, staged from `arm64-patch/packages` with its vendor changed to "Haiku Project" (only `.PackageInfo` differs). From 1.1.1 it selects itself only while the first preferred language is Korean and follows a change of language (Locale preferences): Korean selects it at once, another language goes back to the keymap. `system/settings/koreanime/keep_locale` keeps its post-install script, which switches the system to Korean when installed by hand, from changing the language. |
 | `0056-deskbar-stop-icon-preloader` | Deskbar crashed now and then at shutdown with a double free in its `NodePreloader` thread (seen once in CI, under TCG). Ten seconds after launch that thread, which Tracker and Deskbar both start, caches the icons and localized names of the apps and preferences; Tracker deletes it in `Quit()`, waiting for it, but Deskbar never did, so `exit()` destroyed libbe's static MIME database location under it. `StopIconPreloader()` (libtracker) does what Tracker does, and Deskbar's destructor calls it; the thread checks for the request between entries, and no longer keeps its lock when Tracker is not running. |
+| `0057-print-to-mac` | The image had no printing at all (`@minimum` leaves out `print_server`, Printers and every driver and transport). They are back with IPP and Print To File, and with a driver of this port's own, `PDF` (MIT): recent macOS takes PostScript only for a PostScript printer, while its CUPS takes PDF for every printer; the one existing Haiku PDF driver, HaikuArchives' PDFWriter, is built on PDFlib Lite 5.0.3, whose licence makes the whole OS the "integrated product" and requires a commercial licence outside a few exemptions. Each page is libprint's rendering at 150/300/600 dpi, its non-white parts as deflated RGB images. `data/system/boot/renku-mac-printers` (once a boot) sets up the Mac's printers from the list the launcher offers at 10.0.2.100:2282, printing to its CUPS at 10.0.2.100:631 (see "Printing" in `run-qemu-renku-arm64.sh`). |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

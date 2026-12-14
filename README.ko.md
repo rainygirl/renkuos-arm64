@@ -174,6 +174,16 @@ RENKU_USB="046d:0942" ./run-qemu-renku-arm64.sh
 메모리는 먼저 Finder에서 꺼내기, 키보드 등)는 QEMU가 가져올 수 없고, 어떤
 장치는 QEMU를 root로 실행해야만 넘어옵니다.
 
+## 인쇄
+
+맥의 프린터를 RenkuOS에서 그대로 쓸 수 있습니다. 부팅할 때마다 실행기가 맥 CUPS의
+프린터 목록을 RenkuOS에 넘기고, RenkuOS에는 맥에서와 같은 이름으로 프린터가
+만들어집니다. 맥의 기본 프린터가 RenkuOS의 기본 프린터가 됩니다(`0057`). 인쇄한
+페이지는 이 포트의 자체 드라이버가 PDF로 만들어 맥 CUPS로 보냅니다. PDF는 macOS가
+모든 프린터에서 인쇄할 수 있는 형식입니다. 페이지를 이미지로 넣으므로 PDF 안의
+글자는 선택할 수 없습니다. Print To File을 고르면 RenkuOS 안에 PDF 파일로
+저장됩니다. `RENKU_PRINTERS=0`이면 RenkuOS의 프린터를 건드리지 않습니다.
+
 ## 마이크
 
 macOS가 터미널(또는 런처를 실행한 앱)에 마이크 사용을 이미 허용했다면 RenkuOS에

@@ -27,6 +27,10 @@
 #   - an app installed with pkgman (rtemperature, from the RENKU Apps
 #     repository) is on renku_apps' list in the home folder (0052; with
 #     E2E_NET);
+#   - printing (0057): the printer of the list the launcher offers is set
+#     up, PDF on IPP and the default, from tests/cups-standin.py standing in
+#     for the Mac's CUPS; with E2E_PRINT_BIN (a guest program that prints a
+#     page to the default printer) the page reaches it as a PDF;
 #   - the power button: QMP system_powerdown alone powers the guest off
 #     (0049).
 # Second boot, from a new overlay (the old one deleted, as qemu-renkuos.sh
@@ -72,6 +76,12 @@ export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_VNC="127.0.0.1:$((VNC_PORT - 5900))"
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
 export RENKU_REPORT_DIR="$E2E_DIR/reports"
 export RENKU_FORWARD="$FORWARD_PORT:2280"
+
+# The Mac's CUPS, stood in for, and one printer to offer (0057)
+export RENKU_CUPS_SOCKET="$E2E_DIR/cups.sock" RENKU_PRINTERS_LIST="$E2E_DIR/printers"
+printf '# renku printers\ne2e_queue\tE2E Printer\t1\n' > "$RENKU_PRINTERS_LIST"
+python3 -I "$DIR/tests/cups-standin.py" "$RENKU_CUPS_SOCKET" "$E2E_DIR" &
+CUPS_STANDIN=$!
 ARGS=(--live --headless)
 [ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)
 OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
@@ -132,6 +142,7 @@ stop_guest() {	# the launcher's own way (SIGTERM, as Ctrl-C), if it still runs
 
 finish() {
 	stop_guest
+	kill "$CUPS_STANDIN" 2>/dev/null || true
 	echo
 	for f in "$E2E_DIR"/launcher-*.log; do
 		[ -f "$f" ] || continue
@@ -380,6 +391,42 @@ if guest 'ls /boot/system/packages' 2>/dev/null | grep -q '^koreanime-'; then
 	fi
 else
 	skip_check "no koreanime package (0055)"
+fi
+
+# Printing (0057): the offered printer, set up by renku-mac-printers once
+# the network is up
+if guest 'test -e /boot/system/add-ons/Print/PDF' 2>/dev/null; then
+	printer="/boot/home/config/settings/printers/E2E Printer"
+	for i in $(seq 1 30); do
+		guest "test -d '$printer'" 2>/dev/null && break
+		sleep 2
+	done
+	attrs="$(guest "catattr -d 'Driver Name' '$printer'; echo; catattr -d transport '$printer'; echo; catattr -d transport_address '$printer'; echo; catattr -d renku:mac-queue '$printer'" 2>/dev/null | tr -d '\0')"
+	if [ "$attrs" = "$(printf 'PDF\nIPP\nipp://10.0.2.100:631/printers/e2e_queue\ne2e_queue')" ]; then
+		pass "the Mac's printer is set up, PDF through IPP"
+	else
+		fail "the Mac's printer is not set up as offered: $(printf '%s' "$attrs" | tr '\n' ' ')"
+	fi
+	active="$(guest 'hey -o print_server get ActivePrinter' 2>/dev/null | tr -d '\r')"
+	case "$active" in
+		*"E2E Printer"*) pass "it is the default printer" ;;
+		*) fail "the default printer is \"$active\", not the Mac's default" ;;
+	esac
+	if [ -n "${E2E_PRINT_BIN:-}" ] && [ -f "$E2E_PRINT_BIN" ]; then
+		curl -fs -m 30 -T "$E2E_PRINT_BIN" "$SHARE/print-page" >/dev/null
+		guest 'chmod +x ~/print-page && ~/print-page' >"$E2E_DIR/print-page.log" 2>&1
+		for i in $(seq 1 60); do
+			grep -aqs '%PDF-1' "$E2E_DIR"/ipp-*.bin 2>/dev/null && break
+			sleep 2
+		done
+		if grep -aq '%%EOF' "$E2E_DIR"/ipp-*.bin 2>/dev/null; then
+			pass "a printed page reached the Mac's CUPS as a PDF"
+		else
+			fail "no PDF reached the Mac's CUPS (print-page.log in $E2E_DIR)"
+		fi
+	fi
+else
+	skip_check "no PDF printer driver (0057)"
 fi
 
 # The clock after QEMU was stopped (as the Mac sleeping): the launcher

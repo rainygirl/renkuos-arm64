@@ -183,6 +183,16 @@ A device need not be plugged in yet. macOS keeps a device its own drivers
 use -- a USB stick (eject it in the Finder first), a keyboard -- and QEMU then
 cannot take it; some devices are only released to a QEMU run as root.
 
+## Printing
+
+The Mac's printers are RenkuOS's printers: at every boot the launcher hands
+RenkuOS the list from the Mac's CUPS, and each printer is set up there as it
+is named on the Mac, the Mac's default as the default (`0057`). A page goes
+to the Mac's CUPS as a PDF -- the one format macOS prints on every printer
+-- from a driver of this port's own (each page an image, so text in the PDF
+is not selectable). Print To File makes a PDF in RenkuOS itself.
+`RENKU_PRINTERS=0` leaves the printers in RenkuOS as they are.
+
 ## Microphone
 
 RenkuOS gets a microphone input when macOS already lets the Terminal (or

@@ -557,7 +557,74 @@ for spec in ${fwd_specs//,/ }; do
 done
 # renku_webdavd's port is forwarded even with RENKU_SHARE=0: the shutdown
 # request goes through it too. The guestfwd hands the guest this run's keys.
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys"
+# Printing (arm64-patch 0057): the Mac's printers appear in RenkuOS as PDF
+# printers. The guest reads the list at 10.0.2.100:2282 -- "queue<TAB>name
+# <TAB>1 for the default" after a first line "# renku printers", from
+# lpstat -- and prints to the Mac's CUPS at 10.0.2.100:631. macOS's CUPS
+# listens on no TCP port, only on its socket, and refuses a request whose
+# Host is not its own; cups-relay.pl, started by QEMU for each connection,
+# hands the request to the socket with Host: localhost. CUPS takes PDF for
+# every printer it has. RENKU_PRINTERS=0 offers neither, and the guest then
+# leaves its printers as they are. For tests: RENKU_CUPS_SOCKET is another
+# socket to hand the guest's requests to, RENKU_PRINTERS_LIST a list to
+# offer instead of lpstat's.
+PRINT_FWD=""
+CUPS_SOCKET="${RENKU_CUPS_SOCKET:-}"
+if [ -z "$CUPS_SOCKET" ]; then
+	for sock in /private/var/run/cupsd /run/cups/cups.sock /var/run/cups/cups.sock; do
+		[ -S "$sock" ] && { CUPS_SOCKET="$sock"; break; }
+	done
+fi
+if [ "${RENKU_PRINTERS:-1}" = "1" ] && [ -n "$CUPS_SOCKET" ] \
+	&& { [ -n "${RENKU_PRINTERS_LIST:-}" ] || command -v lpstat >/dev/null 2>&1; }; then
+	mac_default="$(lpstat -d 2>/dev/null | sed -n 's/^system default destination: //p')"
+	if [ -n "${RENKU_PRINTERS_LIST:-}" ]; then
+		cp "$RENKU_PRINTERS_LIST" "$RUN_DIR/printers"
+	else {
+		echo "# renku printers"
+		lpstat -e 2>/dev/null | while IFS= read -r queue; do
+			[ -n "$queue" ] || continue
+			name="$(lpstat -l -p "$queue" 2>/dev/null | sed -n 's/^[[:space:]]*Description: //p' | head -1 | tr -d '\t')"
+			printf '%s\t%s\t%s\n' "$queue" "${name:-$queue}" "$([ "$queue" = "$mac_default" ] && echo 1 || echo 0)"
+		done
+	} > "$RUN_DIR/printers"
+	fi
+	cat > "$RUN_DIR/cups-relay.pl" <<'RELAY'
+# One connection from the guest to the Mac's CUPS socket, its Host header
+# made "localhost" (see "Printing" in run-qemu-renku-arm64.sh).
+use strict;
+use IO::Socket::UNIX;
+use IO::Select;
+my $cups = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
+binmode STDIN; binmode STDOUT;
+my ($head, $buf, $end) = ("", "", -1);
+while (($end = index($head, "\r\n\r\n")) < 0) {
+	my $n = sysread(STDIN, $buf, 65536);
+	exit 0 unless $n;
+	$head .= $buf;
+}
+$end += 4;
+my ($headers, $rest) = (substr($head, 0, $end), substr($head, $end));
+$headers =~ s/^Host:[^\r\n]*/Host: localhost/mi;
+syswrite($cups, $headers . $rest);
+my $select = IO::Select->new(\*STDIN, $cups);
+while (my @ready = $select->can_read) {
+	for my $from (@ready) {
+		my $n = sysread($from, $buf, 65536);
+		if (!$n) {
+			exit 0 if $from == $cups;
+			# the guest is done sending: CUPS closes once it has answered
+			# (half-closing its side made CUPS drop the answer)
+			$select->remove($from);
+			next;
+		}
+		syswrite($from == $cups ? \*STDOUT : $cups, $buf);
+	}
+}
+RELAY
+	PRINT_FWD=",guestfwd=tcp:10.0.2.100:2282-cmd:cat $RUN_DIR/printers,guestfwd=tcp:10.0.2.100:631-cmd:perl $RUN_DIR/cups-relay.pl $CUPS_SOCKET"
+fi
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
