@@ -1,0 +1,970 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_balloon: attach it, and give back free memory
+
+QEMU keeps every page the guest has ever touched: a RenkuOS guest that
+once used 3 GB keeps the Mac's 3 GB until it is shut down, though the
+guest freed it long ago.
+
+The virtio memory balloon driver that was in the virtio bus manager was
+never attached to anything -- its module was named as a driver under
+drivers/misc while it lived in bus_managers/virtio, and no device ever
+matched it (listdev showed "Virtio memory balloon" with no driver) -- and
+had an uninitialized fRunning and a page reservation never released.
+
+src/add-ons/kernel/busses/virtio/virtio_balloon: the driver moved into a
+module of its own, as the other virtio device drivers are, rewritten.
+It inflates and deflates to the host's target as the device asks (telling
+the host before reusing a page, VIRTIO_BALLOON_F_MUST_TELL_HOST), and it
+reports free pages (VIRTIO_BALLOON_F_REPORTING): when 64 MB more than at
+the last report is free, it takes free memory in 2 MiB runs -- the host
+discards in its own page size, 16K on Apple Silicon -- up to 32 a request
+and leaving 128 MiB, tells the host, which discards them, and frees them
+again, cleared (vm_page_free_cleared(), new in vm_page.cpp: a page the host
+discarded reads back as zeros, so the page scrubber need not clear it).
+
+The launcher adds the device (virtio-balloon-pci with free-page-reporting,
+RENKU_BALLOON=0 leaves it out), and its qemu-notch dylib turns QEMU's
+madvise(MADV_DONTNEED) into MADV_FREE_REUSABLE: on macOS DONTNEED leaves
+the pages counted against QEMU, so nothing given back ever showed in
+Activity Monitor (measured: 1 GB discarded, footprint 1026 -> 2 MB).
+
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index 6930c58b..b7b56350 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -81,6 +81,7 @@ AddFilesToPackage add-ons kernel busses usb :
+ AddFilesToPackage add-ons kernel busses virtio :
+ 	virtio_mmio@riscv64,arm,arm64
+ 	virtio_pci
++	virtio_balloon
+ 	;
+ AddFilesToPackage add-ons kernel console :
+ 	vga_text
+diff --git a/headers/private/kernel/vm/vm_page.h b/headers/private/kernel/vm/vm_page.h
+index 8f7d474e..43597d17 100644
+--- a/headers/private/kernel/vm/vm_page.h
++++ b/headers/private/kernel/vm/vm_page.h
+@@ -44,6 +44,7 @@ status_t vm_mark_page_inuse(page_num_t page);
+ status_t vm_mark_page_range_inuse(page_num_t startPage, page_num_t length);
+ void vm_page_free_etc(VMCache* cache, vm_page* page,
+ 	vm_page_reservation* reservation);
++void vm_page_free_cleared(vm_page* page);
+ 
+ void vm_page_set_state(struct vm_page *page, int state);
+ void vm_page_requeue(struct vm_page *page, bool tail, struct VMPageQueue** _queue);
+diff --git a/src/add-ons/kernel/bus_managers/virtio/Jamfile b/src/add-ons/kernel/bus_managers/virtio/Jamfile
+index 30dc4524..ef44b004 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/Jamfile
++++ b/src/add-ons/kernel/bus_managers/virtio/Jamfile
+@@ -7,6 +7,4 @@ KernelAddon virtio :
+ 	VirtioDevice.cpp
+ 	VirtioModule.cpp
+ 	VirtioQueue.cpp
+-	VirtioBalloonDevice.cpp
+-	virtio_balloon.cpp
+ 	;
+diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonDevice.cpp b/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonDevice.cpp
+deleted file mode 100644
+index 91fedb54..00000000
+--- a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonDevice.cpp
++++ /dev/null
+@@ -1,273 +0,0 @@
+-/*
+- * Copyright 2018, Jérôme Duval, jerome.duval@gmail.com.
+- * Distributed under the terms of the MIT License.
+- */
+-
+-
+-#include "VirtioBalloonPrivate.h"
+-
+-#include <new>
+-#include <stdlib.h>
+-#include <string.h>
+-
+-#include <ByteOrder.h>
+-#include <KernelExport.h>
+-#include <OS.h>
+-#include <util/AutoLock.h>
+-
+-#include "virtio_balloon.h"
+-
+-
+-const char*
+-get_feature_name(uint64 feature)
+-{
+-	switch (feature) {
+-		case VIRTIO_BALLOON_F_MUST_TELL_HOST:
+-			return "must tell host";
+-		case VIRTIO_BALLOON_F_STATS_VQ:
+-			return "stats vq";
+-	}
+-	return NULL;
+-}
+-
+-
+-VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+-	:
+-	fNode(node),
+-	fVirtio(NULL),
+-	fVirtioDevice(NULL),
+-	fStatus(B_NO_INIT),
+-	fBuffer(NULL),
+-	fArea(-1),
+-	fDesiredSize(0),
+-	fActualSize(0)
+-{
+-	CALLED();
+-
+-	B_INITIALIZE_SPINLOCK(&fInterruptLock);
+-	fQueueCondition.Init(this, "virtio balloon transfer");
+-	fConfigCondition.Init(this, "virtio balloon config");
+-
+-	fArea = create_area("virtio_balloon buffer", (void**)&fBuffer, B_ANY_KERNEL_ADDRESS,
+-		B_PAGE_SIZE, B_CONTIGUOUS, B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
+-
+-	if (fArea < B_OK) {
+-		fStatus = fArea;
+-		ERROR("Failed to allocate buffer for virtio balloon: (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	fStatus = get_memory_map(fBuffer, B_PAGE_SIZE, &fEntry, 1);
+-	if (fStatus < B_OK) {
+-		delete_area(fArea);
+-		fArea = -1;
+-		ERROR("Failed to map the memory: (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	// get the Virtio device from our parent's parent
+-	device_node* parent = gDeviceManager->get_parent_node(node);
+-	device_node* virtioParent = gDeviceManager->get_parent_node(parent);
+-	gDeviceManager->put_node(parent);
+-
+-	gDeviceManager->get_driver(virtioParent, (driver_module_info**)&fVirtio,
+-		(void**)&fVirtioDevice);
+-	gDeviceManager->put_node(virtioParent);
+-
+-	fVirtio->negotiate_features(fVirtioDevice, 0, &fFeatures, &get_feature_name);
+-
+-	fStatus = fVirtio->alloc_queues(fVirtioDevice, 2, fVirtioQueues, NULL);
+-	if (fStatus != B_OK) {
+-		ERROR("queue allocation failed (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	fStatus = fVirtio->setup_interrupt(fVirtioDevice, _ConfigCallback, this);
+-	if (fStatus != B_OK) {
+-		ERROR("interrupt setup failed (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	fStatus = fVirtio->queue_setup_interrupt(fVirtioQueues[0], _QueueCallback, fVirtioQueues[0]);
+-	if (fStatus != B_OK) {
+-		ERROR("queue interrupt setup failed (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	fStatus = fVirtio->queue_setup_interrupt(fVirtioQueues[1], _QueueCallback, fVirtioQueues[1]);
+-	if (fStatus != B_OK) {
+-		ERROR("queue interrupt setup failed (%s)\n", strerror(fStatus));
+-		return;
+-	}
+-
+-	fThread = spawn_kernel_thread(&_ThreadEntry, "virtio balloon thread", B_NORMAL_PRIORITY, this);
+-	if (fThread < 0) {
+-		fStatus = fThread;
+-		return;
+-	}
+-	resume_thread(fThread);
+-}
+-
+-
+-VirtioBalloonDevice::~VirtioBalloonDevice()
+-{
+-	fRunning = false;
+-	if (fThread >= 0) {
+-		int32 result;
+-		wait_for_thread(fThread, &result);
+-		fThread = -1;
+-	}
+-
+-	if (fArea != -1)
+-		delete_area(fArea);
+-}
+-
+-
+-status_t
+-VirtioBalloonDevice::InitCheck()
+-{
+-	return fStatus;
+-}
+-
+-
+-int32
+-VirtioBalloonDevice::_ThreadEntry(void* data)
+-{
+-	VirtioBalloonDevice* device = (VirtioBalloonDevice*)data;
+-	return device->_Thread();
+-}
+-
+-
+-int32
+-VirtioBalloonDevice::_Thread()
+-{
+-	CALLED();
+-
+-	while (fRunning) {
+-		if (fDesiredSize == fActualSize) {
+-			TRACE("waiting for a config change\n");
+-			ConditionVariableEntry configConditionEntry;
+-			fConfigCondition.Add(&configConditionEntry);
+-			status_t result = configConditionEntry.Wait(B_CAN_INTERRUPT);
+-			if (result != B_OK)
+-				continue;
+-
+-			fDesiredSize = _DesiredSize();
+-			TRACE("finished waiting: requested %" B_PRIu32 " instead of %" B_PRIu32 "\n",
+-				fDesiredSize, fActualSize);
+-		}
+-		::virtio_queue queue;
+-		if (fDesiredSize > fActualSize) {
+-			int32 count = min_c(PAGES_COUNT, fDesiredSize - fActualSize);
+-			TRACE("allocating %" B_PRIu32 " pages\n", count);
+-			queue = fVirtioQueues[0];
+-
+-			vm_page_reservation reservation;
+-			vm_page_reserve_pages(&reservation, count, VM_PRIORITY_SYSTEM);
+-			for (int i = 0; i < count; i++) {
+-				// TRACE("allocating page %" B_PRIu32 " pages\n", i);
+-				vm_page* page = vm_page_allocate_page(&reservation, PAGE_STATE_WIRED);
+-				if (page == NULL) {
+-					TRACE("allocating failed\n");
+-					count = i;
+-					break;
+-				}
+-				PageInfo* info = new PageInfo;
+-				info->page = page;
+-				fBuffer[i] = (phys_addr_t)page->physical_page_number
+-					>> (PAGE_SHIFT - VIRTIO_BALLOON_PFN_SHIFT);
+-				fPages.Add(info);
+-			}
+-			fEntry.size = count * sizeof(uint32);
+-			fActualSize += count;
+-		} else {
+-			int32 count = min_c(PAGES_COUNT, fActualSize - fDesiredSize);
+-			TRACE("freeing %" B_PRIu32 " pages\n", count);
+-			queue = fVirtioQueues[1];
+-
+-			for (int i = 0; i < count; i++) {
+-				PageInfo* info = fPages.RemoveHead();
+-				if (info == NULL) {
+-					TRACE("remove failed\n");
+-					count = i;
+-					break;
+-				}
+-				vm_page* page = info->page;
+-				fBuffer[i] = (phys_addr_t)page->physical_page_number
+-					>> (PAGE_SHIFT - VIRTIO_BALLOON_PFN_SHIFT);
+-				vm_page_free(NULL, page);
+-			}
+-			fEntry.size = count * sizeof(uint32);
+-			fActualSize -= count;
+-		}
+-
+-		ConditionVariableEntry queueConditionEntry;
+-		fQueueCondition.Add(&queueConditionEntry);
+-
+-		// alloc or release
+-		TRACE("queue request\n");
+-		status_t result = fVirtio->queue_request(queue, &fEntry, NULL, NULL);
+-		if (result != B_OK) {
+-			ERROR("queueing failed (%s)\n", strerror(result));
+-			return result;
+-		}
+-
+-		while (!fVirtio->queue_dequeue(queue, NULL, NULL)) {
+-			TRACE("wait for response\n");
+-			queueConditionEntry.Wait(B_CAN_INTERRUPT);
+-		}
+-
+-		TRACE("update size\n");
+-		_UpdateSize();
+-	}
+-
+-	return 0;
+-}
+-
+-
+-void
+-VirtioBalloonDevice::_ConfigCallback(void* driverCookie)
+-{
+-	CALLED();
+-	VirtioBalloonDevice* device = (VirtioBalloonDevice*)driverCookie;
+-
+-	SpinLocker locker(device->fInterruptLock);
+-	device->fConfigCondition.NotifyAll();
+-}
+-
+-
+-void
+-VirtioBalloonDevice::_QueueCallback(void* driverCookie, void* cookie)
+-{
+-	CALLED();
+-	VirtioBalloonDevice* device = (VirtioBalloonDevice*)driverCookie;
+-
+-	SpinLocker locker(device->fInterruptLock);
+-	device->fQueueCondition.NotifyAll();
+-}
+-
+-
+-uint32
+-VirtioBalloonDevice::_DesiredSize()
+-{
+-	CALLED();
+-	uint32 desiredSize;
+-
+-	status_t status = fVirtio->read_device_config(fVirtioDevice,
+-		offsetof(struct virtio_balloon_config, num_pages), &desiredSize, sizeof(desiredSize));
+-	if (status != B_OK)
+-		return 0;
+-
+-	return B_LENDIAN_TO_HOST_INT32(desiredSize);
+-}
+-
+-
+-status_t
+-VirtioBalloonDevice::_UpdateSize()
+-{
+-	CALLED();
+-	TRACE("_UpdateSize %u\n", fActualSize);
+-	uint32 actualSize = B_HOST_TO_LENDIAN_INT32(fActualSize);
+-	return fVirtio->write_device_config(fVirtioDevice,
+-		offsetof(struct virtio_balloon_config, actual), &actualSize, sizeof(actualSize));
+-}
+diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioModule.cpp b/src/add-ons/kernel/bus_managers/virtio/VirtioModule.cpp
+index 310e85ea..2e6c68c0 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/VirtioModule.cpp
++++ b/src/add-ons/kernel/bus_managers/virtio/VirtioModule.cpp
+@@ -329,15 +329,9 @@ module_dependency module_dependencies[] = {
+ };
+ 
+ 
+-extern struct driver_module_info sVirtioBalloonDriver;
+-extern struct driver_module_info sVirtioBalloonDeviceInterface;
+-
+-
+ module_info *modules[] = {
+ 	(module_info *)&virtio_for_controller_module,
+ 	(module_info *)&virtio_device_module,
+-	(module_info *)&sVirtioBalloonDriver,
+-	(module_info *)&sVirtioBalloonDeviceInterface,
+ 	NULL
+ };
+ 
+diff --git a/src/add-ons/kernel/busses/virtio/Jamfile b/src/add-ons/kernel/busses/virtio/Jamfile
+index 4aea4954..5df1373e 100644
+--- a/src/add-ons/kernel/busses/virtio/Jamfile
++++ b/src/add-ons/kernel/busses/virtio/Jamfile
+@@ -2,3 +2,4 @@ SubDir HAIKU_TOP src add-ons kernel busses virtio ;
+ 
+ SubInclude HAIKU_TOP src add-ons kernel busses virtio virtio_mmio ;
+ SubInclude HAIKU_TOP src add-ons kernel busses virtio virtio_pci ;
++SubInclude HAIKU_TOP src add-ons kernel busses virtio virtio_balloon ;
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/Jamfile b/src/add-ons/kernel/busses/virtio/virtio_balloon/Jamfile
+new file mode 100644
+index 00000000..4373d728
+--- /dev/null
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/Jamfile
+@@ -0,0 +1,9 @@
++SubDir HAIKU_TOP src add-ons kernel busses virtio virtio_balloon ;
++
++UsePrivateHeaders virtio ;
++UsePrivateKernelHeaders ;
++
++KernelAddon virtio_balloon :
++	virtio_balloon.cpp
++	VirtioBalloonDevice.cpp
++	;
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
+new file mode 100644
+index 00000000..3234b779
+--- /dev/null
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
+@@ -0,0 +1,433 @@
++/*
++ * Copyright 2018, Jérôme Duval, jerome.duval@gmail.com.
++ * Copyright 2026, RENKU arm64.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "VirtioBalloonPrivate.h"
++
++#include <new>
++#include <stdlib.h>
++#include <string.h>
++
++#include <ByteOrder.h>
++#include <KernelExport.h>
++#include <OS.h>
++#include <util/AutoLock.h>
++
++#include "virtio_balloon.h"
++
++
++// Free page reporting: free memory is handed back to the host in runs of
++// this many pages (2 MiB, aligned to that: a whole number of the host's
++// pages, 16 KiB on Apple Silicon, which is the least the host takes)...
++static const page_num_t kReportRunPages = 512;
++// ...up to this many runs a request (QEMU's reporting queue has 32 entries)
++static const size_t kReportRuns = 32;
++// keeping this much unused for RenkuOS itself (128 MiB)
++static const page_num_t kReportReserve = 32768;
++// once free memory grew by this much since the last pass (64 MiB)
++static const page_num_t kReportAgainAfter = 16384;
++// looked at this often (and after the host changes the balloon's size)
++static const bigtime_t kReportInterval = 10000000;
++
++
++const char*
++get_feature_name(uint64 feature)
++{
++	switch (feature) {
++		case VIRTIO_BALLOON_F_MUST_TELL_HOST:
++			return "must tell host";
++		case VIRTIO_BALLOON_F_STATS_VQ:
++			return "stats vq";
++		case VIRTIO_BALLOON_F_DEFLATE_ON_OOM:
++			return "deflate on oom";
++		case VIRTIO_BALLOON_F_REPORTING:
++			return "free page reporting";
++	}
++	return NULL;
++}
++
++
++VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
++	:
++	fNode(node),
++	fVirtio(NULL),
++	fVirtioDevice(NULL),
++	fStatus(B_NO_INIT),
++	fFeatures(0),
++	fQueueCount(2),
++	fBuffer(NULL),
++	fArea(-1),
++	fThread(-1),
++	fActualSize(0),
++	fUnusedAfterReport(0),
++	fReported(false),
++	fRunning(true)
++{
++	CALLED();
++
++	B_INITIALIZE_SPINLOCK(&fInterruptLock);
++	fQueueCondition.Init(this, "virtio balloon transfer");
++	fConfigCondition.Init(this, "virtio balloon config");
++
++	fArea = create_area("virtio_balloon buffer", (void**)&fBuffer, B_ANY_KERNEL_ADDRESS,
++		B_PAGE_SIZE, B_CONTIGUOUS, B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
++
++	if (fArea < B_OK) {
++		fStatus = fArea;
++		ERROR("Failed to allocate buffer for virtio balloon: (%s)\n", strerror(fStatus));
++		return;
++	}
++
++	fStatus = get_memory_map(fBuffer, B_PAGE_SIZE, &fEntry, 1);
++	if (fStatus < B_OK) {
++		delete_area(fArea);
++		fArea = -1;
++		ERROR("Failed to map the memory: (%s)\n", strerror(fStatus));
++		return;
++	}
++
++	// get the Virtio device from our parent's parent
++	device_node* parent = gDeviceManager->get_parent_node(node);
++	device_node* virtioParent = gDeviceManager->get_parent_node(parent);
++	gDeviceManager->put_node(parent);
++
++	gDeviceManager->get_driver(virtioParent, (driver_module_info**)&fVirtio,
++		(void**)&fVirtioDevice);
++	gDeviceManager->put_node(virtioParent);
++
++	fVirtio->negotiate_features(fVirtioDevice,
++		VIRTIO_BALLOON_F_MUST_TELL_HOST | VIRTIO_BALLOON_F_REPORTING,
++		&fFeatures, &get_feature_name);
++
++	// The reporting queue comes after inflate, deflate and statistics: QEMU
++	// always has the statistics queue, whether that was negotiated or not,
++	// and a free page hinting one only when that was (never here).
++	if ((fFeatures & VIRTIO_BALLOON_F_REPORTING) != 0)
++		fQueueCount = 4;
++
++	fStatus = fVirtio->alloc_queues(fVirtioDevice, fQueueCount, fVirtioQueues, NULL);
++	if (fStatus != B_OK) {
++		ERROR("queue allocation failed (%s)\n", strerror(fStatus));
++		return;
++	}
++
++	fStatus = fVirtio->setup_interrupt(fVirtioDevice, _ConfigCallback, this);
++	if (fStatus != B_OK) {
++		ERROR("interrupt setup failed (%s)\n", strerror(fStatus));
++		return;
++	}
++
++	for (uint32 i = 0; i < fQueueCount; i++) {
++		if (i == 2)
++			continue;
++				// statistics: never used
++		fStatus = fVirtio->queue_setup_interrupt(fVirtioQueues[i], _QueueCallback,
++			fVirtioQueues[i]);
++		if (fStatus != B_OK) {
++			ERROR("queue interrupt setup failed (%s)\n", strerror(fStatus));
++			return;
++		}
++	}
++
++	fThread = spawn_kernel_thread(&_ThreadEntry, "virtio balloon thread",
++		B_LOW_PRIORITY, this);
++	if (fThread < 0) {
++		fStatus = fThread;
++		return;
++	}
++	resume_thread(fThread);
++}
++
++
++VirtioBalloonDevice::~VirtioBalloonDevice()
++{
++	fRunning = false;
++	if (fThread >= 0) {
++		{
++			SpinLocker locker(fInterruptLock);
++			fConfigCondition.NotifyAll();
++		}
++		int32 result;
++		wait_for_thread(fThread, &result);
++		fThread = -1;
++	}
++
++	if (fArea != -1)
++		delete_area(fArea);
++}
++
++
++status_t
++VirtioBalloonDevice::InitCheck()
++{
++	return fStatus;
++}
++
++
++int32
++VirtioBalloonDevice::_ThreadEntry(void* data)
++{
++	VirtioBalloonDevice* device = (VirtioBalloonDevice*)data;
++	return device->_Thread();
++}
++
++
++int32
++VirtioBalloonDevice::_Thread()
++{
++	CALLED();
++
++	while (fRunning) {
++		// Waits first, so that a boot is over before free memory is
++		// looked at; a config change (the host asking for another balloon
++		// size) ends the wait early. One that comes while not waiting is
++		// seen at the next round.
++		ConditionVariableEntry configConditionEntry;
++		fConfigCondition.Add(&configConditionEntry);
++		configConditionEntry.Wait(B_RELATIVE_TIMEOUT | B_CAN_INTERRUPT,
++			kReportInterval);
++		if (!fRunning)
++			break;
++
++		uint32 desiredSize;
++		while (fRunning && (desiredSize = _DesiredSize()) != fActualSize) {
++			uint32 before = fActualSize;
++			if (desiredSize > fActualSize)
++				_Inflate(min_c(PAGES_COUNT, desiredSize - fActualSize));
++			else
++				_Deflate(min_c(PAGES_COUNT, fActualSize - desiredSize));
++			if (fActualSize == before)
++				break;
++					// no memory to give now: again at the next round
++		}
++
++		if (fRunning && (fFeatures & VIRTIO_BALLOON_F_REPORTING) != 0)
++			_ReportFreePages();
++	}
++
++	return 0;
++}
++
++
++void
++VirtioBalloonDevice::_Inflate(uint32 count)
++{
++	// Only memory that is there to spare: never wait for it, and leave
++	// RenkuOS its reserve. The host asks again with the next change.
++	vm_page_reservation reservation;
++	while (count > 0
++		&& !vm_page_try_reserve_pages(&reservation, count, VM_PRIORITY_USER))
++		count /= 2;
++	if (count == 0)
++		return;
++
++	for (uint32 i = 0; i < count; i++) {
++		vm_page* page = vm_page_allocate_page(&reservation, PAGE_STATE_WIRED);
++		PageInfo* info = new(std::nothrow) PageInfo;
++		if (page == NULL || info == NULL) {
++			if (page != NULL)
++				vm_page_free(NULL, page);
++			count = i;
++			break;
++		}
++		info->page = page;
++		fBuffer[i] = (phys_addr_t)page->physical_page_number
++			>> (PAGE_SHIFT - VIRTIO_BALLOON_PFN_SHIFT);
++		fPages.Add(info);
++	}
++	vm_page_unreserve_pages(&reservation);
++	if (count == 0)
++		return;
++
++	physical_entry entry = fEntry;
++	entry.size = count * sizeof(uint32);
++	if (_Transfer(fVirtioQueues[0], &entry, 1, 0) != B_OK) {
++		// the host never had them: RenkuOS's again
++		for (uint32 i = 0; i < count; i++) {
++			PageInfo* info = fPages.RemoveTail();
++			vm_page_free(NULL, info->page);
++			delete info;
++		}
++		return;
++	}
++	fActualSize += count;
++	_UpdateSize();
++}
++
++
++void
++VirtioBalloonDevice::_Deflate(uint32 count)
++{
++	PageInfoList pages;
++	uint32 i = 0;
++	for (; i < count; i++) {
++		PageInfo* info = fPages.RemoveHead();
++		if (info == NULL)
++			break;
++		fBuffer[i] = (phys_addr_t)info->page->physical_page_number
++			>> (PAGE_SHIFT - VIRTIO_BALLOON_PFN_SHIFT);
++		pages.Add(info);
++	}
++	count = i;
++	if (count == 0)
++		return;
++
++	// told before the pages are used again (MUST_TELL_HOST)
++	physical_entry entry = fEntry;
++	entry.size = count * sizeof(uint32);
++	if (_Transfer(fVirtioQueues[1], &entry, 1, 0) != B_OK) {
++		while (PageInfo* info = pages.RemoveHead())
++			fPages.Add(info);
++		return;
++	}
++	while (PageInfo* info = pages.RemoveHead()) {
++		vm_page_free(NULL, info->page);
++		delete info;
++	}
++	fActualSize -= count;
++	_UpdateSize();
++}
++
++
++/*!	Free page reporting: hands the host the memory RenkuOS has no use for
++	right now, so that it can be taken back from QEMU (a VM that once used
++	a lot of memory otherwise keeps all of it from the host for good). The
++	pages are taken out of the free lists a run at a time, cleared, told to
++	the host, and given back as cleared pages: whatever the host does with
++	them they read as zeros, and the page scrubber, which clears free pages
++	in the background, has nothing to do on them (it would bring them back).
++	Done again only once free memory grew by kReportAgainAfter.
++*/
++void
++VirtioBalloonDevice::_ReportFreePages()
++{
++	page_num_t unused = vm_page_num_unused_pages();
++	if (fReported && unused < fUnusedAfterReport + kReportAgainAfter) {
++		if (unused < fUnusedAfterReport)
++			fUnusedAfterReport = unused;
++				// used since: growing from here is what counts
++		return;
++	}
++
++	physical_address_restrictions restrictions = {};
++	restrictions.alignment = kReportRunPages * B_PAGE_SIZE;
++
++	vm_page* runs[kReportRuns];
++	physical_entry entries[kReportRuns];
++	bool more = true;
++	while (more && fRunning) {
++		size_t count = 0;
++		while (count < kReportRuns) {
++			if (vm_page_num_unused_pages() < kReportReserve + kReportRunPages) {
++				more = false;
++				break;
++			}
++			vm_page* first = vm_page_allocate_page_run(
++				PAGE_STATE_WIRED | VM_PAGE_ALLOC_CLEAR, kReportRunPages,
++				&restrictions, VM_PRIORITY_USER);
++			if (first == NULL) {
++				more = false;
++				break;
++			}
++			runs[count] = first;
++			entries[count].address
++				= (phys_addr_t)first->physical_page_number * B_PAGE_SIZE;
++			entries[count].size = kReportRunPages * B_PAGE_SIZE;
++			restrictions.low_address = entries[count].address
++				+ entries[count].size;
++			count++;
++		}
++		if (count == 0)
++			break;
++
++		bool told = _Transfer(fVirtioQueues[3], entries, 0, count) == B_OK;
++		for (size_t i = 0; i < count; i++) {
++			for (page_num_t j = 0; j < kReportRunPages; j++) {
++				// the host cleared or kept them; both read as zeros
++				// (VM_PAGE_ALLOC_CLEAR), unless not told at all
++				if (told)
++					vm_page_free_cleared(runs[i] + j);
++				else
++					vm_page_free(NULL, runs[i] + j);
++			}
++		}
++		if (!told)
++			break;
++	}
++
++	fUnusedAfterReport = vm_page_num_unused_pages();
++	fReported = true;
++}
++
++
++status_t
++VirtioBalloonDevice::_Transfer(::virtio_queue queue,
++	const physical_entry* entries, size_t readCount, size_t writtenCount)
++{
++	ConditionVariableEntry queueConditionEntry;
++	fQueueCondition.Add(&queueConditionEntry);
++
++	status_t result = fVirtio->queue_request_v(queue, entries, readCount,
++		writtenCount, NULL);
++	if (result != B_OK) {
++		ERROR("queueing failed (%s)\n", strerror(result));
++		return result;
++	}
++
++	while (!fVirtio->queue_dequeue(queue, NULL, NULL)) {
++		queueConditionEntry.Wait(B_RELATIVE_TIMEOUT, 1000000);
++		fQueueCondition.Add(&queueConditionEntry);
++	}
++	return B_OK;
++}
++
++
++void
++VirtioBalloonDevice::_ConfigCallback(void* driverCookie)
++{
++	CALLED();
++	VirtioBalloonDevice* device = (VirtioBalloonDevice*)driverCookie;
++
++	SpinLocker locker(device->fInterruptLock);
++	device->fConfigCondition.NotifyAll();
++}
++
++
++void
++VirtioBalloonDevice::_QueueCallback(void* driverCookie, void* cookie)
++{
++	CALLED();
++	VirtioBalloonDevice* device = (VirtioBalloonDevice*)driverCookie;
++
++	SpinLocker locker(device->fInterruptLock);
++	device->fQueueCondition.NotifyAll();
++}
++
++
++uint32
++VirtioBalloonDevice::_DesiredSize()
++{
++	CALLED();
++	uint32 desiredSize;
++
++	status_t status = fVirtio->read_device_config(fVirtioDevice,
++		offsetof(struct virtio_balloon_config, num_pages), &desiredSize, sizeof(desiredSize));
++	if (status != B_OK)
++		return fActualSize;
++
++	return B_LENDIAN_TO_HOST_INT32(desiredSize);
++}
++
++
++status_t
++VirtioBalloonDevice::_UpdateSize()
++{
++	CALLED();
++	TRACE("_UpdateSize %u\n", fActualSize);
++	uint32 actualSize = B_HOST_TO_LENDIAN_INT32(fActualSize);
++	return fVirtio->write_device_config(fVirtioDevice,
++		offsetof(struct virtio_balloon_config, actual), &actualSize, sizeof(actualSize));
++}
+diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
+similarity index 77%
+rename from src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h
+rename to src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
+index 15599b6a..df0e3aa4 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/VirtioBalloonPrivate.h
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
+@@ -18,7 +18,7 @@
+ #else
+ #	define TRACE(x...) ;
+ #endif
+-#define ERROR(x...)			dprintf("\33[33mvirtio_rng:\33[0m " x)
++#define ERROR(x...)			dprintf("\33[33mvirtio_balloon:\33[0m " x)
+ #define CALLED() 			TRACE("CALLED %s\n", __PRETTY_FUNCTION__)
+ 
+ 
+@@ -52,6 +52,13 @@ private:
+ 	static	int32				_ThreadEntry(void *data);
+ 			int32				_Thread();
+ 
++			void				_Inflate(uint32 count);
++			void				_Deflate(uint32 count);
++			void				_ReportFreePages();
++			status_t			_Transfer(::virtio_queue queue,
++									const physical_entry* entries,
++									size_t readCount, size_t writtenCount);
++
+ 			uint32				_DesiredSize();
+ 			status_t			_UpdateSize();
+ 
+@@ -62,20 +69,23 @@ private:
+ 
+ 			status_t			fStatus;
+ 			uint64				fFeatures;
+-			::virtio_queue		fVirtioQueues[2];
++			::virtio_queue		fVirtioQueues[4];
++			uint32				fQueueCount;
+ 
+ 			physical_entry 		fEntry;
+ 			uint32*				fBuffer;
+ 			area_id				fArea;
+ 
+ 			thread_id			fThread;
+-			uint32				fDesiredSize;
+ 			uint32				fActualSize;
+ 
++			page_num_t			fUnusedAfterReport;
++			bool				fReported;
++
+ 			spinlock			fInterruptLock;
+ 			ConditionVariable	fQueueCondition;
+ 			ConditionVariable	fConfigCondition;
+-			bool				fRunning;
++	volatile bool				fRunning;
+ 
+ 			PageInfoList		fPages;
+ };
+diff --git a/src/add-ons/kernel/bus_managers/virtio/virtio_balloon.cpp b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.cpp
+similarity index 79%
+rename from src/add-ons/kernel/bus_managers/virtio/virtio_balloon.cpp
+rename to src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.cpp
+index 519faf21..d5bcb84d 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/virtio_balloon.cpp
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.cpp
+@@ -13,11 +13,15 @@
+ 
+ #define VIRTIO_BALLOON_CONTROLLER_PRETTY_NAME "Virtio Balloon Device"
+ 
+-#define VIRTIO_BALLOON_DRIVER_MODULE_NAME "drivers/misc/virtio_balloon/driver_v1"
+-#define VIRTIO_BALLOON_DEVICE_MODULE_NAME "drivers/misc/virtio_balloon/device_v1"
++// A module of its own, in busses/virtio: the device manager looks for the
++// driver of a virtio device there and never in the virtio bus manager, which
++// this used to be part of (as drivers/misc/virtio_balloon, a path nothing
++// was ever installed at), so a balloon device never had a driver.
++#define VIRTIO_BALLOON_DRIVER_MODULE_NAME "busses/virtio/virtio_balloon/driver_v1"
++#define VIRTIO_BALLOON_DEVICE_MODULE_NAME "busses/virtio/virtio_balloon/device_v1"
+ 
+ 
+-extern device_manager_info *gDeviceManager;
++device_manager_info *gDeviceManager;
+ 
+ 
+ //	#pragma mark - Device module interface
+@@ -165,3 +169,15 @@ driver_module_info sVirtioBalloonDriver = {
+ 	NULL,	// device_removed
+ };
+ 
++
++module_dependency module_dependencies[] = {
++	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info **)&gDeviceManager },
++	{}
++};
++
++
++module_info *modules[] = {
++	(module_info *)&sVirtioBalloonDriver,
++	(module_info *)&sVirtioBalloonDeviceInterface,
++	NULL
++};
+diff --git a/src/add-ons/kernel/bus_managers/virtio/virtio_balloon.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
+similarity index 95%
+rename from src/add-ons/kernel/bus_managers/virtio/virtio_balloon.h
+rename to src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
+index b871dfb0..93d1da7d 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/virtio_balloon.h
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
+@@ -36,6 +36,8 @@
+ /* Feature bits. */
+ #define VIRTIO_BALLOON_F_MUST_TELL_HOST	0x1 /* Tell before reclaiming pages */
+ #define VIRTIO_BALLOON_F_STATS_VQ	0x2 /* Memory stats virtqueue */
++#define VIRTIO_BALLOON_F_DEFLATE_ON_OOM	0x4 /* Deflate balloon on OOM */
++#define VIRTIO_BALLOON_F_REPORTING	0x20 /* Free page reporting */
+ 
+ /* Size of a PFN in the balloon interface. */
+ #define VIRTIO_BALLOON_PFN_SHIFT 12
+diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
+index 6541b88b..4cdf4da1 100644
+--- a/src/system/kernel/vm/vm_page.cpp
++++ b/src/system/kernel/vm/vm_page.cpp
+@@ -3186,6 +3186,23 @@ vm_page_free_etc(VMCache* cache, vm_page* page,
+ }
+ 
+ 
++/*!	Frees a page known to read as all zeros into the queue of cleared pages,
++	which the page scrubber leaves alone: virtio_balloon's free page
++	reporting gives its pages back this way, since clearing them again would
++	take back from the host the memory it was just handed.
++*/
++void
++vm_page_free_cleared(vm_page* page)
++{
++	PAGE_ASSERT(page, page->State() != PAGE_STATE_FREE
++		&& page->State() != PAGE_STATE_CLEAR);
++	PAGE_ASSERT(page, page->State() != PAGE_STATE_MODIFIED);
++
++	free_page(page, true);
++	unreserve_pages(1);
++}
++
++
+ void
+ vm_page_set_state(vm_page *page, int pageState)
+ {

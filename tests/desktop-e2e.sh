@@ -82,6 +82,12 @@ export RENKU_CUPS_SOCKET="$E2E_DIR/cups.sock" RENKU_PRINTERS_LIST="$E2E_DIR/prin
 printf '# renku printers\ne2e_queue\tE2E Printer\t1\n' > "$RENKU_PRINTERS_LIST"
 python3 -I "$DIR/tests/cups-standin.py" "$RENKU_CUPS_SOCKET" "$E2E_DIR" &
 CUPS_STANDIN=$!
+# Files from the guest's "To Mac" folder, and notifications, land here
+# instead of in ~/Downloads and Notification Center (0058)
+export RENKU_TO_MAC_DIR="$E2E_DIR/to-mac" RENKU_NOTIFY_CMD="$E2E_DIR/notify.sh"
+mkdir -p "$RENKU_TO_MAC_DIR"
+printf '#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$1" "$2" "$3" >> "%s/notifications"\n' "$E2E_DIR" > "$RENKU_NOTIFY_CMD"
+chmod +x "$RENKU_NOTIFY_CMD"
 ARGS=(--live --headless)
 [ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)
 OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
@@ -188,6 +194,30 @@ def send(obj):
 send({"execute": "qmp_capabilities"})
 args = {"filename": sys.argv[3]} if command == "screendump" else {}
 reply = send({"execute": command, "arguments": args})
+sys.exit(0 if "return" in reply else 1)
+PY
+}
+
+# QMP: one command with JSON arguments; prints what it returns, as JSON.
+qmp_json() {	# $1 = command, $2 = arguments
+	local arguments="${2:-}"
+	[ -n "$arguments" ] || arguments='{}'
+	python3 -I - "$RENKU_QMP" "$1" "$arguments" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+s.connect(sys.argv[1])
+f = s.makefile("rw")
+f.readline()
+def send(obj):
+    f.write(json.dumps(obj) + "\n"); f.flush()
+    while True:
+        reply = json.loads(f.readline())
+        if "return" in reply or "error" in reply:
+            return reply
+send({"execute": "qmp_capabilities"})
+reply = send({"execute": sys.argv[2], "arguments": json.loads(sys.argv[3])})
+print(json.dumps(reply.get("return")))
 sys.exit(0 if "return" in reply else 1)
 PY
 }
@@ -433,12 +463,105 @@ if guest 'test -e /boot/system/add-ons/Print/PDF' 2>/dev/null; then
 		done
 		if grep -aq '%%EOF' "$E2E_DIR"/ipp-*.bin 2>/dev/null; then
 			pass "a printed page reached the Mac's CUPS as a PDF"
+			# drawn, not a picture of the page: glyphs and paths, and the
+			# text (Hangul too) in its text layer
+			if python3 -I - "$E2E_DIR"/ipp-*.bin <<'PY'
+import re, sys, zlib
+data = b"".join(open(name, "rb").read() for name in sys.argv[1:])
+data = data[data.find(b"%PDF"):]
+content = b""
+for stream in re.finditer(rb"stream\n(.*?)\nendstream", data, re.S):
+    try:
+        content += zlib.decompress(stream.group(1))
+    except zlib.error:
+        pass
+wanted = [b"/RenkuText", b"<0052>", b"<D55C>", b" Do", b" c\n"]
+sys.exit(0 if all(w in data + content for w in wanted) else 1)
+PY
+			then
+				pass "the PDF is drawn, its text (Hangul too) searchable"
+			else
+				fail "the PDF has no text layer or no drawing in it"
+			fi
 		else
 			fail "no PDF reached the Mac's CUPS (print-page.log in $E2E_DIR)"
 		fi
 	fi
 else
 	skip_check "no PDF printer driver (0057)"
+fi
+
+# A file put in the Desktop's "To Mac" folder is moved to the Mac (the
+# launcher does it through the share; any image)
+guest 'mkdir -p ~/Desktop/"To Mac" && printf "to the mac\n" > ~/Desktop/"To Mac"/e2e-to-mac.txt' || true
+moved=0
+for i in $(seq 1 30); do
+	if [ "$(cat "$RENKU_TO_MAC_DIR/e2e-to-mac.txt" 2>/dev/null)" = "to the mac" ] \
+		&& ! guest 'test -e ~/Desktop/"To Mac"/e2e-to-mac.txt'; then
+		moved=1
+		break
+	fi
+	sleep 2
+done
+if [ "$moved" = 1 ]; then
+	pass "a file in \"To Mac\" was moved to the Mac"
+else
+	fail "a file in \"To Mac\" did not reach the Mac (launcher.log in $E2E_DIR)"
+fi
+
+# A notification shown in RenkuOS is shown on the Mac too (0058)
+if guest 'grep -qs renku-mac-notifications /boot/system/servers/notification_server'; then
+	guest 'notify --title "E2E" "hello from RenkuOS"' >/dev/null 2>&1 || true
+	for i in $(seq 1 20); do
+		grep -qs '^E2E|hello from RenkuOS|' "$E2E_DIR/notifications" && break
+		sleep 2
+	done
+	if grep -qs '^E2E|hello from RenkuOS|' "$E2E_DIR/notifications"; then
+		pass "a notification reached the Mac"
+	else
+		fail "no notification reached the Mac"
+	fi
+else
+	skip_check "notifications on the Mac (0058)"
+fi
+
+# The trackpad scrolling device listens (0060); what it is sent is the
+# launcher's dylib's, which needs the window
+if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
+	rc=0
+	guest 'curl -s -m 2 telnet://127.0.0.1:2283 </dev/null' >/dev/null 2>&1 || rc=$?
+	if [ "$rc" != 7 ]; then
+		pass "the trackpad scrolling device listens"
+	else
+		fail "nothing listens for trackpad scrolling on port 2283"
+	fi
+else
+	skip_check "trackpad scrolling (0060)"
+fi
+
+# The memory balloon follows a target (0061): down by 256 MB, and back
+if guest 'test -e /boot/system/add-ons/kernel/busses/virtio/virtio_balloon'; then
+	full=$((RENKU_MEM * 1048576))
+	actual() { qmp_json query-balloon | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["actual"])'; }
+	qmp_json balloon "{\"value\": $((full - 268435456))}" >/dev/null || true
+	down=0
+	for i in $(seq 1 30); do
+		[ "$(actual 2>/dev/null || echo "$full")" -le $((full - 268435456)) ] && { down=1; break; }
+		sleep 2
+	done
+	qmp_json balloon "{\"value\": $full}" >/dev/null || true
+	up=0
+	for i in $(seq 1 30); do
+		[ "$(actual 2>/dev/null || echo 0)" -ge "$full" ] && { up=1; break; }
+		sleep 2
+	done
+	if [ "$down" = 1 ] && [ "$up" = 1 ]; then
+		pass "the memory balloon gave 256 MB to the host and took it back"
+	else
+		fail "the memory balloon did not follow its target (down=$down up=$up)"
+	fi
+else
+	skip_check "the memory balloon (0061)"
 fi
 
 # The clock after QEMU was stopped (as the Mac sleeping): the launcher

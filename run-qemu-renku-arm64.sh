@@ -626,7 +626,17 @@ while (my @ready = $select->can_read) {
 RELAY
 	PRINT_FWD=",guestfwd=tcp:10.0.2.100:2282-cmd:cat $RUN_DIR/printers,guestfwd=tcp:10.0.2.100:631-cmd:perl $RUN_DIR/cups-relay.pl $CUPS_SOCKET"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD"
+# Smooth scrolling (arm64-patch 0060): QEMU hands the guest a trackpad's
+# scrolling a whole wheel notch per event; the dylib sends the trackpad's
+# own amounts to renku_scroll (guest port 2283) instead, through a port of
+# the Mac's own picked here. RENKU_SCROLL=0 leaves scrolling to QEMU.
+SCROLL_FWD=""
+SCROLL_PORT=""
+if [ "$HEADLESS" = "0" ] && [ "${RENKU_SCROLL:-1}" = "1" ]; then
+	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
+	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
+fi
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
@@ -840,7 +850,9 @@ else
 	# "Shutting down" above), so it is loaded with RENKU_NOTCH=0 too, its
 	# full-screen part then switched off.
 	NOTCH="$DIR/tools/qemu-notch/libqemu-notch.dylib"
-	[ -f "$NOTCH" ] || "$DIR/tools/qemu-notch/build.sh" >/dev/null \
+	# (built again when qemu-notch.m is newer: a git pull brings new code)
+	{ [ -f "$NOTCH" ] && [ ! "$DIR/tools/qemu-notch/qemu-notch.m" -nt "$NOTCH" ]; } \
+		|| "$DIR/tools/qemu-notch/build.sh" >/dev/null \
 		|| echo "could not build $NOTCH -- full screen will stop below the notch, and closing the window quits QEMU without a clean shutdown" >&2
 	if [ -f "$NOTCH" ] && [ "${RENKU_NOTCH:-1}" != "1" ]; then
 		ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_DISABLE=1 QEMU_GRACEFUL_QMP="$QMP")
@@ -865,6 +877,10 @@ else
 	# which the copy does not need. RENKU_DROP=0 turns it off.
 	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ "${RENKU_DROP:-1}" = "1" ]; then
 		ENV_ARGS+=(QEMU_DROP_URL="$SHARE_BASE/$SHARE_KEY/RenkuOS/Desktop/")
+	fi
+	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$SCROLL_PORT" ]; then
+		ENV_ARGS+=(QEMU_SCROLL_PORT="$SCROLL_PORT")
+		[ -z "${RENKU_SCROLL_POINTS:-}" ] || ENV_ARGS+=(QEMU_SCROLL_POINTS="$RENKU_SCROLL_POINTS")
 	fi
 fi
 
@@ -918,6 +934,17 @@ qemu_args_for() {
 		-device usb-kbd,bus=usb.0 \
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
+	# Memory back to the Mac (arm64-patch 0061): RenkuOS reports the memory
+	# it has no use for through a virtio balloon, and QEMU lets go of it --
+	# for good on a Mac only with the dylib (see "Memory RenkuOS gives back"
+	# in tools/qemu-notch/qemu-notch.m). Without it, a VM that once used 6 GB
+	# kept 6 GB of the Mac's memory until it quit. disable-legacy: no I/O BAR
+	# (an image from before 0051 gets one virtio device wrong with another),
+	# and an image without 0061 leaves the device alone. RENKU_BALLOON=0
+	# leaves it out.
+	if [ "${RENKU_BALLOON:-1}" = "1" ]; then
+		printf '%s\n' -device virtio-balloon-pci,id=balloon0,free-page-reporting=on,disable-legacy=on
+	fi
 	if [ "${#USB_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${USB_ARGS[@]}"
 	fi
@@ -1295,7 +1322,7 @@ CLIP_PID=""
 cleanup() {
 	# (all of it || true: under set -e, one failing command here -- a loop
 	# that already ended -- would turn the exit status into 1)
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID" "${BRIDGE_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	if [ -n "$CLIP_PID" ]; then
@@ -1468,6 +1495,205 @@ if [ "$CLIPBOARD" = "1" ]; then
 	clipboard_sync_loop &
 	CLIP_PID=$!
 	echo "clipboard: syncing with the Mac (ssh key: ${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519})"
+fi
+
+# "To Mac" and notifications (arm64-patch 0058): what is put in the "To Mac"
+# folder on RenkuOS's Desktop is moved to the Mac's Downloads
+# (RENKU_TO_MAC_DIR), and RenkuOS's notifications are shown on the Mac
+# (osascript's "display notification": macOS may ask once whether Script
+# Editor may show them; RENKU_NOTIFY_CMD instead, given title, text and
+# application). Both through renku_webdavd, so with an image from before
+# it nothing happens. RENKU_TO_MAC=0 / RENKU_NOTIFY=0 turn either off.
+BRIDGE_PID=""
+if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ]; then
+	cat > "$RUN_DIR/mac-bridge.pl" <<'BRIDGE'
+# mac-bridge.pl <share URL ending in /> <QEMU pid>
+#
+# Run by run-qemu-renku-arm64.sh for as long as QEMU runs; talks to the
+# guest only through its renku_webdavd share (the home folder):
+#
+#   - "To Mac" on the RenkuOS Desktop: what is put there (a file, or a
+#     folder with all it holds) is moved to the Mac, into RENKU_TO_MAC_DIR
+#     (~/Downloads), once it has stopped growing;
+#   - RenkuOS's notifications: notification_server (0058) writes each one it
+#     shows into ~/config/cache/renku-mac-notifications when that folder
+#     exists (this makes it); each is shown on the Mac with RENKU_NOTIFY_CMD
+#     (title, text, application as its arguments) or, by default, macOS's own
+#     notifications through osascript, then removed.
+#
+# RENKU_TO_MAC=0 / RENKU_NOTIFY=0 leave either out.
+use strict;
+use warnings;
+use HTTP::Tiny;
+
+my ($base, $qemu_pid) = @ARGV;
+my ($base_path) = $base =~ m{^https?://[^/]+(/.*)$};
+my $http = HTTP::Tiny->new(timeout => 30);
+my $to_mac = ($ENV{RENKU_TO_MAC} // '1') ne '0';
+my $notify = ($ENV{RENKU_NOTIFY} // '1') ne '0';
+my $mac_dir = $ENV{RENKU_TO_MAC_DIR} || "$ENV{HOME}/Downloads";
+my $drop = 'Desktop/To%20Mac/';
+my $notes = 'config/cache/renku-mac-notifications/';
+my @notes_parents = ('config/', 'config/cache/');
+$| = 1;
+binmode STDOUT, ':encoding(UTF-8)';
+
+sub unescape { my $s = shift; $s =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; utf8::decode($s); $s }
+sub escape {
+	my $s = shift; utf8::encode($s) if utf8::is_utf8($s);
+	$s =~ s{([^A-Za-z0-9._~\-/])}{sprintf('%%%02X', ord($1))}ge; $s
+}
+
+# PROPFIND depth 1 on a collection: [name, is folder, size, modified] of
+# each entry below it, or undef when it is not there.
+sub list {
+	my ($path) = @_;
+	my $r = $http->request('PROPFIND', "$base$path", { headers => { Depth => '1' } });
+	return undef unless $r->{status} == 207;
+	my @entries;
+	for my $resp ($r->{content} =~ m{<D:response>(.*?)</D:response>}gs) {
+		my ($href) = $resp =~ m{<D:href>([^<]*)</D:href>} or next;
+		my $dir = $resp =~ m{<D:collection\s*/>} ? 1 : 0;
+		$href =~ s{^https?://[^/]+}{};
+		$href =~ s{/$}{};
+		my $self = "$base_path$path";
+		$self =~ s{/$}{};
+		next if unescape($href) eq unescape($self);   # the collection itself
+		my ($name) = $href =~ m{([^/]+)$} or next;
+		$name = unescape($name);
+		my ($size) = $resp =~ m{<D:getcontentlength>(\d+)<} ;
+		my ($mod) = $resp =~ m{<D:getlastmodified>([^<]*)<};
+		push @entries, [$name, $dir, $size // 0, $mod // ''];
+	}
+	return \@entries;
+}
+
+# Everything below a path, as "relative name size modified" lines: what
+# has to stay the same from one look to the next before it is taken.
+sub tree {
+	my ($path, $prefix) = @_;
+	my $entries = list($path) or return undef;
+	my @lines;
+	for my $e (sort { $a->[0] cmp $b->[0] } @$entries) {
+		my ($name, $dir, $size, $mod) = @$e;
+		next if $name =~ /^\./;
+		if ($dir) {
+			push @lines, "$prefix$name/";
+			my $sub = tree($path . escape($name) . '/', "$prefix$name/");
+			return undef unless defined $sub;
+			push @lines, @$sub;
+		} else {
+			push @lines, "$prefix$name $size $mod";
+		}
+	}
+	return \@lines;
+}
+
+# A name in a Mac folder nothing has yet: "a.txt", "a 2.txt", "a 3.txt"
+sub free_name {
+	my ($dir, $name) = @_;
+	return $name unless -e "$dir/$name";
+	my ($stem, $ext) = $name =~ /^(.+?)(\.[^.]*)?$/;
+	$ext //= '';
+	for (my $n = 2; ; $n++) {
+		my $try = "$stem $n$ext";
+		return $try unless -e "$dir/$try";
+	}
+}
+
+sub fetch {
+	my ($path, $dest, $dir) = @_;   # a guest file or folder into a Mac path
+	if ($dir) {
+		my $entries = list("$path/") or return 0;
+		mkdir $dest or return 0;
+		for my $e (@$entries) {
+			next if $e->[0] =~ /^\./;
+			fetch($path . '/' . escape($e->[0]), "$dest/$e->[0]", $e->[1]) or return 0;
+		}
+		return 1;
+	}
+	unlink "$dest.renku-part";
+	my $r = $http->mirror("$base$path", "$dest.renku-part");
+	return 0 unless $r->{success} && rename("$dest.renku-part", $dest);
+	return 1;
+}
+
+sub show_notification {
+	my ($title, $text, $app) = @_;
+	my @cmd;
+	if ($ENV{RENKU_NOTIFY_CMD}) {
+		@cmd = ($ENV{RENKU_NOTIFY_CMD}, $title, $text, $app);
+	} elsif ($^O eq 'darwin') {
+		# the strings as arguments, never as AppleScript source
+		@cmd = ('osascript', '-e', 'on run argv',
+			'-e', 'display notification (item 2 of argv) with title (item 1 of argv) subtitle (item 3 of argv)',
+			'-e', 'end run', $title, $text, $app);
+	} elsif (grep { -x "$_/notify-send" } split /:/, $ENV{PATH} // '') {
+		@cmd = ('notify-send', $title, $text);
+	} else {
+		return 0;
+	}
+	system(@cmd) == 0;
+}
+
+my %seen;      # top-level "To Mac" entry -> its tree when last looked at
+my $made_drop = 0;
+my $made_notes = 0;
+while (kill 0, $qemu_pid) {
+	if ($to_mac) {
+		if (!$made_drop) {
+			my $r = $http->request('MKCOL', "$base$drop");
+			$made_drop = 1 if $r->{status} == 201 || $r->{status} == 405;
+		}
+		my $entries = $made_drop ? list($drop) : undef;
+		my %now;
+		for my $e (@{ $entries // [] }) {
+			my ($name, $dir, $size, $mod) = @$e;
+			next if $name =~ /^\./;
+			my $path = $drop . escape($name);
+			my $state = $dir ? tree("$path/", '') : ["$size $mod"];
+			next unless defined $state;
+			my $key = join("\n", @$state);
+			$now{$name} = $key;
+			# taken once it looked the same twice running (a copy into
+			# the folder has finished) -- an empty folder too
+			next unless defined $seen{$name} && $seen{$name} eq $key;
+			my $dest_name = free_name($mac_dir, $name);
+			if (fetch($path, "$mac_dir/$dest_name", $dir)) {
+				$http->request('DELETE', "$base$path" . ($dir ? '/' : ''));
+				print "to mac:   $name -> $mac_dir/$dest_name\n";
+			} else {
+				system('rm', '-rf', "$mac_dir/$dest_name", "$mac_dir/$dest_name.renku-part");
+				print "to mac:   could not copy $name to $mac_dir (left in To Mac)\n";
+			}
+			delete $now{$name};
+		}
+		%seen = %now;
+	}
+	if ($notify) {
+		if (!$made_notes) {
+			$http->request('MKCOL', "$base$_") for @notes_parents;
+			my $r = $http->request('MKCOL', "$base$notes");
+			$made_notes = 1 if $r->{status} == 201 || $r->{status} == 405;
+		}
+		for my $e (@{ ($made_notes ? list($notes) : undef) // [] }) {
+			my ($name, $dir) = @$e;
+			next if $dir || $name =~ /^\./;
+			my $url = $base . $notes . escape($name);
+			my $r = $http->get($url);
+			$http->request('DELETE', $url);
+			next unless $r->{success};
+			my $body = $r->{content};
+			utf8::decode($body);
+			my ($app, $title, $text) = split /\n/, $body, 3;
+			show_notification($title // '', $text // '', $app // 'RenkuOS');
+		}
+	}
+	sleep 1;
+}
+BRIDGE
+	perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$QEMU_PID" &
+	BRIDGE_PID=$!
 fi
 
 status=0

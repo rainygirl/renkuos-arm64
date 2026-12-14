@@ -1,0 +1,93 @@
+From: RENKU arm64
+Subject: [PATCH] notification_server: hand notifications to the Mac
+
+A notification RenkuOS shows only shows inside its window, where nobody
+looking at another app on the Mac sees it: a download done, a copy
+finished, a mail come in.
+
+src/servers/notification/NotificationWindow.cpp: each notification the
+server shows (not progress ones, which update many times a second) is also
+written to ~/config/cache/renku-mac-notifications as a small file -- its
+app, title and text, a line each -- when that folder exists. The launcher
+(run-qemu-renku-arm64.sh) makes the folder over the share (0047), reads and
+deletes what lands there, and shows each one in the Mac's Notification
+Center. Without the launcher there is no folder and nothing is written.
+The file is written under a dot name and renamed when complete, so the
+launcher never reads one half written.
+
+diff --git a/src/servers/notification/NotificationWindow.cpp b/src/servers/notification/NotificationWindow.cpp
+index 7f3c6df8..83b43368 100644
+--- a/src/servers/notification/NotificationWindow.cpp
++++ b/src/servers/notification/NotificationWindow.cpp
+@@ -30,6 +30,10 @@
+ #include <PropertyInfo.h>
+ #include <Screen.h>
+ 
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
+ #include "AppGroupView.h"
+ #include "AppUsage.h"
+ 
+@@ -83,6 +87,51 @@ is_overlapping(deskbar_location deskbar,
+ }
+ 
+ 
++// Under a launcher that shows RenkuOS's notifications on the host
++// (run-qemu-renku-arm64.sh's mac-bridge.pl), which makes this folder and
++// takes each file out of it: the application, the title and the text of a
++// notification shown here, one file each. Nothing is written without the
++// folder. Progress notifications are left out (one per step).
++static void
++renku_forward_to_host(BNotification* notification)
++{
++	if (notification->Type() == B_PROGRESS_NOTIFICATION)
++		return;
++
++	BPath path;
++	if (find_directory(B_USER_CACHE_DIRECTORY, &path) != B_OK
++		|| path.Append("renku-mac-notifications") != B_OK)
++		return;
++	struct stat st;
++	if (stat(path.Path(), &st) != 0 || !S_ISDIR(st.st_mode))
++		return;
++
++	static int32 sCount = 0;
++	char name[64];
++	snprintf(name, sizeof(name), "%" B_PRIdBIGTIME "-%" B_PRId32,
++		real_time_clock_usecs(), atomic_add(&sCount, 1));
++	BString temporary(path.Path());
++	temporary << "/." << name;
++	BString final(path.Path());
++	final << "/" << name;
++
++	BString application(notification->SourceName());
++	BString title(notification->Title());
++	application.ReplaceAll('\n', ' ');
++	title.ReplaceAll('\n', ' ');
++	BString text;
++	text << application << "\n" << title << "\n" << notification->Content();
++
++	BFile file(temporary.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
++	if (file.InitCheck() != B_OK)
++		return;
++	ssize_t written = file.Write(text.String(), text.Length());
++	file.Unset();
++	if (written != text.Length() || rename(temporary.String(), final.String()) != 0)
++		unlink(temporary.String());
++}
++
++
+ NotificationWindow::NotificationWindow()
+ 	:
+ 	BWindow(BRect(0, 0, -1, -1), B_TRANSLATE_MARK("Notification"),
+@@ -198,6 +247,8 @@ NotificationWindow::MessageReceived(BMessage* message)
+ 				}
+ 
+ 				if (allow) {
++					renku_forward_to_host(notification);
++
+ 					BString groupName(notification->Group());
+ 					appview_t::iterator aIt = fAppViews.find(groupName);
+ 					AppGroupView* group = NULL;

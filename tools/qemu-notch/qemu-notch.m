@@ -57,6 +57,12 @@
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -436,6 +442,120 @@ static void SetUpDropping(void) {
     }];
 }
 
+// Memory RenkuOS gives back. Its virtio balloon driver (arm64-patch 0061)
+// reports the memory it has no use for, and QEMU lets go of it with
+// madvise(MADV_DONTNEED) -- which on macOS keeps the pages, and the memory
+// QEMU takes from the Mac stays as large as it ever was (measured: a
+// gigabyte touched stays a gigabyte of footprint after MADV_DONTNEED or
+// MADV_FREE; after MADV_FREE_REUSABLE, 2 MB). The pages' contents are not
+// relied on afterwards either way (macOS's MADV_DONTNEED never cleared
+// them), so QEMU's MADV_DONTNEED becomes MADV_FREE_REUSABLE here.
+static int RenkuMadvise(void* address, size_t length, int advice) {
+    if (advice == MADV_DONTNEED && madvise(address, length, MADV_FREE_REUSABLE) == 0)
+        return 0;
+    return madvise(address, length, advice);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { const void* replacement; const void* replacee; } gInterposeMadvise
+    = { (const void*)RenkuMadvise, (const void*)madvise };
+
+// Smooth scrolling. QEMU turns every scroll event into one whole wheel
+// notch for the guest, and a trackpad sends dozens of small ones a second:
+// the page jumped in big steps, faster than the fingers. With
+// QEMU_SCROLL_PORT (run-qemu-renku-arm64.sh forwards it to the guest's
+// renku_scroll, arm64-patch 0060), a trackpad's own amounts go there instead,
+// as fractions of a notch (QEMU_SCROLL_POINTS points to one, 40 by default),
+// and RenkuOS scrolls by them. A mouse wheel (no precise deltas) and an
+// image without renku_scroll keep QEMU's notches.
+static int gScrollPort;
+static double gScrollPoints = 40;
+static dispatch_queue_t gScrollQueue;
+static int gScrollFd = -1;                 // on gScrollQueue only
+static atomic_bool gScrollReady;
+static CFAbsoluteTime gScrollTriedAt;      // main thread only
+static IMP gHandleEvent;
+
+static void ScrollConnect(void) {          // on gScrollQueue
+    if (gScrollFd >= 0)
+        return;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET,
+        .sin_port = htons(gScrollPort), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+        close(fd);
+        return;
+    }
+    // QEMU's user network takes any connection at once, then closes it when
+    // nothing in the guest takes it on (an image without renku_scroll):
+    // ready only if it is still open a moment later. Nothing is ever sent
+    // back, so readable means closed.
+    struct pollfd p = { fd, POLLIN, 0 };
+    if (poll(&p, 1, 300) != 0) {
+        close(fd);
+        return;
+    }
+    gScrollFd = fd;
+    atomic_store(&gScrollReady, true);
+}
+
+static void ScrollSend(double dx, double dy) {
+    dispatch_async(gScrollQueue, ^{
+        if (gScrollFd < 0)
+            return;
+        char line[64];
+        int length = snprintf(line, sizeof(line), "%.4f %.4f\n", dx, dy);
+        if (send(gScrollFd, line, length, 0) != length) {
+            close(gScrollFd);
+            gScrollFd = -1;
+            atomic_store(&gScrollReady, false);
+        }
+    });
+}
+
+static bool HandleEvent(id self, SEL _cmd, NSEvent* event) {
+    if (event.type == NSEventTypeScrollWheel && event.hasPreciseScrollingDeltas) {
+        if (atomic_load(&gScrollReady)) {
+            // natural scrolling is in the deltas already; RenkuOS scrolls
+            // down for a positive delta, the Mac's content moves up for a
+            // negative one
+            double dx = -event.scrollingDeltaX / gScrollPoints;
+            double dy = -event.scrollingDeltaY / gScrollPoints;
+            if (dx != 0 || dy != 0)
+                ScrollSend(dx == 0 ? 0 : dx, dy == 0 ? 0 : dy);   // no "-0"
+            return true;
+        }
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - gScrollTriedAt > 2) {
+            gScrollTriedAt = now;
+            dispatch_async(gScrollQueue, ^{ ScrollConnect(); });
+        }
+    }
+    return ((bool (*)(id, SEL, NSEvent*))gHandleEvent)(self, _cmd, event);
+}
+
+static void SetUpScrolling(void) {
+    const char* port = getenv("QEMU_SCROLL_PORT");
+    if (port == NULL || atoi(port) <= 0)
+        return;
+    const char* points = getenv("QEMU_SCROLL_POINTS");
+    if (points != NULL && atof(points) > 0)
+        gScrollPoints = atof(points);
+    Class view = objc_getClass("QemuCocoaView");
+    Method handle = view ? class_getInstanceMethod(view, @selector(handleEvent:)) : NULL;
+    if (handle == NULL) {
+        fprintf(stderr, "qemu-notch: no -[QemuCocoaView handleEvent:], scrolling stays QEMU's\n");
+        return;
+    }
+    gScrollPort = atoi(port);
+    gScrollQueue = dispatch_queue_create("qemu-notch scroll", DISPATCH_QUEUE_SERIAL);
+    gHandleEvent = method_setImplementation(handle, (IMP)HandleEvent);
+}
+
 __attribute__((constructor)) static void Init(void) {
     gNoNap = [[NSProcessInfo processInfo]
         beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
@@ -451,6 +571,7 @@ __attribute__((constructor)) static void Init(void) {
         fprintf(stderr, "qemu-notch: no -[QemuCocoaAppController applicationShouldTerminate:]\n");
 
     SetUpDropping();
+    SetUpScrolling();
 
     const char* disable = getenv("QEMU_NOTCH_DISABLE");
     if (disable != NULL && strcmp(disable, "1") == 0)

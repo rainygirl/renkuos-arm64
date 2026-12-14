@@ -169,6 +169,14 @@ RenkuOS's Desktop, through the share (not the Mac's mount of it, which this
 does not need); a name already there gets " 2" and so on. Symbolic links are
 left out. `RENKU_DROP=0` turns it off.
 
+## Files to the Mac
+
+The other way round: whatever is put in the "To Mac" folder on RenkuOS's
+Desktop -- a file, or a folder with everything in it -- is moved to the
+Mac's Downloads folder once it has stopped changing, and taken out of "To
+Mac" (a name already there gets " 2" and so on). `RENKU_TO_MAC_DIR` is
+another folder to move them to, `RENKU_TO_MAC=0` turns it off.
+
 ## USB devices
 
 `RENKU_USB` hands USB devices of the Mac to RenkuOS, by vendor:product;
@@ -189,9 +197,19 @@ The Mac's printers are RenkuOS's printers: at every boot the launcher hands
 RenkuOS the list from the Mac's CUPS, and each printer is set up there as it
 is named on the Mac, the Mac's default as the default (`0057`). A page goes
 to the Mac's CUPS as a PDF -- the one format macOS prints on every printer
--- from a driver of this port's own (each page an image, so text in the PDF
-is not selectable). Print To File makes a PDF in RenkuOS itself.
+-- from a driver of this port's own, which writes the page's drawing as it
+is, not a picture of it: sharp at any size, its text (Hangul too) can be
+searched and copied. Print To File makes a PDF in RenkuOS itself.
 `RENKU_PRINTERS=0` leaves the printers in RenkuOS as they are.
+
+## Notifications
+
+RenkuOS's notifications -- a download done, a copy finished -- show in the
+Mac's Notification Center too (`0058`; progress ones stay in RenkuOS). The
+first one may make macOS ask whether the Terminal (or whatever starts the
+launcher) may show notifications. `RENKU_NOTIFY=0` turns it off,
+`RENKU_NOTIFY_CMD` is a command to run instead, given the title, the text
+and the app.
 
 ## Microphone
 
@@ -279,6 +297,22 @@ it).
 Resizing the QEMU window resizes RenkuOS's screen to match, a second after
 the window stops changing (`0050`); full screen stays at the panel's own
 resolution. The UI scale setting in Screen applies to it.
+
+## Trackpad scrolling
+
+Two-finger scrolling on a Mac trackpad scrolls RenkuOS smoothly, by as
+little as the fingers moved (`0060`), where QEMU alone turns every scroll
+event into a whole three-line step. A mouse wheel scrolls as before.
+`RENKU_SCROLL_POINTS` is how many points of trackpad movement make one
+step (40), `RENKU_SCROLL=0` turns it off.
+
+## Memory
+
+Memory RenkuOS no longer uses goes back to the Mac (`0061`): QEMU otherwise
+holds on to everything the guest ever touched, so a guest that once used 3
+GB kept 3 GB of the Mac's memory until it shut down. Free memory is handed
+back in the background, a few seconds after a program frees it; Activity
+Monitor shows QEMU's memory go down. `RENKU_BALLOON=0` leaves it out.
 
 ## Shutting down
 

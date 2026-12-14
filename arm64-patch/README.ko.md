@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0057
+### 오디오 너머: 0005-0061
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -117,7 +117,11 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0054-virtio-block-discard` | 홈 디스크(`0048`)는 `discard=unmap`으로 붙지만 `virtio_block`이 discard를 받지 않아서(BFS와 `fstrim`은 `B_TRIM_DEVICE`를 지원하는데 드라이버가 `B_DEV_INVALID_IOCTL`로 답함) 디스크 파일이 커지기만 했습니다. 이제 드라이버가 `VIRTIO_BLK_F_DISCARD`를 협상하고 `B_TRIM_DEVICE`를 `VIRTIO_BLK_T_DISCARD` 요청으로 처리합니다(QEMU에 맞춰 요청마다 범위 하나, discard 정렬로 맞추고 `max_discard_sectors`에서 나눔). `do_io()`는 I/O 스케줄러가 재시도하지 않는 `B_BUSY`를 돌려주는 대신 장치 락을 기다립니다. `data/launch/system` 작업이 부팅마다 한 번 `fstrim /boot/home`을 실행합니다. |
 | `0055-korean-input-method` | 한글이 보이기는 했지만 입력할 수 없었습니다. RENKU Apps의 한글 입력기 `koreanime`(두벌식/세벌식, Deskbar 표시, 한자)이 이미지에 들어갑니다. `arm64-patch/packages`에 vendor만 "Haiku Project"로 바꿔 넣었습니다(`.PackageInfo` 말고는 같음). 1.1.1부터는 첫 선호 언어가 한국어일 때만 스스로를 선택하고, 언어를 바꾸면(Locale 설정) 따라갑니다. 한국어로 바꾸면 바로 선택되고, 다른 언어로 바꾸면 keymap으로 돌아갑니다. 직접 설치하면 post-install 스크립트가 시스템 언어를 한국어로 바꾸는데, `system/settings/koreanime/keep_locale`이 있어서 이미지에서는 언어를 건드리지 않습니다. |
 | `0056-deskbar-stop-icon-preloader` | 종료할 때 Deskbar가 가끔 `NodePreloader` 스레드에서 double free로 죽었습니다(CI의 TCG에서 한 번 발생). Tracker와 Deskbar가 둘 다 시작하는 이 스레드는 실행 10초 뒤 앱과 설정의 아이콘과 번역된 이름을 미리 읽어 둡니다. Tracker는 `Quit()`에서 이 스레드를 지우며 끝나기를 기다리지만 Deskbar는 그러지 않아서, `exit()`가 libbe의 정적 MIME 데이터베이스 위치 객체를 스레드가 쓰는 도중에 해제했습니다. `StopIconPreloader()`(libtracker)가 Tracker와 같은 일을 하고 Deskbar 소멸자가 이를 부릅니다. 스레드는 항목 사이마다 종료 요청을 확인하고, Tracker가 없을 때 잠금을 쥔 채 끝나지 않습니다. |
-| `0057-print-to-mac` | 이미지에는 인쇄 기능이 전혀 없었습니다(`@minimum`이 `print_server`, Printers, 모든 드라이버와 전송 방식을 뺌). IPP, Print To File과 함께 이 포트의 자체 드라이버 `PDF`(MIT)를 넣었습니다. 최근 macOS는 PostScript 프린터가 아니면 PostScript를 받지 않지만, CUPS는 모든 프린터에서 PDF를 받습니다. 기존의 유일한 Haiku PDF 드라이버인 HaikuArchives의 PDFWriter는 PDFlib Lite 5.0.3에 기반하는데, 그 라이선스는 OS 전체를 "통합 제품"으로 보고 몇 가지 예외 말고는 상업 라이선스를 요구합니다. 각 페이지는 libprint가 150/300/600 dpi로 그린 것을, 흰색이 아닌 부분만 압축한 RGB 이미지로 담습니다. `data/system/boot/renku-mac-printers`(부팅마다 한 번)는 실행기가 10.0.2.100:2282로 건네는 목록으로 맥의 프린터를 만들고, 10.0.2.100:631의 맥 CUPS로 인쇄합니다(`run-qemu-renku-arm64.sh`의 "Printing" 참고). |
+| `0057-print-to-mac` | 이미지에는 인쇄 기능이 전혀 없었습니다(`@minimum`이 `print_server`, Printers, 모든 드라이버와 전송 방식을 뺌). IPP, Print To File과 함께 이 포트의 자체 드라이버 `PDF`(MIT)를 넣었습니다. 최근 macOS는 PostScript 프린터가 아니면 PostScript를 받지 않지만, CUPS는 모든 프린터에서 PDF를 받습니다. 기존의 유일한 Haiku PDF 드라이버인 HaikuArchives의 PDFWriter는 PDFlib Lite 5.0.3에 기반하는데, 그 라이선스는 OS 전체를 "통합 제품"으로 보고 몇 가지 예외 말고는 상업 라이선스를 요구합니다. 페이지를 그림으로 그리지 않습니다. 인쇄 작업의 BPicture를 재생해 그리기 명령 하나하나를 PDF의 같은 명령으로 옮깁니다. 경로, 투명도를 소프트 마스크로 가진 이미지, 그리고 글자는 글리프 윤곽(글꼴에 없는 글자는 app_server가 대신 쓰는 글꼴에서)으로 그리고 그 위에 보이지 않는 텍스트 층을 얹습니다. 그래서 PDF는 어떤 크기로도 선명하고, 한글을 포함한 글자를 검색하고 복사할 수 있습니다. `ServerFont::GetGlyphShapes()`가 TrueType의 2차 곡선을 잘못된 제어점의 3차 곡선으로 바꾸던 문제(“O”가 팔각형처럼 나옴)도 고쳤습니다. `data/system/boot/renku-mac-printers`(부팅마다 한 번, haiku 패키지의 부팅 스크립트)는 실행기가 10.0.2.100:2282로 건네는 목록으로 맥의 프린터를 만들고, 10.0.2.100:631의 맥 CUPS로 인쇄합니다(`run-qemu-renku-arm64.sh`의 "Printing" 참고). |
+| `0058-notifications-to-mac` | `notification_server`가 보여 주는 알림(진행률 알림 제외)을 `~/config/cache/renku-mac-notifications` 폴더가 있으면 그 안에도 파일로 씁니다. 실행기가 공유를 통해 그 폴더를 만들고, 파일을 가져가 맥의 알림 센터에 띄웁니다(`run-qemu-renku-arm64.sh`의 "Mac notifications" 참고). |
+| `0059-rchromium-script-in-package` | `0041`의 R Chromium 설치는 한 번도 실행되지 않았습니다. `AddFilesToHaikuImage system boot`는 스크립트를 볼륨의 `/boot/system/boot`에 두는데, packagefs가 그곳을 가립니다(packages, settings, cache, var, non-packaged만 보임). 이제 다른 부팅 스크립트와 함께 haiku 패키지에 들어 있습니다. |
+| `0060-host-trackpad-scrolling` | QEMU의 Cocoa 창은 스크롤 이벤트마다 한 칸씩 굴리므로 트랙패드 스크롤이 뚝뚝 끊깁니다. input_server 장치 `renku_scroll`이 2283 포트로 (호스트에서만) 한 칸의 몇 분의 일 단위 "dx dy" 줄을 받아 `B_MOUSE_WHEEL_CHANGED`로 보냅니다. 실행기의 dylib은 정밀 스크롤의 변화량을 QEMU 대신 그곳으로 보냅니다. |
+| `0061-virtio-balloon-free-page-reporting` | QEMU는 게스트가 한 번이라도 쓴 메모리를 계속 붙잡고 있습니다. virtio balloon 드라이버는 한 번도 장치에 붙지 않았고(virtio 버스 관리자 안에서 `drivers/misc` 모듈 이름을 씀), 초기화되지 않은 플래그와 풀리지 않는 예약도 있었습니다. 이제 독립 모듈이 되어 호스트의 목표치를 따르고, 빈 메모리를 2 MiB 단위로 알려(free page reporting) QEMU가 버리게 합니다. macOS에서는 실행기의 dylib이 QEMU의 `MADV_DONTNEED`를 `MADV_FREE_REUSABLE`로 바꿉니다. 그러지 않으면 돌려준 메모리가 QEMU의 사용량에서 빠지지 않습니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -157,6 +161,8 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()`가 I/O BAR를 메모리 주소로 바꾸는 부분 — x86이 아닌 모든 아키텍처의 PCI 버스 매니저. |
 | `0054-virtio-block-discard` | 버그가 아니라 기능: `virtio_block`의 discard 지원. thin 디스크를 쓰는 모든 VM 호스트에 쓸모가 있습니다. |
 | `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
+| `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
+| `0061-virtio-balloon-free-page-reporting` | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting: 모든 VM 호스트. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
 `@minimum-anyboot` 이미지라서만 의미가 있는 빌드 프로파일 작업과

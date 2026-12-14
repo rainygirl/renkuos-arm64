@@ -1,0 +1,300 @@
+From: RENKU arm64
+Subject: [PATCH] input_server: the Mac trackpad's smooth scrolling
+
+QEMU's Cocoa window turns each scroll event the Mac sends into one wheel
+notch, so a trackpad -- which sends dozens of small, precise deltas for a
+flick -- scrolls RenkuOS in jumps of three lines, far too fast, and a slow
+two-finger move not at all smoothly.
+
+src/add-ons/input_server/devices/renku_scroll (MIT): an input device
+("Host trackpad scrolling") that listens on TCP port 2283 for lines of
+"dx dy", in notches and fractions of one, and turns each into a
+B_MOUSE_WHEEL_CHANGED with those float deltas -- BView scrolls by the
+delta times its step, so a fraction scrolls a fraction. Only the host
+(10.0.2.2, QEMU's user network) is accepted. The launcher's qemu-notch
+dylib, when the guest answers on that port, sends a precise scroll event's
+deltas there (scrollingDeltaX/Y over RENKU_SCROLL_POINTS points a notch)
+instead of letting QEMU make a notch of it; a mouse wheel, and a guest
+without this device, go on through QEMU as before.
+
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index e33844b0..6930c58b 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -498,6 +498,7 @@ AddSymlinkToPackage add-ons Tracker
+ AddFilesToPackage add-ons input_server devices :
+ 	<input>keyboard
+ 	<input>mouse
++	<input>renku_scroll
+ 	<input>tablet
+ 	<input>virtio
+ 	<input>wacom
+diff --git a/src/add-ons/input_server/devices/Jamfile b/src/add-ons/input_server/devices/Jamfile
+index a5ba4da5..69c14761 100644
+--- a/src/add-ons/input_server/devices/Jamfile
++++ b/src/add-ons/input_server/devices/Jamfile
+@@ -3,6 +3,7 @@ SubDir HAIKU_TOP src add-ons input_server devices ;
+ SubInclude HAIKU_TOP src add-ons input_server devices easypen ;
+ SubInclude HAIKU_TOP src add-ons input_server devices keyboard ;
+ SubInclude HAIKU_TOP src add-ons input_server devices mouse ;
++SubInclude HAIKU_TOP src add-ons input_server devices renku_scroll ;
+ SubInclude HAIKU_TOP src add-ons input_server devices serial_mouse ;
+ SubInclude HAIKU_TOP src add-ons input_server devices tablet ;
+ SubInclude HAIKU_TOP src add-ons input_server devices virtio ;
+diff --git a/src/add-ons/input_server/devices/renku_scroll/Jamfile b/src/add-ons/input_server/devices/renku_scroll/Jamfile
+new file mode 100644
+index 00000000..3e2f7467
+--- /dev/null
++++ b/src/add-ons/input_server/devices/renku_scroll/Jamfile
+@@ -0,0 +1,7 @@
++SubDir HAIKU_TOP src add-ons input_server devices renku_scroll ;
++
++UsePrivateHeaders input shared ;
++
++Addon <input>renku_scroll :
++	RenkuScrollDevice.cpp
++	: be network input_server [ TargetLibsupc++ ] ;
+diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+new file mode 100644
+index 00000000..60bf43aa
+--- /dev/null
++++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+@@ -0,0 +1,238 @@
++/*
++ * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ *
++ * Smooth scrolling from the host's trackpad. QEMU passes a scroll wheel on
++ * to the guest one whole notch at a time, and its Cocoa display turns each
++ * of a trackpad's many small scroll events into a notch. The notch dylib
++ * of run-qemu-renku-arm64.sh (tools/qemu-notch) sends the trackpad's own
++ * amounts here instead, over QEMU's user network (10.0.2.2 is the host as
++ * the guest sees it; nothing else is listened to), one line per event:
++ *
++ *   <dx> <dy>\n     in notches, fractions included, as B_MOUSE_WHEEL_CHANGED
++ *                   takes them (negative dy scrolls up)
++ *
++ * BView scrolls by delta * small step * 3 and keeps the fraction, so the
++ * page follows the fingers. Without that dylib nothing connects and this
++ * add-on only waits.
++ */
++
++
++#include <InputServerDevice.h>
++#include <Message.h>
++#include <OS.h>
++
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include <new>
++
++
++static const uint16 kPort = 2283;
++static const char* kDeviceName = "Host trackpad scrolling";
++
++
++class RenkuScrollDevice : public BInputServerDevice {
++public:
++								RenkuScrollDevice();
++	virtual						~RenkuScrollDevice();
++
++	virtual	status_t			InitCheck();
++	virtual	status_t			Start(const char* name, void* cookie);
++	virtual	status_t			Stop(const char* name, void* cookie);
++	virtual	status_t			Control(const char* name, void* cookie,
++									uint32 command, BMessage* message);
++
++private:
++	static	status_t			_ThreadEntry(void* data);
++			void				_Thread();
++			void				_Serve(int connection);
++			void				_Scroll(float dx, float dy);
++
++			input_device_ref	fRef;
++			thread_id			fThread;
++			int					fListener;
++	volatile bool				fRunning;
++};
++
++
++RenkuScrollDevice::RenkuScrollDevice()
++	:
++	fThread(-1),
++	fListener(-1),
++	fRunning(false)
++{
++	fRef.name = (char*)kDeviceName;
++	fRef.type = B_UNDEFINED_DEVICE;
++	fRef.cookie = this;
++}
++
++
++RenkuScrollDevice::~RenkuScrollDevice()
++{
++	Stop(kDeviceName, this);
++}
++
++
++status_t
++RenkuScrollDevice::InitCheck()
++{
++	input_device_ref* devices[2] = { &fRef, NULL };
++	RegisterDevices(devices);
++	return B_OK;
++}
++
++
++status_t
++RenkuScrollDevice::Start(const char* name, void* cookie)
++{
++	if (fThread >= 0)
++		return B_OK;
++	fRunning = true;
++	fThread = spawn_thread(&_ThreadEntry, "renku scroll", B_URGENT_DISPLAY_PRIORITY,
++		this);
++	if (fThread < 0) {
++		fRunning = false;
++		return fThread;
++	}
++	return resume_thread(fThread);
++}
++
++
++status_t
++RenkuScrollDevice::Stop(const char* name, void* cookie)
++{
++	if (fThread < 0)
++		return B_OK;
++	fRunning = false;
++	if (fListener >= 0)
++		shutdown(fListener, SHUT_RDWR);
++	status_t result;
++	wait_for_thread(fThread, &result);
++	fThread = -1;
++	return B_OK;
++}
++
++
++status_t
++RenkuScrollDevice::Control(const char* name, void* cookie, uint32 command,
++	BMessage* message)
++{
++	return B_OK;
++}
++
++
++status_t
++RenkuScrollDevice::_ThreadEntry(void* data)
++{
++	((RenkuScrollDevice*)data)->_Thread();
++	return B_OK;
++}
++
++
++void
++RenkuScrollDevice::_Thread()
++{
++	while (fRunning) {
++		// (the network stack may not be up yet when input_server starts)
++		int listener = socket(AF_INET, SOCK_STREAM, 0);
++		if (listener < 0) {
++			snooze(2000000);
++			continue;
++		}
++		int one = 1;
++		setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++		sockaddr_in address;
++		memset(&address, 0, sizeof(address));
++		address.sin_len = sizeof(address);
++		address.sin_family = AF_INET;
++		address.sin_port = htons(kPort);
++		address.sin_addr.s_addr = htonl(INADDR_ANY);
++		if (bind(listener, (sockaddr*)&address, sizeof(address)) != 0
++			|| listen(listener, 2) != 0) {
++			close(listener);
++			snooze(2000000);
++			continue;
++		}
++		fListener = listener;
++
++		while (fRunning) {
++			sockaddr_in peer;
++			socklen_t length = sizeof(peer);
++			int connection = accept(listener, (sockaddr*)&peer, &length);
++			if (connection < 0) {
++				if (!fRunning)
++					break;
++				snooze(100000);
++				continue;
++			}
++			// the host behind QEMU's user network only
++			if (peer.sin_addr.s_addr == inet_addr("10.0.2.2"))
++				_Serve(connection);
++			close(connection);
++		}
++		fListener = -1;
++		close(listener);
++	}
++}
++
++
++void
++RenkuScrollDevice::_Serve(int connection)
++{
++	int one = 1;
++	setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++
++	char buffer[512];
++	size_t used = 0;
++	while (fRunning) {
++		ssize_t bytes = read(connection, buffer + used, sizeof(buffer) - 1 - used);
++		if (bytes <= 0)
++			return;
++		used += bytes;
++		buffer[used] = '\0';
++
++		char* line = buffer;
++		char* end;
++		while ((end = strchr(line, '\n')) != NULL) {
++			*end = '\0';
++			float dx = 0, dy = 0;
++			if (sscanf(line, "%f %f", &dx, &dy) == 2
++				&& dx > -1000 && dx < 1000 && dy > -1000 && dy < 1000
++				&& (dx != 0 || dy != 0))
++				_Scroll(dx, dy);
++			line = end + 1;
++		}
++		used = buffer + used - line;
++		memmove(buffer, line, used);
++		if (used == sizeof(buffer) - 1)
++			used = 0;
++				// a line that long is no line of ours
++	}
++}
++
++
++void
++RenkuScrollDevice::_Scroll(float dx, float dy)
++{
++	BMessage* message = new(std::nothrow) BMessage(B_MOUSE_WHEEL_CHANGED);
++	if (message == NULL)
++		return;
++	if (message->AddInt64("when", system_time()) != B_OK
++		|| message->AddFloat("be:wheel_delta_x", dx) != B_OK
++		|| message->AddFloat("be:wheel_delta_y", dy) != B_OK
++		|| EnqueueMessage(message) != B_OK)
++		delete message;
++}
++
++
++extern "C" BInputServerDevice*
++instantiate_input_device()
++{
++	return new(std::nothrow) RenkuScrollDevice();
++}

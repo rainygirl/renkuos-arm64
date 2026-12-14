@@ -9,6 +9,7 @@
  */
 
 #include <Application.h>
+#include <Bitmap.h>
 #include <Messenger.h>
 #include <PrintJob.h>
 #include <View.h>
@@ -35,6 +36,22 @@ public:
 		SetFontSize(18);
 		DrawString("RenkuOS print test", BPoint(20, 160));
 		DrawString("\xed\x95\x9c\xea\xb8\x80 \xec\x9d\xb8\xec\x87\x84", BPoint(20, 190));
+		// a curve, and a bitmap with transparency: the PDF's paths and images
+		StrokeEllipse(BRect(240, 20, 340, 120));
+		BBitmap bitmap(BRect(0, 0, 15, 15), B_RGBA32);
+		uint8* bits = (uint8*)bitmap.Bits();
+		for (int y = 0; y < 16; y++) {
+			for (int x = 0; x < 16; x++) {
+				uint8* pixel = bits + y * bitmap.BytesPerRow() + x * 4;
+				pixel[0] = 255;
+				pixel[1] = 0;
+				pixel[2] = 0;
+				pixel[3] = (x + y) % 2 == 0 ? 255 : 0;
+			}
+		}
+		SetDrawingMode(B_OP_ALPHA);
+		DrawBitmap(&bitmap, BRect(360, 20, 423, 83));
+		SetDrawingMode(B_OP_COPY);
 			// "한글 인쇄"
 	}
 };

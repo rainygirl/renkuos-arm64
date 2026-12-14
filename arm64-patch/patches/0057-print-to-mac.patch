@@ -16,26 +16,48 @@ PDF driver for Haiku, HaikuArchives' PDFWriter, is built on PDFlib Lite
 exemptions and names the whole operating system as the "integrated
 product" of a virtual printer driver.
 
-src/add-ons/print/drivers/pdf (MIT): libprint's GraphicsDriver renders each
-page band by band at the job's resolution (150, 300 or 600 dpi); the
-non-white part of each band becomes an RGB image XObject, deflated with
-zlib, placed the way PS Compatible places its rasters (landscape turned
-onto the portrait paper). It also answers default_settings(), which no
-libprint driver does, so an application printing without Page Setup (or a
-script) gets the default printer's defaults from print_server. The text is pixels, not text; the title is kept,
-in UTF-16. A4, A3, A5, B4, B5, Letter, Legal.
+src/add-ons/print/drivers/pdf (MIT): the pages are not rendered. take_job
+reads the spool file itself and plays each page's BPictures back
+(BPicture::Play), turning every drawing operation into the same operation
+in PDF, with the geometry app_server's own playback uses (origin and scale
+per state, the affine transform over them, clipping rects intersected down
+the state stack): lines, rects, round rects, arcs, ellipses, Beziers,
+polygons and shapes as paths; bitmaps as deflated image XObjects, their
+transparency (B_OP_ALPHA's alpha, B_OP_OVER's transparent pixels) as a
+soft mask; text as the outlines of its glyphs from the font that drew it
+(BFont::GetGlyphShapes, the font app_server falls back to for a character
+the font lacks -- Noto Sans CJK for Hangul -- each glyph a form XObject
+written once), under an invisible text layer of the same characters
+(Unicode as CIDs, a ToUnicode map, TJ placing each where its glyph went),
+so the PDF prints sharp at any resolution and its text can be searched,
+selected and copied. Gradients come out in their middle color; nested
+pictures and clip-to-picture, which printed pages do not use, are left
+out. Page Setup and Print are libprint's dialogs (UIDriver); libprint's
+PrinterDriver/GraphicsDriver, which can only rasterize, are not used. It
+also answers default_settings(), which no libprint driver does, so an
+application printing without Page Setup (or a script) gets the default
+printer's defaults from print_server. The title is kept, in UTF-16. A4,
+A3, A5, B4, B5, Letter, Legal.
 
-data/system/boot/renku-mac-printers, run once a boot by data/launch/user's
-renku-mac-printers job: run-qemu-renku-arm64.sh offers the Mac's printers
-(from lpstat) at 10.0.2.100:2282 and its CUPS at 10.0.2.100:631 through
-QEMU guestfwd; each Mac printer becomes a PDF printer here on the IPP
+src/servers/app/ServerFont.cpp: GetGlyphShapes() turned each quadratic
+segment of a TrueType outline into a cubic with the quadratic's control
+point as both of its control points, a different, more angular curve (an
+"O" came out octagonal). The exact cubic has them two thirds of the way
+from either end to that point; FT_Outline_Decompose() does not give the
+start, so the callbacks now keep it.
+
+data/system/boot/renku-mac-printers (in the haiku package, as a boot
+script: packagefs lets nothing added to the image's /boot/system/boot show
+through), run once a boot by data/launch/user's renku-mac-printers job:
+run-qemu-renku-arm64.sh offers the Mac's printers (from lpstat) at
+10.0.2.100:2282 and its CUPS at 10.0.2.100:631 through QEMU guestfwd; each Mac printer becomes a PDF printer here on the IPP
 transport, named as on the Mac and marked renku:mac-queue, the Mac's
 default the default here when there is none yet. One the Mac no longer
 has is removed; printers made by hand are left alone; without a launcher
 that offers the list nothing changes.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index e2d771c5..0afc63bb 100644
+index e2d771c5..efb95199 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
 @@ -223,6 +223,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
@@ -73,16 +95,22 @@ index e2d771c5..0afc63bb 100644
  
  SYSTEM_ADD_ONS_SCREENSAVERS = ;
  
-@@ -557,3 +566,9 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
- 		= [ FDirName $(HAIKU_TOP) data system boot ] ;
- 	AddFilesToHaikuImage system boot : $(renkuInstallRChromium) ;
- }
-+
-+# The printers of the Mac running this guest, set up at every boot
-+# (data/launch/user's renku-mac-printers job runs this).
-+local renkuMacPrinters = renku-mac-printers ;
-+SEARCH on $(renkuMacPrinters) = [ FDirName $(HAIKU_TOP) data system boot ] ;
-+AddFilesToHaikuImage system boot : $(renkuMacPrinters) ;
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index 4d716550..f96c6e03 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -309,7 +309,10 @@ AddSymlinkToPackage bin : trash : untrash ;
+ AddSymlinkToPackage bin : less : more ;
+ 
+ # scripts and data files
+-local bootScripts = PostInstallScript SetupEnvironment SshdKeygen ;
++local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
++	renku-mac-printers ;
++	# (the printers of the Mac running this guest, set up at every boot by
++	# data/launch/user's renku-mac-printers job)
+ SEARCH on $(bootScripts) = [ FDirName $(HAIKU_TOP) data system boot ] ;
+ AddFilesToPackage boot : $(bootScripts) ;
+ 
 diff --git a/data/launch/user b/data/launch/user
 index c35a0c20..e09bec75 100644
 --- a/data/launch/user
@@ -210,10 +238,10 @@ index 00000000..4ffadbc5
 +;
 diff --git a/src/add-ons/print/drivers/pdf/PDF.cpp b/src/add-ons/print/drivers/pdf/PDF.cpp
 new file mode 100644
-index 00000000..77b09e7f
+index 00000000..be06fc09
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDF.cpp
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,1746 @@
 +/*
 + * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
 + *
@@ -222,125 +250,172 @@ index 00000000..77b09e7f
 + * PostScript (the PS Compatible driver's output) needs a PostScript printer
 + * or an interpreter recent macOS no longer has.
 + *
-+ * Each page is what libprint's GraphicsDriver renders, band by band, at the
-+ * job's resolution: every band's non-white part (get_valid_rect) becomes an
-+ * RGB image XObject, compressed with zlib (/FlateDecode), placed on the page
-+ * the way the PS Compatible driver places its rasters. So the PDF prints
-+ * like the screen shows the page, but its text is pixels, not text.
++ * The pages are not rendered: each BPicture of the print job is played back
++ * (BPicture::Play) and every drawing operation becomes the same operation in
++ * PDF -- lines, rectangles, curves, polygons and shapes as paths; bitmaps as
++ * image XObjects (deflated, their transparency as a soft mask); text as the
++ * outlines of its glyphs, taken from the font that drew it (BFont::
++ * GetGlyphShapes, each glyph written once as a form XObject and reused),
++ * with an invisible text layer of the same characters on top so the PDF can
++ * be searched and its text selected and copied. The geometry follows
++ * app_server's own playback of a picture (ServerPicture's CanvasCallbacks):
++ * origin and scale per state, the affine transform on top, clipping rects
++ * intersected down the state stack.
++ *
++ * Not carried over: gradients (drawn in the color halfway along them),
++ * pictures nested by token and clip-to-picture (a printed page has neither
++ * in practice), and drawing modes other than copy, over, erase and alpha
++ * (drawn as copy).
 + */
 +
 +
 +#include "PDF.h"
 +
++#include <math.h>
 +#include <stdarg.h>
 +#include <stdio.h>
 +#include <string.h>
 +
-+#include <Alert.h>
++#include <AffineTransform.h>
 +#include <Bitmap.h>
++#include <Font.h>
++#include <Gradient.h>
++#include <Picture.h>
++#include <Shape.h>
 +
 +#include <zlib.h>
 +
-+#include "JobData.h"
-+#include "PrinterData.h"
-+#include "SpoolMetaData.h"
-+#include "ValidRect.h"
++#include "Transport.h"
 +
 +
 +enum {
 +	kCatalogObject = 1,
 +	kPagesObject,
 +	kInfoObject,
++	kResourcesObject,
 +	kFirstFreeObject
 +};
 +
++static const float kGlyphSize = 100.0f;
++	// the size glyph outlines are taken at
 +
-+PDFDriver::PDFDriver(BMessage* message, PrinterData* printerData,
-+	const PrinterCap* printerCap)
-+	:
-+	GraphicsDriver(message, printerData, printerCap),
-+	fWritten(0),
-+	fPageWidth(0),
-+	fPageHeight(0)
++
++// #pragma mark - helpers
++
++
++namespace {
++
++
++struct Matrix {
++	double a, b, c, d, e, f;
++
++	Matrix() : a(1), b(0), c(0), d(1), e(0), f(0) {}
++	Matrix(double a, double b, double c, double d, double e, double f)
++		: a(a), b(b), c(c), d(d), e(e), f(f) {}
++	Matrix(const BAffineTransform& t)
++		: a(t.sx), b(t.shy), c(t.shx), d(t.sy), e(t.tx), f(t.ty) {}
++
++	// (*this * other)(p) == (*this)(other(p))
++	Matrix operator*(const Matrix& o) const
++	{
++		return Matrix(a * o.a + c * o.b, b * o.a + d * o.b,
++			a * o.c + c * o.d, b * o.c + d * o.d,
++			a * o.e + c * o.f + e, b * o.e + d * o.f + f);
++	}
++
++	void Apply(double x, double y, double& outX, double& outY) const
++	{
++		outX = a * x + c * y + e;
++		outY = b * x + d * y + f;
++	}
++
++	double Scale() const { return sqrt(fabs(a * d - b * c)); }
++
++	static Matrix Translate(double x, double y)
++		{ return Matrix(1, 0, 0, 1, x, y); }
++	static Matrix Scaling(double x, double y)
++		{ return Matrix(x, 0, 0, y, 0, 0); }
++	static Matrix Rotate(double radians)
++	{
++		double s = sin(radians), co = cos(radians);
++		return Matrix(co, s, -s, co, 0, 0);
++	}
++};
++
++
++void
++append_number(std::string& out, double value)
 +{
++	if (fabs(value) < 0.0005)
++		value = 0;
++	char buffer[32];
++	int length = snprintf(buffer, sizeof(buffer), "%.3f", value);
++	while (length > 0 && buffer[length - 1] == '0')
++		length--;
++	if (length > 0 && buffer[length - 1] == '.')
++		length--;
++	out.append(buffer, length);
 +}
 +
 +
++void
++append_numbers(std::string& out, std::initializer_list<double> values)
++{
++	for (double value : values) {
++		append_number(out, value);
++		out += ' ';
++	}
++}
++
++
++void
++append_matrix(std::string& out, const Matrix& m)
++{
++	append_numbers(out, {m.a, m.b, m.c, m.d, m.e, m.f});
++}
++
++
++// Decodes one UTF-8 character, returns its length in bytes (at least 1).
 +int
-+PDFDriver::_NewObject()
++decode_utf8(const char* s, uint32& code)
 +{
-+	if (fOffsets.empty())
-+		fOffsets.resize(kFirstFreeObject, 0);
-+	fOffsets.push_back(0);
-+	return (int)fOffsets.size() - 1;
-+}
-+
-+
-+void
-+PDFDriver::_BeginObject(int object)
-+{
-+	if ((int)fOffsets.size() <= object)
-+		fOffsets.resize(object + 1, 0);
-+	fOffsets[object] = fWritten;
-+	_Print("%d 0 obj\n", object);
-+}
-+
-+
-+void
-+PDFDriver::_Write(const void* data, size_t size)
-+{
-+	WriteSpoolData(data, size);
-+	fWritten += size;
-+}
-+
-+
-+void
-+PDFDriver::_Print(const char* format, ...)
-+{
-+	char buffer[1024];
-+	va_list args;
-+	va_start(args, format);
-+	int length = vsnprintf(buffer, sizeof(buffer), format, args);
-+	va_end(args);
-+	if (length < 0)
-+		return;
-+	if ((size_t)length >= sizeof(buffer))
-+		length = sizeof(buffer) - 1;
-+	_Write(buffer, length);
++	const unsigned char* u = (const unsigned char*)s;
++	int extra;
++	if (u[0] < 0x80) {
++		code = u[0];
++		return 1;
++	} else if ((u[0] & 0xe0) == 0xc0) {
++		code = u[0] & 0x1f; extra = 1;
++	} else if ((u[0] & 0xf0) == 0xe0) {
++		code = u[0] & 0x0f; extra = 2;
++	} else if ((u[0] & 0xf8) == 0xf0) {
++		code = u[0] & 0x07; extra = 3;
++	} else {
++		code = 0xfffd;
++		return 1;
++	}
++	for (int i = 1; i <= extra; i++) {
++		if ((u[i] & 0xc0) != 0x80) {
++			code = 0xfffd;
++			return i;
++		}
++		code = (code << 6) | (u[i] & 0x3f);
++	}
++	return extra + 1;
 +}
 +
 +
 +// A PDF text string: UTF-16BE with a byte order mark, as hex, so that any
 +// title -- Hangul included -- survives.
-+static std::string
++std::string
 +pdf_text_string(const std::string& utf8)
 +{
 +	std::string hex = "<FEFF";
 +	char digits[8];
-+	const unsigned char* s = (const unsigned char*)utf8.c_str();
++	const char* s = utf8.c_str();
 +	while (*s != '\0') {
 +		uint32 c;
-+		int extra;
-+		if (*s < 0x80) {
-+			c = *s; extra = 0;
-+		} else if ((*s & 0xe0) == 0xc0) {
-+			c = *s & 0x1f; extra = 1;
-+		} else if ((*s & 0xf0) == 0xe0) {
-+			c = *s & 0x0f; extra = 2;
-+		} else if ((*s & 0xf8) == 0xf0) {
-+			c = *s & 0x07; extra = 3;
-+		} else {
-+			s++;
-+			continue;
-+		}
-+		s++;
-+		for (; extra > 0; extra--) {
-+			if ((*s & 0xc0) != 0x80)
-+				break;
-+			c = (c << 6) | (*s++ & 0x3f);
-+		}
-+		if (extra > 0)
-+			continue;
++		s += decode_utf8(s, c);
 +		if (c >= 0x10000) {
 +			c -= 0x10000;
 +			snprintf(digits, sizeof(digits), "%04X",
@@ -355,216 +430,1570 @@ index 00000000..77b09e7f
 +}
 +
 +
-+bool
-+PDFDriver::StartDocument()
++std::string
++deflate_string(const std::string& data)
 +{
-+	try {
-+		static const char kHeader[] = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
-+		_Write(kHeader, sizeof(kHeader) - 1);
-+
-+		_BeginObject(kCatalogObject);
-+		_Print("<< /Type /Catalog /Pages %d 0 R >>\nendobj\n", kPagesObject);
-+
-+		_BeginObject(kInfoObject);
-+		std::string title = pdf_text_string(
-+			GetSpoolMetaData()->GetDescription());
-+		_Print("<< /Producer (RenkuOS PDF printer) /Title ");
-+		_Write(title.c_str(), title.length());
-+		_Print(" >>\nendobj\n");
-+		return true;
-+	} catch (TransportException& error) {
-+		return false;
++	uLongf size = compressBound(data.size());
++	std::string out(size, '\0');
++	if (compress2((Bytef*)&out[0], &size, (const Bytef*)data.data(),
++			data.size(), 6) != Z_OK) {
++		throw TransportException("zlib: could not compress");
 +	}
++	out.resize(size);
++	return out;
 +}
 +
 +
-+bool
-+PDFDriver::StartPage(int)
-+{
-+	const JobData* job = GetJobData();
-+	fPageWidth = job->GetPaperRect().Width();
-+	fPageHeight = job->GetPaperRect().Height();
-+	fPageImages.clear();
-+	fContent.clear();
++// The outline of a BShape as a PDF path, through a matrix.
++class PathIterator : public BShapeIterator {
++public:
++	PathIterator(std::string& out, const Matrix& matrix, float offset)
++		: fOut(out), fMatrix(matrix), fOffset(offset), fEmpty(true) {}
 +
-+	// The PS Compatible driver's coordinates: from the printable area's
-+	// top left, y downwards, in pixels of the job's resolution; landscape
-+	// turned a quarter onto the portrait paper.
-+	char buffer[256];
-+	const float left = job->GetPrintableRect().left;
-+	const float top = job->GetPrintableRect().top;
-+	if (job->GetOrientation() == JobData::kPortrait) {
-+		snprintf(buffer, sizeof(buffer), "q 1 0 0 1 %.4f %.4f cm\n", left,
-+			fPageHeight - top);
-+	} else {
-+		snprintf(buffer, sizeof(buffer),
-+			"q 1 0 0 1 %.4f %.4f cm 0 1 -1 0 0 0 cm\n", top, left);
++	status_t IterateMoveTo(BPoint* point)
++	{
++		_Point(*point, " m\n");
++		fCurrent = *point;
++		return B_OK;
 +	}
-+	fContent += buffer;
-+	snprintf(buffer, sizeof(buffer), "%.6f 0 0 %.6f 0 0 cm\n",
-+		72.0 / job->GetXres(), -72.0 / job->GetYres());
-+	fContent += buffer;
-+	return true;
++
++	status_t IterateLineTo(int32 count, BPoint* points)
++	{
++		for (int32 i = 0; i < count; i++)
++			_Point(points[i], " l\n");
++		if (count > 0)
++			fCurrent = points[count - 1];
++		return B_OK;
++	}
++
++	status_t IterateBezierTo(int32 count, BPoint* points)
++	{
++		for (int32 i = 0; i < count; i++) {
++			_Point(points[i * 3], "");
++			_Point(points[i * 3 + 1], "");
++			_Point(points[i * 3 + 2], " c\n");
++		}
++		if (count > 0)
++			fCurrent = points[count * 3 - 1];
++		return B_OK;
++	}
++
++	status_t IterateArcTo(float& rx, float& ry, float& angle, bool largeArc,
++		bool counterClockWise, BPoint& point)
++	{
++		// rare in printing: a straight line to where the arc ends
++		_Point(point, " l\n");
++		fCurrent = point;
++		return B_OK;
++	}
++
++	status_t IterateClose()
++	{
++		fOut += "h\n";
++		return B_OK;
++	}
++
++	bool IsEmpty() const { return fEmpty; }
++
++private:
++	void _Point(const BPoint& point, const char* op)
++	{
++		double x, y;
++		fMatrix.Apply(point.x + fOffset, point.y + fOffset, x, y);
++		if (op[0] == '\0') {
++			append_numbers(fOut, {x, y});
++		} else {
++			append_number(fOut, x);
++			fOut += ' ';
++			append_number(fOut, y);
++			fOut += op;
++		}
++		fEmpty = false;
++	}
++
++	std::string&	fOut;
++	Matrix			fMatrix;
++	float			fOffset;
++	BPoint			fCurrent;
++	bool			fEmpty;
++};
++
++
++// The font that has a character's glyph: the font itself, or the fallback
++// app_server would draw it with -- its list, in its order, in the same
++// style, then Regular, then any (GlyphLayoutEngine::PopulateFallbacks).
++// BFont::GetGlyphShapes() gives only the font's own glyphs.
++BFont
++font_for(const BFont& font, const char* character)
++{
++	bool has = false;
++	font.GetHasGlyphs(character, 1, &has, false);
++	if (has)
++		return font;
++
++	static const char* kFallbacks[] = {
++		"Noto Sans",
++		"Noto Sans Thai",
++		"Noto Sans CJK JP",
++		"Noto Sans CJK KR",
++		"Noto Sans CJK SC",
++		"Noto Sans CJK TC",
++		"Noto Sans Cherokee",
++		"Noto Color Emoji",
++		"Noto Sans Symbols",
++		"Noto Sans Symbols 2",
++		"Noto Emoji",
++	};
++	font_family family;
++	font_style style;
++	font.GetFamilyAndStyle(&family, &style);
++	for (int level = 0; level < 3; level++) {
++		for (size_t i = 0; i < B_COUNT_OF(kFallbacks); i++) {
++			BFont fallback(font);
++			status_t status;
++			if (level == 0)
++				status = fallback.SetFamilyAndStyle(kFallbacks[i], style);
++			else if (level == 1)
++				status = fallback.SetFamilyAndStyle(kFallbacks[i], "Regular");
++			else {
++				status = fallback.SetFamilyAndFace(kFallbacks[i],
++					B_REGULAR_FACE);
++			}
++			if (status != B_OK)
++				continue;
++			font_family found;
++			fallback.GetFamilyAndStyle(&found, NULL);
++			if (strcmp(found, kFallbacks[i]) != 0)
++				continue;
++			fallback.GetHasGlyphs(character, 1, &has, false);
++			if (has)
++				return fallback;
++		}
++	}
++	return font;
++}
++
++
++// #pragma mark - picture painter
++
++
++struct PaintState {
++	BPoint				origin;
++	float				scale;
++	BAffineTransform	transform;
++	BPoint				combinedOrigin;
++	float				combinedScale;
++	BAffineTransform	combinedTransform;
++
++	rgb_color			high;
++	rgb_color			low;
++	pattern				stipple;
++	drawing_mode		mode;
++	BPoint				pen;
++	float				penSize;
++	cap_mode			cap;
++	join_mode			join;
++	float				miterLimit;
++	int32				fillRule;
++
++	std::string			family;
++	std::string			style;
++	float				fontSize;
++	float				fontRotation;
++	float				fontShear;
++	uint16				fontFace;
++	uint8				fontSpacing;
++
++	std::string			clip;
++		// this state's clipping rects, a PDF clip in page coordinates
++	bool				hasClip;
++	std::vector<std::string> extraClips;
++		// clip_to_rect, clip_to_shape: in page coordinates
++};
++
++
++class PicturePainter {
++public:
++	PicturePainter(PDFWriter& writer, const Matrix& page, BPoint where,
++		const std::string& pageClip)
++		:
++		fWriter(writer),
++		fPage(page),
++		fPageClip(pageClip)
++	{
++		PaintState state;
++		state.origin = where;
++		state.scale = 1.0f;
++		state.combinedOrigin = where;
++		state.combinedScale = 1.0f;
++		state.high = make_color(0, 0, 0, 255);
++		state.low = make_color(255, 255, 255, 255);
++		state.stipple = B_SOLID_HIGH;
++		state.mode = B_OP_COPY;
++		state.pen = BPoint(0, 0);
++		state.penSize = 1.0f;
++		state.cap = B_BUTT_CAP;
++		state.join = B_MITER_JOIN;
++		state.miterLimit = B_DEFAULT_MITER_LIMIT;
++		state.fillRule = B_NONZERO;
++		font_family family;
++		font_style style;
++		be_plain_font->GetFamilyAndStyle(&family, &style);
++		state.family = family;
++		state.style = style;
++		state.fontSize = be_plain_font->Size();
++		state.fontRotation = 0.0f;
++		state.fontShear = 90.0f;
++		state.fontFace = 0;
++		state.fontSpacing = B_BITMAP_SPACING;
++		state.hasClip = false;
++		fStates.push_back(state);
++		// what app_server does: the origin moved to where the picture
++		// goes, then a state of the picture's own on top
++		PushState();
++	}
++
++	void Play(BPicture* picture);
++
++	// callbacks
++	void MovePenBy(BPoint delta) { _State().pen += delta; }
++	void StrokeLine(BPoint start, BPoint end);
++	void DrawRect(BRect rect, bool fill);
++	void DrawRoundRect(BRect rect, BPoint radii, bool fill);
++	void DrawBezier(const BPoint* points, bool fill);
++	void DrawArc(BPoint center, BPoint radii, float start, float arc,
++		bool fill);
++	void DrawEllipse(BPoint center, BPoint radii, bool fill);
++	void DrawPolygon(int32 count, const BPoint* points, bool closed,
++		bool fill);
++	void DrawShape(const BShape* shape, bool fill);
++	void DrawString(const char* string, float nonspace, float space);
++	void DrawStringLocations(const char* string, const BPoint* locations,
++		size_t count);
++	void DrawPixels(BRect source, BRect dest, int32 width, int32 height,
++		int32 bytesPerRow, int32 format, int32 flags, const void* data);
++	void SetClippingRects(const BRect* rects, uint32 count);
++	void ClipToRect(const BRect& rect, bool inverse);
++	void ClipToShape(int32 opCount, const uint32* ops, int32 pointCount,
++		const BPoint* points, bool inverse);
++	void PushState();
++	void PopState();
++	void SetOrigin(BPoint origin);
++	void SetScale(float scale);
++	void SetTransform(const BAffineTransform& transform);
++	void TranslateBy(double x, double y);
++	void ScaleBy(double x, double y);
++	void RotateBy(double radians);
++
++	PaintState& _State() { return fStates.back(); }
++	void SetGradientColor(const BGradient& gradient);
++
++private:
++	Matrix _Matrix();
++	void _Begin(bool fill, bool stroke);
++	void _End(bool fill, bool stroke);
++	rgb_color _Color();
++	void _MoveTo(const Matrix& m, double x, double y);
++	void _LineTo(const Matrix& m, double x, double y);
++	void _CurveTo(const Matrix& m, double x1, double y1, double x2,
++		double y2, double x3, double y3);
++	void _Arc(const Matrix& m, BPoint center, BPoint radii, double start,
++		double sweep, bool moveTo);
++	void _TextRun(const Matrix& base, const BFont& font,
++		const std::vector<uint32>& codes, const std::vector<BPoint>& at,
++		const std::vector<float>& advances, const std::string& fontKey,
++		const std::vector<std::string>& utf8);
++	BFont _Font();
++
++	PDFWriter&				fWriter;
++	Matrix					fPage;
++	std::string				fPageClip;
++	std::vector<PaintState>	fStates;
++	std::string				fPath;
++};
++
++
++Matrix
++PicturePainter::_Matrix()
++{
++	// app_server: screen = origin + transform(scale * point)
++	const PaintState& state = _State();
++	return fPage * Matrix::Translate(state.combinedOrigin.x,
++			state.combinedOrigin.y)
++		* Matrix(state.combinedTransform)
++		* Matrix::Scaling(state.combinedScale, state.combinedScale);
++}
++
++
++rgb_color
++PicturePainter::_Color()
++{
++	const PaintState& state = _State();
++	if (state.mode == B_OP_ERASE)
++		return state.low;
++
++	// a stipple pattern: the share of its pixels in the high color
++	int bits = 0;
++	for (int i = 0; i < 8; i++) {
++		for (uint8 byte = state.stipple.data[i]; byte != 0; byte >>= 1)
++			bits += byte & 1;
++	}
++	if (bits == 64)
++		return state.high;
++	if (bits == 0)
++		return state.low;
++	float share = bits / 64.0f;
++	rgb_color color;
++	color.red = (uint8)(state.high.red * share + state.low.red * (1 - share));
++	color.green = (uint8)(state.high.green * share
++		+ state.low.green * (1 - share));
++	color.blue = (uint8)(state.high.blue * share
++		+ state.low.blue * (1 - share));
++	color.alpha = state.high.alpha;
++	return color;
 +}
 +
 +
 +void
-+PDFDriver::_WriteImage(const uint8* rgb, int width, int height, int x, int y)
++PicturePainter::_Begin(bool fill, bool stroke)
 +{
-+	// deflated row by row: a page band is tens of megabytes uncompressed
-+	std::string compressed;
-+	z_stream stream;
-+	memset(&stream, 0, sizeof(stream));
-+	if (deflateInit(&stream, 6) != Z_OK)
-+		throw TransportException("zlib: could not start compressing");
-+
-+	uint8 chunk[65536];
-+	const size_t rowBytes = (size_t)width * 3;
-+	for (int row = 0; row <= height; row++) {
-+		bool last = row == height;
-+		stream.next_in = last ? NULL : (Bytef*)(rgb + row * rowBytes);
-+		stream.avail_in = last ? 0 : rowBytes;
-+		do {
-+			stream.next_out = chunk;
-+			stream.avail_out = sizeof(chunk);
-+			int result = deflate(&stream, last ? Z_FINISH : Z_NO_FLUSH);
-+			if (result == Z_STREAM_ERROR) {
-+				deflateEnd(&stream);
-+				throw TransportException("zlib: could not compress a page");
-+			}
-+			compressed.append((const char*)chunk,
-+				sizeof(chunk) - stream.avail_out);
-+		} while (stream.avail_out == 0);
++	std::string& out = fWriter.Content();
++	out += "q\n";
++	out += fPageClip;
++	for (size_t i = 0; i < fStates.size(); i++) {
++		if (fStates[i].hasClip)
++			out += fStates[i].clip;
++		for (size_t j = 0; j < fStates[i].extraClips.size(); j++)
++			out += fStates[i].extraClips[j];
 +	}
-+	deflateEnd(&stream);
 +
-+	int object = _NewObject();
-+	_BeginObject(object);
-+	_Print("<< /Type /XObject /Subtype /Image /Width %d /Height %d "
-+		"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
-+		"/Length %zu >>\nstream\n", width, height, compressed.length());
-+	_Write(compressed.data(), compressed.length());
-+	_Print("\nendstream\nendobj\n");
-+	fPageImages.push_back(object);
++	rgb_color color = _Color();
++	char buffer[96];
++	snprintf(buffer, sizeof(buffer), "%.3f %.3f %.3f %s\n",
++		color.red / 255.0, color.green / 255.0, color.blue / 255.0,
++		fill ? "rg" : "RG");
++	out += buffer;
++	if (_State().mode == B_OP_ALPHA && color.alpha < 255) {
++		out += fWriter.AlphaName(color.alpha);
++		out += " gs\n";
++	}
 +
-+	// the image's first row at the top: the coordinates run downwards
-+	char buffer[160];
-+	snprintf(buffer, sizeof(buffer), "q %d 0 0 %d %d %d cm /Im%d Do Q\n",
-+		width, -height, x, y + height, object);
-+	fContent += buffer;
++	if (stroke) {
++		const PaintState& state = _State();
++		double width = state.penSize * _Matrix().Scale();
++		if (width < fWriter.DevicePixel())
++			width = fWriter.DevicePixel();
++		append_number(out, width);
++		out += " w ";
++		int cap = state.cap == B_ROUND_CAP ? 1
++			: state.cap == B_SQUARE_CAP ? 2 : 0;
++		int join = state.join == B_ROUND_JOIN ? 1
++			: (state.join == B_BEVEL_JOIN || state.join == B_BUTT_JOIN
++				|| state.join == B_SQUARE_JOIN) ? 2 : 0;
++		snprintf(buffer, sizeof(buffer), "%d J %d j ", cap, join);
++		out += buffer;
++		append_number(out, state.miterLimit < 1 ? 1 : state.miterLimit);
++		out += " M\n";
++	}
++	fPath.clear();
 +}
 +
 +
-+bool
-+PDFDriver::NextBand(BBitmap* bitmap, BPoint* offset)
++void
++PicturePainter::_End(bool fill, bool stroke)
 +{
-+	try {
-+		BRect bounds = bitmap->Bounds();
-+		RECT rc;
-+		rc.left = (int)bounds.left;
-+		rc.top = (int)bounds.top;
-+		rc.right = (int)bounds.right;
-+		rc.bottom = (int)bounds.bottom;
++	std::string& out = fWriter.Content();
++	out += fPath;
++	if (fill)
++		out += _State().fillRule == B_EVEN_ODD ? "f*\n" : "f\n";
++	else
++		out += "S\n";
++	out += "Q\n";
++}
 +
-+		int height = rc.bottom - rc.top + 1;
-+		int x = (int)offset->x;
-+		int y = (int)offset->y;
-+		const int pageHeight = GetPageHeight();
-+		if (y + height > pageHeight)
-+			height = pageHeight - y;
-+		rc.bottom = height - 1;
 +
-+		if (height > 0 && get_valid_rect(bitmap, &rc)) {
-+			const int width = rc.right - rc.left + 1;
-+			const int rows = rc.bottom - rc.top + 1;
-+			const int32 bytesPerRow = bitmap->BytesPerRow();
-+			const uint8* source = (const uint8*)bitmap->Bits()
-+				+ rc.top * bytesPerRow + rc.left * 4;
++void
++PicturePainter::_MoveTo(const Matrix& m, double x, double y)
++{
++	double px, py;
++	m.Apply(x, y, px, py);
++	append_numbers(fPath, {px, py});
++	fPath += "m\n";
++}
 +
-+			// B_RGB32 is blue, green, red, alpha in memory
-+			std::vector<uint8> rgb((size_t)width * rows * 3);
-+			uint8* out = &rgb[0];
-+			for (int row = 0; row < rows; row++) {
-+				const uint8* in = source + row * bytesPerRow;
-+				for (int column = 0; column < width; column++, in += 4) {
-+					*out++ = in[2];
-+					*out++ = in[1];
-+					*out++ = in[0];
++
++void
++PicturePainter::_LineTo(const Matrix& m, double x, double y)
++{
++	double px, py;
++	m.Apply(x, y, px, py);
++	append_numbers(fPath, {px, py});
++	fPath += "l\n";
++}
++
++
++void
++PicturePainter::_CurveTo(const Matrix& m, double x1, double y1, double x2,
++	double y2, double x3, double y3)
++{
++	double p[6];
++	m.Apply(x1, y1, p[0], p[1]);
++	m.Apply(x2, y2, p[2], p[3]);
++	m.Apply(x3, y3, p[4], p[5]);
++	append_numbers(fPath, {p[0], p[1], p[2], p[3], p[4], p[5]});
++	fPath += "c\n";
++}
++
++
++// An elliptical arc in Bezier curves of at most a quarter turn each; angles
++// in radians, counterclockwise on the screen (y runs downwards).
++void
++PicturePainter::_Arc(const Matrix& m, BPoint center, BPoint radii,
++	double start, double sweep, bool moveTo)
++{
++	int segments = (int)ceil(fabs(sweep) / (M_PI / 2) - 1e-6);
++	if (segments < 1)
++		segments = 1;
++	double step = sweep / segments;
++	double k = 4.0 / 3.0 * tan(step / 4);
++
++	double t = start;
++	double x = center.x + radii.x * cos(t);
++	double y = center.y - radii.y * sin(t);
++	if (moveTo)
++		_MoveTo(m, x, y);
++	else
++		_LineTo(m, x, y);
++	for (int i = 0; i < segments; i++) {
++		double t1 = t + step;
++		double x1 = center.x + radii.x * cos(t1);
++		double y1 = center.y - radii.y * sin(t1);
++		double dx0 = -radii.x * sin(t), dy0 = -radii.y * cos(t);
++		double dx1 = -radii.x * sin(t1), dy1 = -radii.y * cos(t1);
++		_CurveTo(m, x + k * dx0, y + k * dy0, x1 - k * dx1, y1 - k * dy1,
++			x1, y1);
++		t = t1;
++		x = x1;
++		y = y1;
++	}
++}
++
++
++void
++PicturePainter::StrokeLine(BPoint start, BPoint end)
++{
++	Matrix m = _Matrix();
++	_Begin(false, true);
++	_MoveTo(m, start.x + 0.5, start.y + 0.5);
++	_LineTo(m, end.x + 0.5, end.y + 0.5);
++	_End(false, true);
++	_State().pen = end;
++}
++
++
++void
++PicturePainter::DrawRect(BRect rect, bool fill)
++{
++	Matrix m = _Matrix();
++	_Begin(fill, !fill);
++	// a filled rect covers its pixels, a stroked one runs through their
++	// centers
++	double left = fill ? rect.left : rect.left + 0.5;
++	double top = fill ? rect.top : rect.top + 0.5;
++	double right = fill ? rect.right + 1 : rect.right + 0.5;
++	double bottom = fill ? rect.bottom + 1 : rect.bottom + 0.5;
++	_MoveTo(m, left, top);
++	_LineTo(m, right, top);
++	_LineTo(m, right, bottom);
++	_LineTo(m, left, bottom);
++	fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawRoundRect(BRect rect, BPoint radii, bool fill)
++{
++	Matrix m = _Matrix();
++	double inset = fill ? 0 : 0.5;
++	double left = rect.left + inset, top = rect.top + inset;
++	double right = rect.right + 1 - inset, bottom = rect.bottom + 1 - inset;
++	double rx = std::min((double)radii.x, (right - left) / 2);
++	double ry = std::min((double)radii.y, (bottom - top) / 2);
++	_Begin(fill, !fill);
++	_Arc(m, BPoint(right - rx, top + ry), BPoint(rx, ry), 0, M_PI / 2, true);
++	_Arc(m, BPoint(left + rx, top + ry), BPoint(rx, ry), M_PI / 2, M_PI / 2,
++		false);
++	_Arc(m, BPoint(left + rx, bottom - ry), BPoint(rx, ry), M_PI, M_PI / 2,
++		false);
++	_Arc(m, BPoint(right - rx, bottom - ry), BPoint(rx, ry), 3 * M_PI / 2,
++		M_PI / 2, false);
++	fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawBezier(const BPoint* p, bool fill)
++{
++	Matrix m = _Matrix();
++	_Begin(fill, !fill);
++	_MoveTo(m, p[0].x + 0.5, p[0].y + 0.5);
++	_CurveTo(m, p[1].x + 0.5, p[1].y + 0.5, p[2].x + 0.5, p[2].y + 0.5,
++		p[3].x + 0.5, p[3].y + 0.5);
++	if (fill)
++		fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawArc(BPoint center, BPoint radii, float start, float arc,
++	bool fill)
++{
++	Matrix m = _Matrix();
++	center += BPoint(0.5, 0.5);
++	_Begin(fill, !fill);
++	if (fill)
++		_MoveTo(m, center.x, center.y);
++	_Arc(m, center, radii, start * M_PI / 180, arc * M_PI / 180, !fill);
++	if (fill)
++		fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawEllipse(BPoint center, BPoint radii, bool fill)
++{
++	Matrix m = _Matrix();
++	// the adapter gives the center of the bounding pixels' area
++	if (!fill) {
++		radii.x -= 0.5;
++		radii.y -= 0.5;
++	}
++	_Begin(fill, !fill);
++	_Arc(m, center, radii, 0, 2 * M_PI, true);
++	fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawPolygon(int32 count, const BPoint* points, bool closed,
++	bool fill)
++{
++	if (count < 1)
++		return;
++	Matrix m = _Matrix();
++	_Begin(fill, !fill);
++	_MoveTo(m, points[0].x + 0.5, points[0].y + 0.5);
++	for (int32 i = 1; i < count; i++)
++		_LineTo(m, points[i].x + 0.5, points[i].y + 0.5);
++	if (closed || fill)
++		fPath += "h\n";
++	_End(fill, !fill);
++}
++
++
++void
++PicturePainter::DrawShape(const BShape* shape, bool fill)
++{
++	Matrix m = _Matrix();
++	_Begin(fill, !fill);
++	PathIterator iterator(fPath, m, 0.5f);
++	iterator.Iterate(const_cast<BShape*>(shape));
++	_End(fill, !fill);
++}
++
++
++BFont
++PicturePainter::_Font()
++{
++	const PaintState& state = _State();
++	BFont font;
++	font.SetFamilyAndStyle(state.family.c_str(), state.style.c_str());
++	if (state.fontFace != 0)
++		font.SetFace(state.fontFace);
++	font.SetSize(state.fontSize);
++	font.SetSpacing(state.fontSpacing);
++	return font;
++}
++
++
++// Draws the glyphs of a run of characters at the given places (pen
++// coordinates), and the same characters as invisible text over them.
++void
++PicturePainter::_TextRun(const Matrix& base, const BFont& font,
++	const std::vector<uint32>& codes, const std::vector<BPoint>& at,
++	const std::vector<float>& advances, const std::string& fontKey,
++	const std::vector<std::string>& utf8)
++{
++	const PaintState& state = _State();
++	const double rotation = state.fontRotation * M_PI / 180;
++	const double size = state.fontSize;
++
++	// the outlines of glyphs not seen before, all at once
++	BFont outlineFont(font);
++	outlineFont.SetSize(kGlyphSize);
++	outlineFont.SetRotation(0);
++	outlineFont.SetShear(90);
++
++	std::vector<std::string> names(codes.size());
++	std::vector<size_t> missingIndex;
++	for (size_t i = 0; i < codes.size(); i++) {
++		names[i] = fWriter.GlyphName(fontKey, codes[i], "", BRect());
++		if (names[i].empty() && codes[i] > ' ')
++			missingIndex.push_back(i);
++	}
++	for (size_t i = 0; i < missingIndex.size(); i++) {
++		size_t index = missingIndex[i];
++		if (!names[index].empty())
++			continue;
++			// the same glyph earlier in this run
++		BFont glyphFont = font_for(outlineFont, utf8[index].c_str());
++		BShape* shape = new BShape;
++		glyphFont.GetGlyphShapes(utf8[index].c_str(), 1, &shape);
++		std::string path;
++		PathIterator iterator(path, Matrix(), 0.0f);
++		iterator.Iterate(shape);
++		BRect bounds = shape->Bounds();
++		delete shape;
++		if (iterator.IsEmpty())
++			path = " ";
++		names[index] = fWriter.GlyphName(fontKey, codes[index], path, bounds);
++		for (size_t j = i + 1; j < missingIndex.size(); j++) {
++			if (codes[missingIndex[j]] == codes[index])
++				names[missingIndex[j]] = names[index];
++		}
++	}
++
++	_Begin(true, false);
++	std::string& out = fWriter.Content();
++	for (size_t i = 0; i < codes.size(); i++) {
++		if (names[i].empty() || names[i] == "-")
++			continue;
++		Matrix glyph = base * Matrix::Translate(at[i].x, at[i].y)
++			* Matrix::Rotate(-rotation)
++			* Matrix::Scaling(size / kGlyphSize, size / kGlyphSize);
++		out += "q ";
++		append_matrix(out, glyph);
++		out += "cm ";
++		out += names[i];
++		out += " Do Q\n";
++	}
++
++	// The text layer: a font whose glyphs are all one em wide, moved by
++	// TJ to where the real glyphs went, drawn invisible (3 Tr).
++	if (!codes.empty()) {
++		fWriter.UseTextFont();
++		Matrix text = base * Matrix::Translate(at[0].x, at[0].y)
++			* Matrix::Rotate(-rotation) * Matrix::Scaling(size, -size);
++		out += "BT /RenkuText 1 Tf 3 Tr ";
++		append_matrix(out, text);
++		out += "Tm [";
++		char hex[8];
++		for (size_t i = 0; i < codes.size(); i++) {
++			uint32 code = codes[i] > 0xffff ? 0xfffd : codes[i];
++			snprintf(hex, sizeof(hex), "<%04X>", (unsigned)code);
++			out += hex;
++			if (i + 1 < codes.size()) {
++				// where the next one actually starts, along the baseline
++				double dx = at[i + 1].x - at[i].x;
++				double dy = at[i + 1].y - at[i].y;
++				double along = dx * cos(rotation) - dy * sin(rotation);
++				double adjust = 1000 - along / size * 1000;
++				if (fabs(adjust) > 0.05) {
++					out += ' ';
++					append_number(out, adjust);
++					out += ' ';
 +				}
 +			}
-+			_WriteImage(&rgb[0], width, rows, x + rc.left, y + rc.top);
 +		}
-+
-+		if (y + height >= pageHeight) {
-+			offset->x = -1.0;
-+			offset->y = -1.0;
-+		} else
-+			offset->y += height;
-+		return true;
-+	} catch (TransportException& error) {
-+		BAlert* alert = new BAlert("", error.What(), "OK");
-+		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-+		alert->Go();
-+		return false;
++		out += "] TJ ET\n";
 +	}
++	(void)advances;
++	out += "Q\n";
 +}
 +
 +
-+bool
-+PDFDriver::EndPage(int)
++void
++PicturePainter::DrawString(const char* string, float nonspace, float space)
 +{
-+	try {
-+		fContent += "Q\n";
-+		int content = _NewObject();
-+		_BeginObject(content);
-+		_Print("<< /Length %zu >>\nstream\n", fContent.length());
-+		_Write(fContent.data(), fContent.length());
-+		_Print("endstream\nendobj\n");
-+
-+		int page = _NewObject();
-+		_BeginObject(page);
-+		_Print("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.4f %.4f] "
-+			"/Resources << /XObject <<", kPagesObject, fPageWidth, fPageHeight);
-+		for (size_t i = 0; i < fPageImages.size(); i++)
-+			_Print(" /Im%d %d 0 R", fPageImages[i], fPageImages[i]);
-+		_Print(" >> >> /Contents %d 0 R >>\nendobj\n", content);
-+		fPageObjects.push_back(page);
-+		return true;
-+	} catch (TransportException& error) {
-+		return false;
++	BFont font = _Font();
++	const PaintState& state = _State();
++	std::vector<uint32> codes;
++	std::vector<std::string> utf8;
++	for (const char* s = string; *s != '\0';) {
++		uint32 code;
++		int length = decode_utf8(s, code);
++		codes.push_back(code);
++		utf8.push_back(std::string(s, length));
++		s += length;
 +	}
++	if (codes.empty())
++		return;
++
++	std::vector<float> escapements(codes.size());
++	font.GetEscapements(string, (int32)codes.size(), &escapements[0]);
++
++	const double rotation = state.fontRotation * M_PI / 180;
++	std::vector<BPoint> at(codes.size());
++	std::vector<float> advances(codes.size());
++	BPoint pen = state.pen;
++	for (size_t i = 0; i < codes.size(); i++) {
++		at[i] = pen;
++		float advance = escapements[i] * state.fontSize
++			+ (codes[i] == ' ' ? space : nonspace);
++		advances[i] = advance;
++		pen.x += advance * cos(rotation);
++		pen.y -= advance * sin(rotation);
++	}
++
++	char key[B_FONT_FAMILY_LENGTH + B_FONT_STYLE_LENGTH + 16];
++	font_family family;
++	font_style style;
++	font.GetFamilyAndStyle(&family, &style);
++	snprintf(key, sizeof(key), "%s/%s/%u", family, style,
++		(unsigned)font.Face());
++	_TextRun(_Matrix(), font, codes, at, advances, key, utf8);
++	_State().pen = pen;
 +}
 +
 +
-+bool
-+PDFDriver::EndDocument(bool)
++void
++PicturePainter::DrawStringLocations(const char* string,
++	const BPoint* locations, size_t count)
 +{
-+	try {
-+		_BeginObject(kPagesObject);
-+		_Print("<< /Type /Pages /Kids [");
-+		for (size_t i = 0; i < fPageObjects.size(); i++)
-+			_Print(" %d 0 R", fPageObjects[i]);
-+		_Print(" ] /Count %zu >>\nendobj\n", fPageObjects.size());
-+
-+		off_t xref = fWritten;
-+		_Print("xref\n0 %zu\n", fOffsets.size());
-+		_Print("0000000000 65535 f \n");
-+		for (size_t i = 1; i < fOffsets.size(); i++)
-+			_Print("%010lld 00000 n \n", (long long)fOffsets[i]);
-+		_Print("trailer\n<< /Size %zu /Root %d 0 R /Info %d 0 R >>\n"
-+			"startxref\n%lld\n%%%%EOF\n", fOffsets.size(), kCatalogObject,
-+			kInfoObject, (long long)xref);
-+		return true;
-+	} catch (TransportException& error) {
-+		return false;
++	BFont font = _Font();
++	std::vector<uint32> codes;
++	std::vector<std::string> utf8;
++	for (const char* s = string; *s != '\0' && codes.size() < count;) {
++		uint32 code;
++		int length = decode_utf8(s, code);
++		codes.push_back(code);
++		utf8.push_back(std::string(s, length));
++		s += length;
 +	}
++	if (codes.empty())
++		return;
++	std::vector<BPoint> at(locations, locations + codes.size());
++	std::vector<float> advances(codes.size(), 0.0f);
++
++	char key[B_FONT_FAMILY_LENGTH + B_FONT_STYLE_LENGTH + 16];
++	font_family family;
++	font_style style;
++	font.GetFamilyAndStyle(&family, &style);
++	snprintf(key, sizeof(key), "%s/%s/%u", family, style,
++		(unsigned)font.Face());
++	_TextRun(_Matrix(), font, codes, at, advances, key, utf8);
++
++	std::vector<float> escapements(1);
++	font.GetEscapements(utf8.back().c_str(), 1, &escapements[0]);
++	_State().pen = at.back()
++		+ BPoint(escapements[0] * _State().fontSize, 0);
++}
++
++
++void
++PicturePainter::DrawPixels(BRect source, BRect dest, int32 width,
++	int32 height, int32 bytesPerRow, int32 format, int32 flags,
++	const void* data)
++{
++	if (width <= 0 || height <= 0 || data == NULL)
++		return;
++
++	// everything as RGBA, from whatever the bitmap holds
++	const uint8* rgba = NULL;
++	int32 rgbaBytesPerRow = 0;
++	bool hasAlpha = false;
++	BBitmap* converted = NULL;
++	if (format == B_RGB32 || format == B_RGBA32) {
++		rgba = (const uint8*)data;
++		rgbaBytesPerRow = bytesPerRow;
++		hasAlpha = format == B_RGBA32;
++	} else {
++		converted = new BBitmap(BRect(0, 0, width - 1, height - 1),
++			B_RGBA32);
++		if (converted->InitCheck() != B_OK
++			|| converted->ImportBits(data, bytesPerRow * height, bytesPerRow,
++				0, (color_space)format) != B_OK) {
++			delete converted;
++			return;
++		}
++		rgba = (const uint8*)converted->Bits();
++		rgbaBytesPerRow = converted->BytesPerRow();
++		hasAlpha = true;
++	}
++
++	int left = std::max(0, (int)floorf(source.left));
++	int top = std::max(0, (int)floorf(source.top));
++	int right = std::min(width - 1, (int)floorf(source.right));
++	int bottom = std::min(height - 1, (int)floorf(source.bottom));
++	if (right < left || bottom < top) {
++		delete converted;
++		return;
++	}
++	int w = right - left + 1;
++	int h = bottom - top + 1;
++
++	drawing_mode mode = _State().mode;
++	std::string rgb((size_t)w * h * 3, '\0');
++	std::string alpha((size_t)w * h, '\xff');
++	bool transparent = false;
++	for (int y = 0; y < h; y++) {
++		const uint8* in = rgba + (size_t)(top + y) * rgbaBytesPerRow
++			+ left * 4;
++		for (int x = 0; x < w; x++, in += 4) {
++			size_t i = (size_t)y * w + x;
++			// B_RGB32 is blue, green, red, alpha in memory
++			rgb[i * 3] = in[2];
++			rgb[i * 3 + 1] = in[1];
++			rgb[i * 3 + 2] = in[0];
++			uint8 a = 255;
++			if (mode == B_OP_ALPHA && hasAlpha) {
++				a = in[3];
++			} else if (mode != B_OP_COPY) {
++				uint32 pixel = in[0] | (in[1] << 8) | (in[2] << 16)
++					| ((uint32)in[3] << 24);
++				if (pixel == B_TRANSPARENT_MAGIC_RGBA32
++					|| (hasAlpha && in[3] == 0)) {
++					a = 0;
++				}
++			}
++			if (a != 255) {
++				alpha[i] = (char)a;
++				transparent = true;
++			}
++		}
++	}
++	delete converted;
++
++	std::string name = fWriter.ImageName(rgb, transparent ? alpha : "", w, h,
++		(flags & B_FILTER_BITMAP_BILINEAR) != 0);
++
++	// the image's unit square onto the destination rect, its first row at
++	// the top
++	Matrix m = _Matrix();
++	double dw = dest.Width() + 1, dh = dest.Height() + 1;
++	double ox, oy;
++	m.Apply(dest.left, dest.top + dh, ox, oy);
++	Matrix image(m.a * dw, m.b * dw, -m.c * dh, -m.d * dh, ox, oy);
++
++	_Begin(true, false);
++	std::string& out = fWriter.Content();
++	append_matrix(out, image);
++	out += "cm ";
++	out += name;
++	out += " Do\nQ\n";
++}
++
++
++void
++PicturePainter::SetClippingRects(const BRect* rects, uint32 count)
++{
++	PaintState& state = _State();
++	if (count == 0) {
++		state.hasClip = false;
++		state.clip.clear();
++		return;
++	}
++	Matrix m = _Matrix();
++	fPath.clear();
++	for (uint32 i = 0; i < count; i++) {
++		_MoveTo(m, rects[i].left, rects[i].top);
++		_LineTo(m, rects[i].right + 1, rects[i].top);
++		_LineTo(m, rects[i].right + 1, rects[i].bottom + 1);
++		_LineTo(m, rects[i].left, rects[i].bottom + 1);
++		fPath += "h\n";
++	}
++	state.clip = fPath + "W n\n";
++	state.hasClip = true;
++	fPath.clear();
++}
++
++
++void
++PicturePainter::ClipToRect(const BRect& rect, bool inverse)
++{
++	if (inverse)
++		return;
++	Matrix m = _Matrix();
++	fPath.clear();
++	_MoveTo(m, rect.left, rect.top);
++	_LineTo(m, rect.right + 1, rect.top);
++	_LineTo(m, rect.right + 1, rect.bottom + 1);
++	_LineTo(m, rect.left, rect.bottom + 1);
++	fPath += "h W n\n";
++	_State().extraClips.push_back(fPath);
++	fPath.clear();
++}
++
++
++void
++PicturePainter::ClipToShape(int32 opCount, const uint32* ops,
++	int32 pointCount, const BPoint* points, bool inverse)
++{
++	if (inverse)
++		return;
++	BShape shape;
++	// the same op list BShape flattens to
++	BMessage archive;
++	archive.AddData("ops", B_INT32_TYPE, ops, opCount * sizeof(uint32));
++	for (int32 i = 0; i < pointCount; i++)
++		archive.AddPoint("pts", points[i]);
++	BShape* fromArchive = new BShape(&archive);
++	Matrix m = _Matrix();
++	std::string path;
++	PathIterator iterator(path, m, 0.0f);
++	iterator.Iterate(fromArchive);
++	delete fromArchive;
++	if (!iterator.IsEmpty())
++		_State().extraClips.push_back(path + "W n\n");
++}
++
++
++void
++PicturePainter::PushState()
++{
++	PaintState next = _State();
++	next.origin = BPoint(0, 0);
++	next.scale = 1.0f;
++	next.transform.Reset();
++	next.hasClip = false;
++	next.clip.clear();
++	next.extraClips.clear();
++	fStates.push_back(next);
++}
++
++
++void
++PicturePainter::PopState()
++{
++	if (fStates.size() > 2)
++		fStates.pop_back();
++}
++
++
++void
++PicturePainter::SetOrigin(BPoint origin)
++{
++	PaintState& state = _State();
++	state.origin = origin;
++	if (fStates.size() > 1) {
++		const PaintState& previous = fStates[fStates.size() - 2];
++		state.combinedOrigin = previous.combinedOrigin
++			+ BPoint(origin.x * previous.combinedScale,
++				origin.y * previous.combinedScale);
++	} else
++		state.combinedOrigin = origin;
++}
++
++
++void
++PicturePainter::SetScale(float scale)
++{
++	PaintState& state = _State();
++	state.scale = scale;
++	state.combinedScale = fStates.size() > 1
++		? fStates[fStates.size() - 2].combinedScale * scale : scale;
++}
++
++
++void
++PicturePainter::SetTransform(const BAffineTransform& transform)
++{
++	PaintState& state = _State();
++	state.transform = transform;
++	state.combinedTransform = fStates.size() > 1
++		? fStates[fStates.size() - 2].combinedTransform * transform
++		: transform;
++}
++
++
++void
++PicturePainter::TranslateBy(double x, double y)
++{
++	BAffineTransform transform = _State().transform;
++	transform.PreTranslateBy(x, y);
++	SetTransform(transform);
++}
++
++
++void
++PicturePainter::ScaleBy(double x, double y)
++{
++	BAffineTransform transform = _State().transform;
++	transform.PreScaleBy(x, y);
++	SetTransform(transform);
++}
++
++
++void
++PicturePainter::RotateBy(double radians)
++{
++	BAffineTransform transform = _State().transform;
++	transform.PreRotateBy(radians);
++	SetTransform(transform);
++}
++
++
++void
++PicturePainter::SetGradientColor(const BGradient& gradient)
++{
++	// the color halfway along it
++	int32 count = gradient.CountColorStops();
++	if (count == 0)
++		return;
++	BGradient::ColorStop* stop = gradient.ColorStopAt(count / 2);
++	if (stop != NULL)
++		_State().high = stop->color;
++}
++
++
++// #pragma mark - callback table
++
++
++#define P(user) (*(PicturePainter*)(user))
++
++void cb_nop(void*) {}
++void cb_move_pen_by(void* u, BPoint d) { P(u).MovePenBy(d); }
++void cb_stroke_line(void* u, BPoint a, BPoint b) { P(u).StrokeLine(a, b); }
++void cb_stroke_rect(void* u, BRect r) { P(u).DrawRect(r, false); }
++void cb_fill_rect(void* u, BRect r) { P(u).DrawRect(r, true); }
++void cb_stroke_round_rect(void* u, BRect r, BPoint radii)
++	{ P(u).DrawRoundRect(r, radii, false); }
++void cb_fill_round_rect(void* u, BRect r, BPoint radii)
++	{ P(u).DrawRoundRect(r, radii, true); }
++void cb_stroke_bezier(void* u, BPoint* p) { P(u).DrawBezier(p, false); }
++void cb_fill_bezier(void* u, BPoint* p) { P(u).DrawBezier(p, true); }
++void cb_stroke_arc(void* u, BPoint c, BPoint r, float s, float a)
++	{ P(u).DrawArc(c, r, s, a, false); }
++void cb_fill_arc(void* u, BPoint c, BPoint r, float s, float a)
++	{ P(u).DrawArc(c, r, s, a, true); }
++void cb_stroke_ellipse(void* u, BPoint c, BPoint r)
++	{ P(u).DrawEllipse(c, r, false); }
++void cb_fill_ellipse(void* u, BPoint c, BPoint r)
++	{ P(u).DrawEllipse(c, r, true); }
++void cb_stroke_polygon(void* u, int32 n, const BPoint* p, bool closed)
++	{ P(u).DrawPolygon(n, p, closed, false); }
++void cb_fill_polygon(void* u, int32 n, const BPoint* p, bool closed)
++	{ P(u).DrawPolygon(n, p, closed, true); }
++void cb_stroke_shape(void* u, const BShape* s) { P(u).DrawShape(s, false); }
++void cb_fill_shape(void* u, const BShape* s) { P(u).DrawShape(s, true); }
++void cb_draw_string(void* u, const char* s, float nonspace, float space)
++	{ P(u).DrawString(s, nonspace, space); }
++void cb_draw_pixels(void* u, BRect src, BRect dest, int32 w, int32 h,
++	int32 bpr, int32 format, int32 flags, const void* data)
++	{ P(u).DrawPixels(src, dest, w, h, bpr, format, flags, data); }
++void cb_draw_picture(void*, BPoint, int32) {}
++void cb_set_clipping_rects(void* u, const BRect* r, uint32 n)
++	{ P(u).SetClippingRects(r, n); }
++void cb_clip_to_picture(void*, int32, BPoint, bool) {}
++void cb_push_state(void* u) { P(u).PushState(); }
++void cb_pop_state(void* u) { P(u).PopState(); }
++void cb_set_origin(void* u, BPoint p) { P(u).SetOrigin(p); }
++void cb_set_pen_location(void* u, BPoint p) { P(u)._State().pen = p; }
++void cb_set_drawing_mode(void* u, drawing_mode m) { P(u)._State().mode = m; }
++void cb_set_line_mode(void* u, cap_mode c, join_mode j, float miter)
++{
++	P(u)._State().cap = c;
++	P(u)._State().join = j;
++	P(u)._State().miterLimit = miter;
++}
++void cb_set_pen_size(void* u, float s) { P(u)._State().penSize = s; }
++void cb_set_fore_color(void* u, rgb_color c) { P(u)._State().high = c; }
++void cb_set_back_color(void* u, rgb_color c) { P(u)._State().low = c; }
++void cb_set_stipple_pattern(void* u, pattern p) { P(u)._State().stipple = p; }
++void cb_set_scale(void* u, float s) { P(u).SetScale(s); }
++void cb_set_font_family(void* u, const char* f) { P(u)._State().family = f; }
++void cb_set_font_style(void* u, const char* s) { P(u)._State().style = s; }
++void cb_set_font_spacing(void* u, int32 s)
++	{ P(u)._State().fontSpacing = (uint8)s; }
++void cb_set_font_size(void* u, float s) { P(u)._State().fontSize = s; }
++void cb_set_font_rotate(void* u, float r) { P(u)._State().fontRotation = r; }
++void cb_set_font_encoding(void*, int32) {}
++void cb_set_font_flags(void*, int32) {}
++void cb_set_font_shear(void* u, float s) { P(u)._State().fontShear = s; }
++void cb_set_font_bpp(void*, int32) {}
++void cb_set_font_face(void* u, int32 f) { P(u)._State().fontFace = (uint16)f; }
++void cb_set_blending_mode(void*, source_alpha, alpha_function) {}
++void cb_set_transform(void* u, const BAffineTransform& t)
++	{ P(u).SetTransform(t); }
++void cb_translate_by(void* u, double x, double y) { P(u).TranslateBy(x, y); }
++void cb_scale_by(void* u, double x, double y) { P(u).ScaleBy(x, y); }
++void cb_rotate_by(void* u, double a) { P(u).RotateBy(a); }
++void cb_blend_layer(void*, class Layer*) {}
++void cb_clip_to_rect(void* u, const BRect& r, bool inverse)
++	{ P(u).ClipToRect(r, inverse); }
++void cb_clip_to_shape(void* u, int32 opCount, const uint32 ops[],
++	int32 ptCount, const BPoint pts[], bool inverse)
++	{ P(u).ClipToShape(opCount, ops, ptCount, pts, inverse); }
++void cb_draw_string_locations(void* u, const char* s, const BPoint* l,
++	size_t n)
++	{ P(u).DrawStringLocations(s, l, n); }
++
++// gradients: their middle color, then the plain operation
++#define GRADIENT(user, gradient, call) \
++	{ rgb_color saved = P(user)._State().high; \
++	P(user).SetGradientColor(gradient); call; \
++	P(user)._State().high = saved; }
++
++void cb_fill_rect_gradient(void* u, BRect r, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawRect(r, true))
++void cb_stroke_rect_gradient(void* u, BRect r, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawRect(r, false))
++void cb_fill_round_rect_gradient(void* u, BRect r, BPoint radii,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawRoundRect(r, radii, true))
++void cb_stroke_round_rect_gradient(void* u, BRect r, BPoint radii,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawRoundRect(r, radii, false))
++void cb_fill_bezier_gradient(void* u, const BPoint* p, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawBezier(p, true))
++void cb_stroke_bezier_gradient(void* u, const BPoint* p, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawBezier(p, false))
++void cb_fill_arc_gradient(void* u, BPoint c, BPoint r, float s, float a,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawArc(c, r, s, a, true))
++void cb_stroke_arc_gradient(void* u, BPoint c, BPoint r, float s, float a,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawArc(c, r, s, a, false))
++void cb_fill_ellipse_gradient(void* u, BPoint c, BPoint r, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawEllipse(c, r, true))
++void cb_stroke_ellipse_gradient(void* u, BPoint c, BPoint r,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawEllipse(c, r, false))
++void cb_fill_polygon_gradient(void* u, int32 n, const BPoint* p, bool closed,
++	const BGradient& g)
++	GRADIENT(u, g, P(u).DrawPolygon(n, p, closed, true))
++void cb_stroke_polygon_gradient(void* u, int32 n, const BPoint* p,
++	bool closed, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawPolygon(n, p, closed, false))
++void cb_fill_shape_gradient(void* u, BShape s, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawShape(&s, true))
++void cb_stroke_shape_gradient(void* u, BShape s, const BGradient& g)
++	GRADIENT(u, g, P(u).DrawShape(&s, false))
++void cb_set_fill_rule(void* u, int32 rule) { P(u)._State().fillRule = rule; }
++void cb_stroke_line_gradient(void* u, BPoint a, BPoint b, const BGradient& g)
++	GRADIENT(u, g, P(u).StrokeLine(a, b))
++
++#undef GRADIENT
++#undef P
++
++
++void* const kCallbacks[] = {
++	(void*)cb_nop,
++	(void*)cb_move_pen_by,
++	(void*)cb_stroke_line,
++	(void*)cb_stroke_rect,
++	(void*)cb_fill_rect,
++	(void*)cb_stroke_round_rect,
++	(void*)cb_fill_round_rect,
++	(void*)cb_stroke_bezier,
++	(void*)cb_fill_bezier,
++	(void*)cb_stroke_arc,
++	(void*)cb_fill_arc,
++	(void*)cb_stroke_ellipse,
++	(void*)cb_fill_ellipse,
++	(void*)cb_stroke_polygon,
++	(void*)cb_fill_polygon,
++	(void*)cb_stroke_shape,
++	(void*)cb_fill_shape,
++	(void*)cb_draw_string,
++	(void*)cb_draw_pixels,
++	(void*)cb_draw_picture,
++	(void*)cb_set_clipping_rects,
++	(void*)cb_clip_to_picture,
++	(void*)cb_push_state,
++	(void*)cb_pop_state,
++	(void*)cb_nop,		// enter_state_change
++	(void*)cb_nop,		// exit_state_change
++	(void*)cb_nop,		// enter_font_state
++	(void*)cb_nop,		// exit_font_state
++	(void*)cb_set_origin,
++	(void*)cb_set_pen_location,
++	(void*)cb_set_drawing_mode,
++	(void*)cb_set_line_mode,
++	(void*)cb_set_pen_size,
++	(void*)cb_set_fore_color,
++	(void*)cb_set_back_color,
++	(void*)cb_set_stipple_pattern,
++	(void*)cb_set_scale,
++	(void*)cb_set_font_family,
++	(void*)cb_set_font_style,
++	(void*)cb_set_font_spacing,
++	(void*)cb_set_font_size,
++	(void*)cb_set_font_rotate,
++	(void*)cb_set_font_encoding,
++	(void*)cb_set_font_flags,
++	(void*)cb_set_font_shear,
++	(void*)cb_set_font_bpp,
++	(void*)cb_set_font_face,
++	(void*)cb_set_blending_mode,
++	(void*)cb_set_transform,
++	(void*)cb_translate_by,
++	(void*)cb_scale_by,
++	(void*)cb_rotate_by,
++	(void*)cb_blend_layer,
++	(void*)cb_clip_to_rect,
++	(void*)cb_clip_to_shape,
++	(void*)cb_draw_string_locations,
++	(void*)cb_fill_rect_gradient,
++	(void*)cb_stroke_rect_gradient,
++	(void*)cb_fill_round_rect_gradient,
++	(void*)cb_stroke_round_rect_gradient,
++	(void*)cb_fill_bezier_gradient,
++	(void*)cb_stroke_bezier_gradient,
++	(void*)cb_fill_arc_gradient,
++	(void*)cb_stroke_arc_gradient,
++	(void*)cb_fill_ellipse_gradient,
++	(void*)cb_stroke_ellipse_gradient,
++	(void*)cb_fill_polygon_gradient,
++	(void*)cb_stroke_polygon_gradient,
++	(void*)cb_fill_shape_gradient,
++	(void*)cb_stroke_shape_gradient,
++	(void*)cb_set_fill_rule,
++	(void*)cb_stroke_line_gradient,
++};
++
++
++void
++PicturePainter::Play(BPicture* picture)
++{
++	picture->Play(const_cast<void**>(kCallbacks),
++		sizeof(kCallbacks) / sizeof(kCallbacks[0]), this);
++}
++
++
++}	// namespace
++
++
++// #pragma mark - PDFWriter
++
++
++PDFWriter::PDFWriter(Transport* transport, float devicePixel)
++	:
++	fTransport(transport),
++	fDevicePixel(devicePixel),
++	fWritten(0),
++	fPageWidth(0),
++	fPageHeight(0),
++	fUsedTextFont(false),
++	fTextFontObject(0)
++{
++	fOffsets.resize(kFirstFreeObject, 0);
++	static const char kHeader[] = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
++	_Write(kHeader, sizeof(kHeader) - 1);
++}
++
++
++PDFWriter::~PDFWriter()
++{
++}
++
++
++int
++PDFWriter::_NewObject()
++{
++	fOffsets.push_back(0);
++	return (int)fOffsets.size() - 1;
++}
++
++
++void
++PDFWriter::_BeginObject(int object)
++{
++	fOffsets[object] = fWritten;
++	_Print("%d 0 obj\n", object);
++}
++
++
++void
++PDFWriter::_Write(const void* data, size_t size)
++{
++	fTransport->Write(data, size);
++	fWritten += size;
++}
++
++
++void
++PDFWriter::_Print(const char* format, ...)
++{
++	char buffer[1024];
++	va_list args;
++	va_start(args, format);
++	int length = vsnprintf(buffer, sizeof(buffer), format, args);
++	va_end(args);
++	if (length < 0)
++		return;
++	if ((size_t)length >= sizeof(buffer))
++		length = sizeof(buffer) - 1;
++	_Write(buffer, length);
++}
++
++
++void
++PDFWriter::_WriteStream(int object, const std::string& dictionary,
++	const std::string& data, bool deflate)
++{
++	std::string body = deflate ? deflate_string(data) : data;
++	_BeginObject(object);
++	_Print("<< %s%s /Length %zu >>\nstream\n", dictionary.c_str(),
++		deflate ? " /Filter /FlateDecode" : "", body.size());
++	_Write(body);
++	_Print("\nendstream\nendobj\n");
++}
++
++
++void
++PDFWriter::BeginPage(float width, float height)
++{
++	fPageWidth = width;
++	fPageHeight = height;
++	fContent.clear();
++}
++
++
++void
++PDFWriter::DrawPicture(BPicture* picture, BPoint where, float scale,
++	BRect clip)
++{
++	// picture coordinates (y downwards, from the printable area's top left)
++	// to the page's (y upwards, from its bottom left)
++	Matrix page = Matrix::Translate(0, fPageHeight)
++		* Matrix::Scaling(scale, -scale);
++
++	std::string pageClip;
++	double x0, y0, x1, y1;
++	page.Apply(clip.left, clip.top, x0, y0);
++	page.Apply(clip.right + 1, clip.bottom + 1, x1, y1);
++	append_numbers(pageClip, {std::min(x0, x1), std::min(y0, y1),
++		fabs(x1 - x0), fabs(y1 - y0)});
++	pageClip += "re W n\n";
++
++	PicturePainter painter(*this, page, where, pageClip);
++	painter.Play(picture);
++}
++
++
++void
++PDFWriter::EndPage()
++{
++	int content = _NewObject();
++	_WriteStream(content, "", fContent, true);
++	fContent.clear();
++
++	int page = _NewObject();
++	_BeginObject(page);
++	std::string box;
++	append_numbers(box, {0, 0, fPageWidth, fPageHeight});
++	_Print("<< /Type /Page /Parent %d 0 R /MediaBox [%s] "
++		"/Resources %d 0 R /Contents %d 0 R >>\nendobj\n", kPagesObject,
++		box.c_str(), kResourcesObject, content);
++	fPageObjects.push_back(page);
++}
++
++
++std::string
++PDFWriter::ImageName(const std::string& rgb, const std::string& alpha,
++	int width, int height, bool interpolate)
++{
++	char key[64];
++	snprintf(key, sizeof(key), "%dx%d/%zx/%zx/%d", width, height,
++		std::hash<std::string>()(rgb), std::hash<std::string>()(alpha),
++		interpolate);
++	std::map<std::string, std::string>::iterator found = fImages.find(key);
++	if (found != fImages.end())
++		return found->second;
++
++	char dictionary[256];
++	int mask = 0;
++	if (!alpha.empty()) {
++		mask = _NewObject();
++		snprintf(dictionary, sizeof(dictionary),
++			"/Type /XObject /Subtype /Image /Width %d /Height %d "
++			"/ColorSpace /DeviceGray /BitsPerComponent 8", width, height);
++		_WriteStream(mask, dictionary, alpha, true);
++	}
++	int object = _NewObject();
++	int length = snprintf(dictionary, sizeof(dictionary),
++		"/Type /XObject /Subtype /Image /Width %d /Height %d "
++		"/ColorSpace /DeviceRGB /BitsPerComponent 8%s", width, height,
++		interpolate ? " /Interpolate true" : "");
++	if (mask != 0) {
++		snprintf(dictionary + length, sizeof(dictionary) - length,
++			" /SMask %d 0 R", mask);
++	}
++	_WriteStream(object, dictionary, rgb, true);
++
++	char name[32];
++	snprintf(name, sizeof(name), "/Im%d", object);
++	fImages[key] = name;
++	fXObjects.push_back(std::make_pair(std::string(name + 1), object));
++	return name;
++}
++
++
++// The form XObject that draws one glyph: found by font and character, or
++// written from the outline given. "" when it has not been written and no
++// outline came; "-" for a glyph with nothing to draw (a space).
++std::string
++PDFWriter::GlyphName(const std::string& fontKey, uint32 code,
++	const std::string& path, BRect bounds)
++{
++	char codeText[16];
++	snprintf(codeText, sizeof(codeText), "#%x", (unsigned)code);
++	std::string key = fontKey + codeText;
++	std::map<std::string, std::string>::iterator found = fGlyphs.find(key);
++	if (found != fGlyphs.end())
++		return found->second;
++	if (path.empty())
++		return "";
++	if (path == " " || !bounds.IsValid()) {
++		fGlyphs[key] = "-";
++		return "-";
++	}
++
++	int object = _NewObject();
++	std::string dictionary = "/Type /XObject /Subtype /Form /BBox [";
++	append_numbers(dictionary, {floor(bounds.left) - 1,
++		floor(bounds.top) - 1, ceil(bounds.right) + 1,
++		ceil(bounds.bottom) + 1});
++	dictionary += "]";
++	_WriteStream(object, dictionary, path + "f\n", true);
++
++	char name[32];
++	snprintf(name, sizeof(name), "/G%d", object);
++	fGlyphs[key] = name;
++	fXObjects.push_back(std::make_pair(std::string(name + 1), object));
++	return name;
++}
++
++
++std::string
++PDFWriter::AlphaName(int alpha)
++{
++	std::map<int, std::string>::iterator found = fAlphas.find(alpha);
++	if (found != fAlphas.end())
++		return found->second;
++	char name[16];
++	snprintf(name, sizeof(name), "/A%d", alpha);
++	fAlphas[alpha] = name;
++	return name;
++}
++
++
++// The invisible text layer's font: Unicode code points as CIDs, nothing to
++// draw (it is never drawn), every glyph one em wide, and a ToUnicode map
++// that turns the CIDs back into the text.
++void
++PDFWriter::_WriteTextFont()
++{
++	std::string cmap =
++		"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
++		"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 "
++		">> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
++		"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
++	// bfranges may not cross a change of the first byte; none for the
++	// surrogates
++	std::string ranges;
++	int count = 0;
++	char line[64];
++	for (int high = 0; high < 256; high++) {
++		if (high >= 0xd8 && high <= 0xdf)
++			continue;
++		snprintf(line, sizeof(line), "<%02X00> <%02XFF> <%02X00>\n", high,
++			high, high);
++		ranges += line;
++		if (++count == 100) {
++			cmap += "100 beginbfrange\n" + ranges + "endbfrange\n";
++			ranges.clear();
++			count = 0;
++		}
++	}
++	if (count > 0) {
++		snprintf(line, sizeof(line), "%d beginbfrange\n", count);
++		cmap += line + ranges + "endbfrange\n";
++	}
++	cmap += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\n"
++		"end\n";
++
++	int toUnicode = _NewObject();
++	_WriteStream(toUnicode, "", cmap, true);
++
++	int descriptor = _NewObject();
++	_BeginObject(descriptor);
++	_Print("<< /Type /FontDescriptor /FontName /RenkuText /Flags 4 "
++		"/FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 "
++		"/Descent -200 /CapHeight 700 /StemV 80 >>\nendobj\n");
++
++	int descendant = _NewObject();
++	_BeginObject(descendant);
++	_Print("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /RenkuText "
++		"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) "
++		"/Supplement 0 >> /FontDescriptor %d 0 R /DW 1000 >>\nendobj\n", descriptor);
++
++	fTextFontObject = _NewObject();
++	_BeginObject(fTextFontObject);
++	_Print("<< /Type /Font /Subtype /Type0 /BaseFont /RenkuText "
++		"/Encoding /Identity-H /DescendantFonts [%d 0 R] /ToUnicode %d 0 R "
++		">>\nendobj\n", descendant, toUnicode);
++}
++
++
++void
++PDFWriter::Finish(const std::string& title)
++{
++	if (fUsedTextFont)
++		_WriteTextFont();
++
++	_BeginObject(kResourcesObject);
++	_Print("<< /ProcSet [/PDF /Text /ImageC /ImageB] /XObject <<");
++	for (size_t i = 0; i < fXObjects.size(); i++) {
++		_Print(" /%s %d 0 R", fXObjects[i].first.c_str(),
++			fXObjects[i].second);
++	}
++	_Print(" >> /ExtGState <<");
++	for (std::map<int, std::string>::iterator it = fAlphas.begin();
++			it != fAlphas.end(); it++) {
++		_Print(" %s << /ca %.3f /CA %.3f >>", it->second.c_str(),
++			it->first / 255.0, it->first / 255.0);
++	}
++	_Print(" >>");
++	if (fTextFontObject != 0)
++		_Print(" /Font << /RenkuText %d 0 R >>", fTextFontObject);
++	_Print(" >>\nendobj\n");
++
++	_BeginObject(kPagesObject);
++	_Print("<< /Type /Pages /Kids [");
++	for (size_t i = 0; i < fPageObjects.size(); i++)
++		_Print(" %d 0 R", fPageObjects[i]);
++	_Print(" ] /Count %zu >>\nendobj\n", fPageObjects.size());
++
++	_BeginObject(kInfoObject);
++	_Print("<< /Producer (RenkuOS PDF printer) /Title ");
++	_Write(pdf_text_string(title));
++	_Print(" >>\nendobj\n");
++
++	_BeginObject(kCatalogObject);
++	_Print("<< /Type /Catalog /Pages %d 0 R >>\nendobj\n", kPagesObject);
++
++	off_t xref = fWritten;
++	_Print("xref\n0 %zu\n", fOffsets.size());
++	_Print("0000000000 65535 f \n");
++	for (size_t i = 1; i < fOffsets.size(); i++)
++		_Print("%010lld 00000 n \n", (long long)fOffsets[i]);
++	_Print("trailer\n<< /Size %zu /Root %d 0 R /Info %d 0 R >>\n"
++		"startxref\n%lld\n%%%%EOF\n", fOffsets.size(), kCatalogObject,
++		kInfoObject, (long long)xref);
 +}
 diff --git a/src/add-ons/print/drivers/pdf/PDF.h b/src/add-ons/print/drivers/pdf/PDF.h
 new file mode 100644
-index 00000000..59a3e573
+index 00000000..11daa37b
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDF.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,82 @@
 +/*
 + * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
 + */
@@ -572,43 +2001,77 @@ index 00000000..59a3e573
 +#define PDF_DRIVER_H
 +
 +
++#include <map>
 +#include <string>
 +#include <vector>
 +
-+#include "GraphicsDriver.h"
++#include <Rect.h>
 +
 +
-+class PDFDriver : public GraphicsDriver {
++class BPicture;
++class Transport;
++
++
++/*!	Writes a PDF document to a printer transport, page by page, from the
++	BPictures of a print job: each picture's drawing becomes the PDF's own
++	drawing (paths, text as glyph outlines with an invisible text layer to
++	select and search, images), not an image of the page.
++*/
++class PDFWriter {
 +public:
-+						PDFDriver(BMessage* message, PrinterData* printerData,
-+							const PrinterCap* printerCap);
++								PDFWriter(Transport* transport,
++									float devicePixel);
++								~PDFWriter();
 +
-+protected:
-+	virtual	bool		StartDocument();
-+	virtual	bool		StartPage(int page);
-+	virtual	bool		NextBand(BBitmap* bitmap, BPoint* offset);
-+	virtual	bool		EndPage(int page);
-+	virtual	bool		EndDocument(bool success);
++			void				BeginPage(float width, float height);
++			void				DrawPicture(BPicture* picture, BPoint where,
++									float scale, BRect clip);
++			void				EndPage();
++			void				Finish(const std::string& title);
++
++	// for the picture painter (PDF.cpp)
++			std::string&		Content() { return fContent; }
++			std::string			ImageName(const std::string& rgb,
++									const std::string& alpha, int width,
++									int height, bool interpolate);
++			std::string			GlyphName(const std::string& fontKey,
++									uint32 code, const std::string& path,
++									BRect bounds);
++			std::string			AlphaName(int alpha);
++			void				UseTextFont() { fUsedTextFont = true; }
++			float				DevicePixel() const { return fDevicePixel; }
 +
 +private:
-+			int			_NewObject();
-+			void		_BeginObject(int object);
-+			void		_Write(const void* data, size_t size);
-+			void		_Print(const char* format, ...)
-+							__attribute__((format(printf, 2, 3)));
-+			void		_WriteImage(const uint8* rgb, int width, int height,
-+							int x, int y);
++			int					_NewObject();
++			void				_BeginObject(int object);
++			void				_Write(const void* data, size_t size);
++			void				_Write(const std::string& text)
++									{ _Write(text.data(), text.size()); }
++			void				_Print(const char* format, ...)
++									__attribute__((format(printf, 2, 3)));
++			void				_WriteStream(int object,
++									const std::string& dictionary,
++									const std::string& data, bool deflate);
++			void				_WriteTextFont();
 +
-+			off_t		fWritten;
-+			std::vector<off_t> fOffsets;
-+				// of each object, by number (index 0 unused)
-+			std::vector<int> fPageObjects;
-+			std::vector<int> fPageImages;
-+				// image objects on the current page
-+			std::string	fContent;
-+				// the current page's content stream
-+			float		fPageWidth;
-+			float		fPageHeight;
++			Transport*			fTransport;
++			float				fDevicePixel;
++			off_t				fWritten;
++			std::vector<off_t>	fOffsets;
++			std::vector<int>	fPageObjects;
++			std::string			fContent;
++			float				fPageWidth;
++			float				fPageHeight;
++
++			std::map<std::string, std::string> fImages;
++				// content hash -> resource name
++			std::map<std::string, std::string> fGlyphs;
++				// font key + code -> resource name
++			std::map<int, std::string> fAlphas;
++			std::vector<std::pair<std::string, int> > fXObjects;
++				// resource name, object
++			bool				fUsedTextFont;
++			int					fTextFontObject;
 +};
 +
 +
@@ -776,89 +2239,432 @@ index 00000000..7e04ffee
 +#endif // PDF_CAP_H
 diff --git a/src/add-ons/print/drivers/pdf/PDFEntry.cpp b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
 new file mode 100644
-index 00000000..c17a5ee5
+index 00000000..027800df
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,330 @@
 +/*
 + * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
++ *
++ * The driver's entry points. Page Setup and Print come from libprint's
++ * dialogs (UIDriver), as for every libprint driver; the job does not go
++ * through libprint's PrinterDriver/GraphicsDriver, which can only render
++ * pages into bitmaps: take_job reads the spool file itself and hands each
++ * page's pictures to PDFWriter, which turns their drawing into PDF.
 + */
 +
 +
++#include <fs_attr.h>
++#include <math.h>
++#include <string.h>
++
++#include <Alert.h>
++#include <DataIO.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Message.h>
++#include <Node.h>
++#include <Path.h>
++#include <PrintJob.h>
++#include <StackOrHeapArray.h>
++
++#include "GraphicsDriver.h"
++#include "JobData.h"
 +#include "PDF.h"
 +#include "PDFCap.h"
-+#include "JobData.h"
-+#include "PrinterDriver.h"
++#include "Preview.h"
++#include "PrinterData.h"
++#include "PrintProcess.h"
++#include "PrintUtils.h"
++#include "SpoolMetaData.h"
++#include "Transport.h"
++#include "UIDriver.h"
 +
-+#include <Message.h>
++
++#define kAttrPageSettings "libprint/page_settings"
++#define kAttrJobSettings  "libprint/job_settings"
 +
 +
-+class PDFPrinterDriver : public PrinterDriver {
-+public:
-+	PDFPrinterDriver(BNode* printerFolder)
++namespace {
++
++
++struct Driver {
++	Driver(BNode* spoolFolder)
 +		:
-+		PrinterDriver(printerFolder)
++		spoolFolder(spoolFolder),
++		printerData(spoolFolder),
++		printerCap(NULL)
 +	{
++		printerData.Load();
++		printerCap = new PDFCap(&printerData);
 +	}
 +
-+	const char* GetSignature() const
++	~Driver()
 +	{
-+		return "application/x-vnd.Renku-pdf-printer";
++		delete printerCap;
 +	}
 +
-+	const char* GetDriverName() const
-+	{
-+		return "PDF";
-+	}
-+
-+	const char* GetVersion() const
-+	{
-+		return "1.0";
-+	}
-+
-+	const char* GetCopyright() const
-+	{
-+		return "PDF driver Copyright 2026 RENKU arm64.\n";
-+	}
-+
-+	PrinterCap* InstantiatePrinterCap(PrinterData* printerData)
-+	{
-+		return new PDFCap(printerData);
-+	}
-+
-+	GraphicsDriver* InstantiateGraphicsDriver(BMessage* settings,
-+		PrinterData* printerData, PrinterCap* printerCap)
-+	{
-+		return new PDFDriver(settings, printerData, printerCap);
-+	}
-+
-+	// The settings Page Setup and Print would give with nothing changed:
-+	// what print_server hands an application that prints without showing
-+	// either (BPrintJob's default settings, PSRV_GET_DEFAULT_SETTINGS).
-+	BMessage* DefaultSettings()
-+	{
-+		BMessage* settings = new BMessage;
-+		JobData jobData(settings, GetPrinterCap(), JobData::kJobSettings);
-+		jobData.Save(settings);
-+		return settings;
-+	}
++	BNode*			spoolFolder;
++	PrinterData		printerData;
++	PrinterCap*		printerCap;
 +};
 +
 +
-+PrinterDriver*
-+instantiate_printer_driver(BNode* printerFolder)
++// what Page Setup or Print gave last time, under what the application
++// passes now (libprint's PrinterDriver does the same)
++void
++merge_with_stored(BNode* spoolFolder, const char* attribute,
++	BMessage* settings)
 +{
-+	return new PDFPrinterDriver(printerFolder);
++	attr_info info;
++	if (spoolFolder == NULL
++		|| spoolFolder->GetAttrInfo(attribute, &info) != B_OK
++		|| info.size <= 0) {
++		return;
++	}
++	BStackOrHeapArray<char, 0> data(info.size);
++	if (!data.IsValid())
++		return;
++	BMessage stored;
++	if (spoolFolder->ReadAttr(attribute, B_MESSAGE_TYPE, 0, data, info.size)
++			== info.size
++		&& stored.Unflatten(data) == B_OK) {
++		AddFields(&stored, settings);
++		*settings = stored;
++	}
 +}
 +
 +
-+// libprint has no default_settings(); print_server asks a driver for it
++void
++store(BNode* spoolFolder, const char* attribute, BMessage* settings)
++{
++	if (spoolFolder == NULL || settings == NULL || settings->what != 'okok')
++		return;
++	BMallocIO data;
++	if (settings->Flatten(&data) == B_OK) {
++		spoolFolder->WriteAttr(attribute, B_MESSAGE_TYPE, 0, data.Buffer(),
++			data.BufferLength());
++	}
++}
++
++
++BRect
++rotate(BRect rect)
++{
++	return BRect(rect.top, rect.left, rect.bottom, rect.right);
++}
++
++
++void
++show_error(const char* text)
++{
++	BAlert* alert = new BAlert("", text, "OK");
++	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
++	alert->Go();
++}
++
++
++}	// namespace
++
++
++extern "C" _EXPORT char*
++add_printer(char* printerName)
++{
++	BPath path;
++	BNode folder;
++	BNode* spoolFolder = NULL;
++	if (find_directory(B_USER_PRINTERS_DIRECTORY, &path) == B_OK
++		&& path.Append(printerName) == B_OK
++		&& folder.SetTo(path.Path()) == B_OK) {
++		spoolFolder = &folder;
++	}
++
++	Driver driver(spoolFolder);
++	const ProtocolClassCap* protocolClass = (const ProtocolClassCap*)
++		driver.printerCap->GetDefaultCap(PrinterCap::kProtocolClass);
++	if (protocolClass != NULL) {
++		driver.printerData.SetProtocolClass(protocolClass->fProtocolClass);
++		driver.printerData.Save();
++	}
++	return printerName;
++}
++
++
++extern "C" _EXPORT BMessage*
++config_page(BNode* spoolFolder, BMessage* settings)
++{
++	Driver driver(spoolFolder);
++	BMessage pageSettings(*settings);
++	merge_with_stored(spoolFolder, kAttrPageSettings, &pageSettings);
++	UIDriver ui(&pageSettings, &driver.printerData, driver.printerCap);
++	BMessage* result = ui.ConfigPage();
++	store(spoolFolder, kAttrPageSettings, result);
++	return result;
++}
++
++
++extern "C" _EXPORT BMessage*
++config_job(BNode* spoolFolder, BMessage* settings)
++{
++	Driver driver(spoolFolder);
++	BMessage jobSettings(*settings);
++	merge_with_stored(spoolFolder, kAttrJobSettings, &jobSettings);
++	UIDriver ui(&jobSettings, &driver.printerData, driver.printerCap);
++	BMessage* result = ui.ConfigJob();
++	store(spoolFolder, kAttrJobSettings, result);
++	return result;
++}
++
++
++// The settings Page Setup and Print would give with nothing changed: what
++// print_server hands an application that prints without showing either
++// (BPrintJob's default settings, PSRV_GET_DEFAULT_SETTINGS). libprint has
++// no default_settings().
 +extern "C" _EXPORT BMessage*
 +default_settings(BNode* spoolFolder)
 +{
-+	PDFPrinterDriver* driver = new PDFPrinterDriver(spoolFolder);
-+	driver->InitPrinterDataAndCap();
-+	BMessage* settings = driver->DefaultSettings();
-+	delete driver;
++	Driver driver(spoolFolder);
++	BMessage* settings = new BMessage;
++	JobData jobData(settings, driver.printerCap, JobData::kJobSettings);
++	jobData.Save(settings);
 +	return settings;
 +}
++
++
++extern "C" _EXPORT BMessage*
++take_job(BFile* spoolFile, BNode* spoolFolder, BMessage* settings)
++{
++	Driver driver(spoolFolder);
++
++	print_file_header header;
++	spoolFile->Seek(0, SEEK_SET);
++	if (spoolFile->Read(&header, sizeof(header)) != (ssize_t)sizeof(header)
++		|| header.page_count <= 0) {
++		// nothing to print
++		return new BMessage('okok');
++	}
++	BMessage jobSettings;
++	jobSettings.Unflatten(spoolFile);
++	JobData job(&jobSettings, driver.printerCap, JobData::kJobSettings);
++
++	if (job.GetShowPreview()) {
++		off_t offset = spoolFile->Position();
++		PreviewWindow* preview = new PreviewWindow(spoolFile, true);
++		if (preview->Go() != B_OK)
++			return new BMessage('okok');
++		spoolFile->Seek(offset, SEEK_SET);
++	}
++
++	SpoolMetaData metaData(spoolFile);
++
++	// the physical page: turned for the n-up layouts that turn it
++	const int32 nup = job.GetNup();
++	BRect physical = job.GetPhysicalRect();
++	BRect paper = job.GetPaperRect();
++	if (nup == 2 || nup == 8 || nup == 32 || nup == 128) {
++		physical = rotate(physical);
++		paper = rotate(paper);
++	}
++
++	int32 copies = job.GetCopies();
++	int32 documentCopies = 1;
++	if (job.GetCollate() && header.page_count > 1) {
++		documentCopies = copies;
++		copies = 1;
++	}
++
++	Transport* transport = NULL;
++	bool success = true;
++	try {
++		transport = new Transport(&driver.printerData);
++		if (transport->CheckAbort()) {
++			show_error(transport->LastError().c_str());
++			delete transport;
++			return NULL;
++		}
++		if (transport->IsPrintToFileCanceled()) {
++			delete transport;
++			return new BMessage('okok');
++		}
++
++		const BPoint scale = GraphicsDriver::GetScale(nup,
++			job.GetPhysicalRect(), job.GetScaling());
++		const float pageScale = std::min(scale.x, scale.y);
++		const bool simplex = job.GetPrintStyle() == JobData::kSimplex;
++
++		PDFWriter writer(transport, 72.0f / job.GetXres());
++		for (int32 documentCopy = 0; documentCopy < documentCopies;
++				documentCopy++) {
++			spoolFile->Seek(sizeof(header), SEEK_SET);
++			BMessage skipped;
++			skipped.Unflatten(spoolFile);
++			SpoolData spool(spoolFile, header.page_count, nup,
++				job.GetReverse());
++			if (!spool.startEnum())
++				continue;
++
++			bool more = true;
++			while (more) {
++				PageData* page;
++				if (simplex
++					&& job.GetPageSelection() == JobData::kEvenNumberedPages) {
++					for (int32 i = 0; i < nup && more; i++)
++						more = spool.enumObject(&page);
++					if (!more)
++						break;
++				}
++
++				PageDataList pages;
++				int32 count = nup;
++				do {
++					more = spool.enumObject(&page);
++					pages.push_back(page);
++				} while (more && --count > 0);
++
++				if (more && simplex
++					&& job.GetPageSelection() == JobData::kOddNumberedPages) {
++					for (int32 i = 0; i < nup && more; i++)
++						more = spool.enumObject(&page);
++				}
++
++				for (int32 copy = 0; copy < copies; copy++) {
++					writer.BeginPage(paper.Width(), paper.Height());
++					int index = 0;
++					for (PageDataList::iterator it = pages.begin();
++							it != pages.end(); it++) {
++						BPoint leftTop(GraphicsDriver::GetOffset(nup, index++,
++							job.GetOrientation(), &scale,
++							job.GetScaledPhysicalRect(),
++							job.GetScaledPrintableRect(),
++							job.GetPhysicalRect()));
++						BRect clip(job.GetScaledPrintableRect());
++						clip.OffsetTo(leftTop);
++						// picture coordinates start at the printable
++						// area's top left
++						BPoint margin(job.GetPrintableRect().left
++								/ pageScale,
++							job.GetPrintableRect().top / pageScale);
++						clip.OffsetBy(margin);
++
++						if (!(*it)->startEnum())
++							continue;
++						bool morePictures;
++						do {
++							PictureData* picture;
++							morePictures = (*it)->enumObject(&picture);
++							writer.DrawPicture(picture->picture,
++								margin + leftTop + picture->point, pageScale,
++								clip);
++							delete picture;
++						} while (morePictures);
++					}
++					writer.EndPage();
++				}
++			}
++		}
++		writer.Finish(metaData.GetDescription());
++	} catch (TransportException& error) {
++		success = false;
++		if (transport != NULL && !transport->IsCanceled())
++			show_error(error.What());
++	}
++
++	delete transport;
++	return success ? new BMessage('okok') : NULL;
++}
++
+diff --git a/src/servers/app/ServerFont.cpp b/src/servers/app/ServerFont.cpp
+index 70542b99..8933d324 100644
+--- a/src/servers/app/ServerFont.cpp
++++ b/src/servers/app/ServerFont.cpp
+@@ -52,10 +52,20 @@ VectorToPoint(const FT_Vector *vector)
+ }
+ 
+ 
++// FT_Outline_Decompose() gives where each segment ends, not where it
++// starts; a quadratic segment needs both to become the cubic a BShape holds
++struct OutlineTarget {
++	BShape*	shape;
++	BPoint	current;
++};
++
++
+ int
+ MoveToFunc(const FT_Vector *to, void *user)
+ {
+-	((BShape *)user)->MoveTo(VectorToPoint(to));
++	OutlineTarget* target = (OutlineTarget*)user;
++	target->current = VectorToPoint(to);
++	target->shape->MoveTo(target->current);
+ 	return 0;
+ }
+ 
+@@ -63,7 +73,9 @@ MoveToFunc(const FT_Vector *to, void *user)
+ int
+ LineToFunc(const FT_Vector *to, void *user)
+ {
+-	((BShape *)user)->LineTo(VectorToPoint(to));
++	OutlineTarget* target = (OutlineTarget*)user;
++	target->current = VectorToPoint(to);
++	target->shape->LineTo(target->current);
+ 	return 0;
+ }
+ 
+@@ -71,13 +83,24 @@ LineToFunc(const FT_Vector *to, void *user)
+ int
+ ConicToFunc(const FT_Vector *control, const FT_Vector *to, void *user)
+ {
++	OutlineTarget* target = (OutlineTarget*)user;
++
++	// the quadratic curve (start, control, end) as the cubic it is exactly:
++	// its control points two thirds of the way from either end to the
++	// quadratic's one -- not that one twice, which draws a different, more
++	// angular curve
++	BPoint start = target->current;
++	BPoint quadratic = VectorToPoint(control);
++	BPoint end = VectorToPoint(to);
+ 	BPoint controls[3];
+-
+-	controls[0] = VectorToPoint(control);
+-	controls[1] = controls[0];
+-	controls[2] = VectorToPoint(to);
+-
+-	((BShape *)user)->BezierTo(controls);
++	controls[0] = start + BPoint((quadratic.x - start.x) * 2 / 3,
++		(quadratic.y - start.y) * 2 / 3);
++	controls[1] = end + BPoint((quadratic.x - end.x) * 2 / 3,
++		(quadratic.y - end.y) * 2 / 3);
++	controls[2] = end;
++
++	target->shape->BezierTo(controls);
++	target->current = end;
+ 	return 0;
+ }
+ 
+@@ -85,13 +108,15 @@ ConicToFunc(const FT_Vector *control, const FT_Vector *to, void *user)
+ int
+ CubicToFunc(const FT_Vector *control1, const FT_Vector *control2, const FT_Vector *to, void *user)
+ {
++	OutlineTarget* target = (OutlineTarget*)user;
+ 	BPoint controls[3];
+ 
+ 	controls[0] = VectorToPoint(control1);
+ 	controls[1] = VectorToPoint(control2);
+ 	controls[2] = VectorToPoint(to);
+ 
+-	((BShape *)user)->BezierTo(controls);
++	target->shape->BezierTo(controls);
++	target->current = controls[2];
+ 	return 0;
+ }
+ 
+@@ -461,7 +486,8 @@ ServerFont::GetGlyphShapes(const char charArray[], int32 numChars,
+ 		}
+ 		FT_Load_Char(face, UTF8ToCharCode(&string), FT_LOAD_NO_BITMAP);
+ 		FT_Outline outline = face->glyph->outline;
+-		FT_Outline_Decompose(&outline, &funcs, shapeArray[i]);
++		OutlineTarget target = { shapeArray[i], BPoint(0, 0) };
++		FT_Outline_Decompose(&outline, &funcs, &target);
+ 		shapeArray[i]->Close();
+ 	}
+ 

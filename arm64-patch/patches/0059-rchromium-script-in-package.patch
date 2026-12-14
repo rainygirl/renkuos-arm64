@@ -1,0 +1,54 @@
+From: RENKU arm64
+Subject: [PATCH] R Chromium's install script: in the haiku package
+
+0041's job (data/launch/user's renku-install-rchromium) installs R
+Chromium after a real install by running
+/boot/system/boot/renku-install-rchromium, which 0041 added to the image
+with AddFilesToHaikuImage system boot. It never ran: packagefs is mounted
+over /boot/system, and of the volume underneath only packages, settings,
+cache, var and non-packaged show through, so the script was not there
+(found the same way for 0057's renku-mac-printers, which the launch job
+could not find either).
+
+The script goes into the haiku package with the other boot scripts
+(build/jam/packages/Haiku), on arm64 only, where packagefs serves it.
+
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index efb95199..29582711 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -558,11 +558,7 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+ 		: $(renkuApps) : "RENKU Apps" ;
+ }
+ 
+-# On arm64, install R Chromium from that same repository right after a
+-# real install (data/launch/user's renku-install-rchromium job runs this).
+-if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+-	local renkuInstallRChromium = renku-install-rchromium ;
+-	SEARCH on $(renkuInstallRChromium)
+-		= [ FDirName $(HAIKU_TOP) data system boot ] ;
+-	AddFilesToHaikuImage system boot : $(renkuInstallRChromium) ;
+-}
++# On arm64, R Chromium is installed from that same repository right after a
++# real install: data/launch/user's renku-install-rchromium job runs
++# /boot/system/boot/renku-install-rchromium, which the haiku package holds
++# (build/jam/packages/Haiku).
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index f96c6e03..e33844b0 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -313,6 +313,14 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
+ 	renku-mac-printers ;
+ 	# (the printers of the Mac running this guest, set up at every boot by
+ 	# data/launch/user's renku-mac-printers job)
++if $(architecture) = arm64 {
++	bootScripts += renku-install-rchromium ;
++		# (R Chromium, installed after a real install by data/launch/user's
++		# renku-install-rchromium job. In the package, not added to the
++		# image's /boot/system/boot: packagefs is mounted over /boot/system
++		# and lets only packages, settings, cache, var and non-packaged of
++		# the volume below show through, so the script was never there.)
++}
+ SEARCH on $(bootScripts) = [ FDirName $(HAIKU_TOP) data system boot ] ;
+ AddFilesToPackage boot : $(bootScripts) ;
+ 
