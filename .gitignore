@@ -13,3 +13,5 @@ appmarket/dist/
 
 # macOS
 .DS_Store
+AGENTS.md
+AGENTS.ko.md

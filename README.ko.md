@@ -45,8 +45,7 @@ arm64 포팅 자체를 패치하는 건 없습니다. 이 디렉터리가 더하
 | 커널 안정성 | TCP 연결이 타이머 도중 정리되거나 네트워크가 내려갈 때 패닉 | 고쳐짐 |
 
 각 패치가 정확히 무엇을 바꾸고 왜 그런지는
-[`AGENTS.md`](AGENTS.md)와 [`arm64-patch/README.md`](arm64-patch/README.ko.md)에
-있습니다.
+[`arm64-patch/README.md`](arm64-patch/README.ko.md)에 있습니다.
 
 ## 요구 사항
 
@@ -202,8 +201,7 @@ ssh -p 2222 baron@127.0.0.1
 ## 알려진 한계
 
 WebPositive에서 HTML5 오디오·비디오가 재생되지 않습니다(유튜브가 재생 못
-한다고 표시). 이건 HaikuWebKit 자체의 결함이고 여기서 고친 건 아닙니다 --
-자세한 내용은 [`AGENTS.md`](AGENTS.md) 참고.
+한다고 표시). 이건 HaikuWebKit 자체의 결함이고 여기서 고친 건 아닙니다.
 
 ## 라이선스
 

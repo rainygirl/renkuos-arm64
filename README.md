@@ -45,7 +45,7 @@ architecture, plus a few fixes that only bite on arm64:
 | HaikuPorts packages | packagefs cannot read zstd packages, which is nearly all of them | Read and installed normally |
 | Kernel stability | Panics when a TCP connection is torn down mid-timer, or while the network goes down | Fixed |
 
-The technical detail -- exactly what each patch changes and why -- is in [`AGENTS.md`](AGENTS.md) and [`arm64-patch/README.md`](arm64-patch/README.md).
+The technical detail -- exactly what each patch changes and why -- is in [`arm64-patch/README.md`](arm64-patch/README.md).
 
 ## Requirements
 
@@ -209,8 +209,7 @@ works with a key in `~/config/settings/ssh/authorized_keys` (Haiku's
 ## Known limitations
 
 WebPositive does not play HTML5 audio or video (YouTube says it can't play
-the video). This is a HaikuWebKit defect, not something fixed here -- see
-[`AGENTS.md`](AGENTS.md).
+the video). This is a HaikuWebKit defect, not something fixed here.
 
 ## License
 
