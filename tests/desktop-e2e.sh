@@ -124,7 +124,15 @@ start_guest() {
 		fi
 		sleep 3
 	done
-	[ "$up" = 1 ] || { fail "boot $BOOT: the guest did not come up within ${BOOT_TIMEOUT}s"; return 1; }
+	if [ "$up" != 1 ]; then
+		if kill -0 "$LAUNCHER" 2>/dev/null; then
+			fail "boot $BOOT: the guest did not come up within ${BOOT_TIMEOUT}s"
+		else
+			wait "$LAUNCHER"; local status=$?
+			fail "boot $BOOT: the launcher exited ($status) before the guest came up"
+		fi
+		return 1
+	fi
 	pass "boot $BOOT: up after $(( $(date +%s) - start ))s"
 }
 
@@ -140,8 +148,11 @@ stop_guest() {	# the launcher's own way (SIGTERM, as Ctrl-C), if it still runs
 	LAUNCHER=""
 }
 
+COMPLETED=0
 finish() {
 	stop_guest
+	# a check that ended the script (set -e) is no pass
+	[ "$COMPLETED" = 1 ] || [ "$FAILED" = 1 ] || { echo "FAIL  the test stopped before its end"; FAILED=1; }
 	kill "$CUPS_STANDIN" 2>/dev/null || true
 	echo
 	for f in "$E2E_DIR"/launcher-*.log; do
@@ -270,6 +281,7 @@ skip_old_image() {
 	else
 		echo "skip  $1 -- an image from before arm64-patch 0048-0050; nothing to test"
 	fi
+	COMPLETED=1
 	exit "$FAILED"
 }
 # The same for one check of something newer: the rest still runs.
@@ -401,20 +413,20 @@ if guest 'test -e /boot/system/add-ons/Print/PDF' 2>/dev/null; then
 		guest "test -d '$printer'" 2>/dev/null && break
 		sleep 2
 	done
-	attrs="$(guest "catattr -d 'Driver Name' '$printer'; echo; catattr -d transport '$printer'; echo; catattr -d transport_address '$printer'; echo; catattr -d renku:mac-queue '$printer'" 2>/dev/null | tr -d '\0')"
+	attrs="$(guest "catattr -d 'Driver Name' '$printer'; echo; catattr -d transport '$printer'; echo; catattr -d transport_address '$printer'; echo; catattr -d renku:mac-queue '$printer'" 2>/dev/null | tr -d '\0' || true)"
 	if [ "$attrs" = "$(printf 'PDF\nIPP\nipp://10.0.2.100:631/printers/e2e_queue\ne2e_queue')" ]; then
 		pass "the Mac's printer is set up, PDF through IPP"
 	else
 		fail "the Mac's printer is not set up as offered: $(printf '%s' "$attrs" | tr '\n' ' ')"
 	fi
-	active="$(guest 'hey -o print_server get ActivePrinter' 2>/dev/null | tr -d '\r')"
+	active="$(guest 'hey -o print_server get ActivePrinter' 2>/dev/null | tr -d '\r' || true)"
 	case "$active" in
 		*"E2E Printer"*) pass "it is the default printer" ;;
 		*) fail "the default printer is \"$active\", not the Mac's default" ;;
 	esac
 	if [ -n "${E2E_PRINT_BIN:-}" ] && [ -f "$E2E_PRINT_BIN" ]; then
-		curl -fs -m 30 -T "$E2E_PRINT_BIN" "$SHARE/print-page" >/dev/null
-		guest 'chmod +x ~/print-page && ~/print-page' >"$E2E_DIR/print-page.log" 2>&1
+		curl -fs -m 30 -T "$E2E_PRINT_BIN" "$SHARE/print-page" >/dev/null || true
+		guest 'chmod +x ~/print-page && ~/print-page' >"$E2E_DIR/print-page.log" 2>&1 || true
 		for i in $(seq 1 60); do
 			grep -aqs '%PDF-1' "$E2E_DIR"/ipp-*.bin 2>/dev/null && break
 			sleep 2
@@ -549,3 +561,5 @@ if [ "$TRIM_TESTED" = 1 ]; then
 		fail "the home disk still holds the deleted 300 MB after a boot ($ALLOCATED_BEFORE -> $ALLOCATED_AFTER MB)"
 	fi
 fi
+
+COMPLETED=1

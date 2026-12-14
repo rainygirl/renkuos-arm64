@@ -9,6 +9,7 @@
  */
 
 #include <Application.h>
+#include <Messenger.h>
 #include <PrintJob.h>
 #include <View.h>
 #include <Window.h>
@@ -45,6 +46,18 @@ main()
 	BApplication app("application/x-vnd.Renku-print-page");
 
 	BPrintJob job("RenkuOS print test");
+	// the default printer's default settings, as its Page Setup would
+	// give them (BeginJob() needs settings; 'pdef' is print_server's
+	// PSRV_GET_DEFAULT_SETTINGS)
+	BMessenger printServer("application/x-vnd.Be-PSRV");
+	BMessage request('pdef');
+	BMessage settings;
+	if (printServer.SendMessage(&request, &settings) != B_OK
+		|| settings.IsEmpty()) {
+		fprintf(stderr, "print-page: print_server gave no settings\n");
+		return 1;
+	}
+	job.SetSettings(new BMessage(settings));
 	job.BeginJob();
 	if (!job.CanContinue()) {
 		fprintf(stderr, "print-page: could not start a job (no default printer?)\n");

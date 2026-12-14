@@ -577,14 +577,16 @@ if [ -z "$CUPS_SOCKET" ]; then
 fi
 if [ "${RENKU_PRINTERS:-1}" = "1" ] && [ -n "$CUPS_SOCKET" ] \
 	&& { [ -n "${RENKU_PRINTERS_LIST:-}" ] || command -v lpstat >/dev/null 2>&1; }; then
-	mac_default="$(lpstat -d 2>/dev/null | sed -n 's/^system default destination: //p')"
+	# (no lpstat, as on a Linux host with only RENKU_PRINTERS_LIST: a failed
+	# pipeline here would end this script, set -e and pipefail)
+	mac_default="$(lpstat -d 2>/dev/null | sed -n 's/^system default destination: //p' || true)"
 	if [ -n "${RENKU_PRINTERS_LIST:-}" ]; then
 		cp "$RENKU_PRINTERS_LIST" "$RUN_DIR/printers"
 	else {
 		echo "# renku printers"
 		lpstat -e 2>/dev/null | while IFS= read -r queue; do
 			[ -n "$queue" ] || continue
-			name="$(lpstat -l -p "$queue" 2>/dev/null | sed -n 's/^[[:space:]]*Description: //p' | head -1 | tr -d '\t')"
+			name="$(lpstat -l -p "$queue" 2>/dev/null | sed -n 's/^[[:space:]]*Description: //p' | head -1 | tr -d '\t' || true)"
 			printf '%s\t%s\t%s\n' "$queue" "${name:-$queue}" "$([ "$queue" = "$mac_default" ] && echo 1 || echo 0)"
 		done
 	} > "$RUN_DIR/printers"

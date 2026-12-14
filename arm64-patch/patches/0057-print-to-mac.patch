@@ -20,7 +20,9 @@ src/add-ons/print/drivers/pdf (MIT): libprint's GraphicsDriver renders each
 page band by band at the job's resolution (150, 300 or 600 dpi); the
 non-white part of each band becomes an RGB image XObject, deflated with
 zlib, placed the way PS Compatible places its rasters (landscape turned
-onto the portrait paper). The text is pixels, not text; the title is kept,
+onto the portrait paper). It also answers default_settings(), which no
+libprint driver does, so an application printing without Page Setup (or a
+script) gets the default printer's defaults from print_server. The text is pixels, not text; the title is kept,
 in UTF-16. A4, A3, A5, B4, B5, Letter, Legal.
 
 data/system/boot/renku-mac-printers, run once a boot by data/launch/user's
@@ -101,10 +103,10 @@ index c35a0c20..e09bec75 100644
  		# virtual disk: give its boot volume the rest (renku_grow_boot does
 diff --git a/data/system/boot/renku-mac-printers b/data/system/boot/renku-mac-printers
 new file mode 100644
-index 00000000..0bcfe815
+index 00000000..1fa261d8
 --- /dev/null
 +++ b/data/system/boot/renku-mac-printers
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +#!/bin/sh
 +# Sets up the printers of the Mac this guest runs on, as PDF printers that
 +# print through the Mac's CUPS (data/launch/user's renku-mac-printers job,
@@ -122,7 +124,8 @@ index 00000000..0bcfe815
 +# older one, RENKU_PRINTERS=0) nothing changes.
 +
 +printers=/boot/home/config/settings/printers
-+list=$(cat </dev/tcp/10.0.2.100/2282 2>/dev/null)
++# (curl: this bash has no /dev/tcp)
++list=$(curl -s --max-time 10 telnet://10.0.2.100:2282 </dev/null 2>/dev/null)
 +case "$list" in
 +	"# renku printers"*) ;;
 +	*) exit 0 ;;
@@ -773,10 +776,10 @@ index 00000000..7e04ffee
 +#endif // PDF_CAP_H
 diff --git a/src/add-ons/print/drivers/pdf/PDFEntry.cpp b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
 new file mode 100644
-index 00000000..a632ed6c
+index 00000000..c17a5ee5
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,82 @@
 +/*
 + * Copyright 2026, RENKU arm64. Distributed under the terms of the MIT License.
 + */
@@ -784,7 +787,10 @@ index 00000000..a632ed6c
 +
 +#include "PDF.h"
 +#include "PDFCap.h"
++#include "JobData.h"
 +#include "PrinterDriver.h"
++
++#include <Message.h>
 +
 +
 +class PDFPrinterDriver : public PrinterDriver {
@@ -825,6 +831,17 @@ index 00000000..a632ed6c
 +	{
 +		return new PDFDriver(settings, printerData, printerCap);
 +	}
++
++	// The settings Page Setup and Print would give with nothing changed:
++	// what print_server hands an application that prints without showing
++	// either (BPrintJob's default settings, PSRV_GET_DEFAULT_SETTINGS).
++	BMessage* DefaultSettings()
++	{
++		BMessage* settings = new BMessage;
++		JobData jobData(settings, GetPrinterCap(), JobData::kJobSettings);
++		jobData.Save(settings);
++		return settings;
++	}
 +};
 +
 +
@@ -832,4 +849,16 @@ index 00000000..a632ed6c
 +instantiate_printer_driver(BNode* printerFolder)
 +{
 +	return new PDFPrinterDriver(printerFolder);
++}
++
++
++// libprint has no default_settings(); print_server asks a driver for it
++extern "C" _EXPORT BMessage*
++default_settings(BNode* spoolFolder)
++{
++	PDFPrinterDriver* driver = new PDFPrinterDriver(spoolFolder);
++	driver->InitPrinterDataAndCap();
++	BMessage* settings = driver->DefaultSettings();
++	delete driver;
++	return settings;
 +}
