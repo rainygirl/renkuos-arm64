@@ -31,6 +31,11 @@
 #   ./run-qemu-renku-arm64.sh --report       make a report of the last run for
 #                                       a bug report, without booting (see
 #                                       "Reports" below)
+#   ./run-qemu-renku-arm64.sh --status       the release, the disks, the clean
+#                                       copies, whether QEMU runs; starts
+#                                       nothing (with --live: the live disks)
+#   RENKU_USB=list ./run-qemu-renku-arm64.sh  the Mac's USB devices, for
+#                                       RENKU_USB (see "RENKU_USB" below)
 #
 # The disk (renku-arm64-vm.img, created empty on first run) persists between
 # runs. The installer medium is renku-arm64.iso, built by

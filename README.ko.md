@@ -21,7 +21,11 @@ QEMU가 없으면 Homebrew로 설치하고, 런처를 받고, 최신 릴리스�
 `renku-arm64-live-home.qcow2`를 지우면 됩니다([홈 폴더](#홈-폴더) 참고). 추가 인자는
 `run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--clipboard` 등),
 `FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. Homebrew와 Xcode
-Command Line Tools만 있으면 되고 Docker는 필요 없습니다.
+Command Line Tools만 있으면 되고 Docker는 필요 없습니다. 내려받은 ISO는
+GitHub가 릴리스 파일에 기록해 둔 SHA-256과 비교하고, 다르면 부팅하지 않습니다.
+`./qemu-renkuos.sh --status`는 지금 상태를 보여 줍니다. 릴리스와 새 릴리스가
+나왔는지, 디스크들과 맥에서 차지하는 크기, RenkuOS가 실행 중인지를 보여 주고,
+아무것도 내려받지 않습니다.
 
 ## 순정 RenkuOS/Source와 다른 점
 
@@ -135,6 +139,47 @@ Cmd-Tab과 스와이프로 다른 앱 전환 가능)에 들어가고, dylib가 �
 해상도(13인치 맥북 에어는 2560x1664)와 실제 크기(EDID)를 알려서, R Retina
 (UI 배율 자동)가 스스로 2배를 고릅니다. `RENKU_RES=WxH`로 해상도 지정,
 `RENKU_GUEST_SCALE=2`면 두 배, `RENKU_NOTCH=0`이면 dylib를 쓰지 않습니다.
+
+펌웨어가 부트 로더를 시작하기 전에 키 입력을 5초 기다리던 것을 없앴습니다. hvf에서
+부팅 시간의 절반이었습니다. 이제 RenkuOS는 실행 후 약 4초면 네트워크에 응답합니다.
+펌웨어 메뉴(Esc)가 필요하면 `RENKU_FW_WAIT=5000`으로 다시 기다리게 할 수 있습니다.
+`--status`는 QEMU를 띄우지 않고 디스크, 마지막 깨끗한 사본과 보고서, QEMU 실행
+여부를 보여 줍니다.
+
+## 키보드
+
+Command 키가 맥에서처럼 동작합니다. Cmd-C, Cmd-V, Cmd-Q 등이 RenkuOS의
+단축키로 들어가고(QEMU의 `swap-opt-cmd`), Option은 Windows 키가 됩니다.
+포인터가 창 밖에 있을 때는 Command 조합이 QEMU 자체 메뉴(Cmd-Q, Cmd-F)로
+갑니다. `RENKU_SWAP_CMD=0`이면 QEMU 원래 배치(Command가 Windows 키)를 씁니다.
+
+## 파일 끌어다 놓기
+
+Finder에서 파일이나 폴더를 QEMU 창에 끌어다 놓으면 RenkuOS 바탕화면으로
+복사됩니다. 공유를 통해 보내므로 맥에 공유 폴더가 마운트되어 있지 않아도
+됩니다. 같은 이름이 이미 있으면 " 2" 같은 번호가 붙고, 심볼릭 링크는 건너뜁니다.
+`RENKU_DROP=0`이면 끕니다.
+
+## USB 장치
+
+`RENKU_USB`로 맥의 USB 장치를 vendor:product로 지정해 RenkuOS에 넘겨줄 수
+있습니다. `RENKU_USB=list`로 목록을 봅니다.
+
+```sh
+RENKU_USB=list ./run-qemu-renku-arm64.sh
+RENKU_USB="046d:0942" ./run-qemu-renku-arm64.sh
+```
+
+장치가 미리 꽂혀 있지 않아도 됩니다. macOS가 자기 드라이버로 쓰는 장치(USB
+메모리는 먼저 Finder에서 꺼내기, 키보드 등)는 QEMU가 가져올 수 없고, 어떤
+장치는 QEMU를 root로 실행해야만 넘어옵니다.
+
+## 마이크
+
+macOS가 터미널(또는 런처를 실행한 앱)에 마이크 사용을 이미 허용했다면 RenkuOS에
+마이크 입력이 생깁니다. 허용 여부를 확인할 때는 창이 뜨지 않습니다.
+`RENKU_MIC=1`이면 macOS에 허용을 요청합니다. 요청 창은 한 번 뜨고, 허용하면
+다음 실행부터 마이크가 생깁니다. `RENKU_MIC=0`이면 마이크를 주지 않습니다.
 
 ## 공유 폴더
 

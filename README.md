@@ -23,7 +23,11 @@ display, the notch strip included. Data and the persistent overlay live in
 [Home folder](#home-folder)). Extra arguments pass to
 `run-qemu-renku-arm64.sh` (`--window`, `--clipboard`, ...);
 `FOREGROUND=1` keeps QEMU attached to the terminal. Needs only Homebrew and
-the Xcode Command Line Tools -- no Docker.
+the Xcode Command Line Tools -- no Docker. A downloaded ISO is checked
+against the SHA-256 GitHub records for the release's file, and one that
+differs is not booted. `./qemu-renkuos.sh --status` shows what is there --
+the release and whether a newer one is out, the disks and what they take
+on the Mac, whether RenkuOS is running -- and downloads nothing.
 
 ## What this adds over plain RenkuOS/Source
 
@@ -143,6 +147,48 @@ screen inside that Space. The guest is offered the display's own resolution
 (UI scale Automatic) picks 2x itself. `RENKU_RES=WxH` overrides the
 resolution, `RENKU_GUEST_SCALE=2` doubles it, `RENKU_NOTCH=0` turns the
 dylib off.
+
+The firmware no longer waits 5 seconds for a key before starting the boot
+loader, half of a boot under hvf: RenkuOS answers on the network about 4
+seconds after the launch. `RENKU_FW_WAIT=5000` brings the wait back, for the
+firmware's menu (Esc). `--status` shows the disks, the last clean copies and
+reports, and whether a QEMU runs, without starting one.
+
+## Keyboard
+
+Command works as it does on the Mac: Cmd-C, Cmd-V, Cmd-Q and the rest reach
+RenkuOS as its shortcut key (QEMU's `swap-opt-cmd`), and Option is the
+Windows key. While the pointer is outside the window, Command combinations
+go to QEMU's own menu instead (Cmd-Q, Cmd-F). `RENKU_SWAP_CMD=0` keeps
+QEMU's mapping, Command as the Windows key.
+
+## Dropping files
+
+Files and folders dragged from the Finder onto the QEMU window are copied to
+RenkuOS's Desktop, through the share (not the Mac's mount of it, which this
+does not need); a name already there gets " 2" and so on. Symbolic links are
+left out. `RENKU_DROP=0` turns it off.
+
+## USB devices
+
+`RENKU_USB` hands USB devices of the Mac to RenkuOS, by vendor:product;
+`RENKU_USB=list` shows them:
+
+```sh
+RENKU_USB=list ./run-qemu-renku-arm64.sh
+RENKU_USB="046d:0942" ./run-qemu-renku-arm64.sh
+```
+
+A device need not be plugged in yet. macOS keeps a device its own drivers
+use -- a USB stick (eject it in the Finder first), a keyboard -- and QEMU then
+cannot take it; some devices are only released to a QEMU run as root.
+
+## Microphone
+
+RenkuOS gets a microphone input when macOS already lets the Terminal (or
+whatever starts the launcher) use the microphone; asking does not show a
+dialog. `RENKU_MIC=1` asks macOS for it -- the dialog appears once, and the
+next launch has the microphone -- and `RENKU_MIC=0` never gives RenkuOS one.
 
 ## Shared folder
 

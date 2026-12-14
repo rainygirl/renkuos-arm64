@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0055
+### Beyond audio: 0005-0056
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -119,6 +119,7 @@ in the image rather than worked around in it:
 | `0053-image-harfbuzz` | `libfreetype` loads `libharfbuzz.so.0` with dlopen (FreeType's dynamic HarfBuzz) rather than linking it, so the freetype package does not require harfbuzz and the minimum image went without: every program that loaded fonts, app_server first, logged `Cannot open file libharfbuzz.so.0 (needed by libfreetype)` (109 times one boot), and the autohinter had no shaping for complex scripts such as Hangul. harfbuzz and graphite2 (its one requirement the image lacked) are on the image now; app_server loads both. |
 | `0054-virtio-block-discard` | The home disk (`0048`) is attached with `discard=unmap`, but `virtio_block` took no discards (BFS and `fstrim` support `B_TRIM_DEVICE`; the driver answered `B_DEV_INVALID_IOCTL`), so the disk file only grew. The driver now negotiates `VIRTIO_BLK_F_DISCARD` and serves `B_TRIM_DEVICE` with `VIRTIO_BLK_T_DISCARD` requests (one range each, as QEMU takes; rounded to the discard alignment, split at `max_discard_sectors`); `do_io()` waits for the device lock instead of returning `B_BUSY`, which the I/O scheduler never retries. A `data/launch/system` job runs `fstrim /boot/home` once a boot. |
 | `0055-korean-input-method` | Hangul showed but could not be typed. `koreanime` (RENKU Apps' Korean input method: 2-beolsik/3-beolsik, a Deskbar indicator, hanja) is on the image, staged from `arm64-patch/packages` with its vendor changed to "Haiku Project" (only `.PackageInfo` differs). From 1.1.1 it selects itself only while the first preferred language is Korean and follows a change of language (Locale preferences): Korean selects it at once, another language goes back to the keymap. `system/settings/koreanime/keep_locale` keeps its post-install script, which switches the system to Korean when installed by hand, from changing the language. |
+| `0056-deskbar-stop-icon-preloader` | Deskbar crashed now and then at shutdown with a double free in its `NodePreloader` thread (seen once in CI, under TCG). Ten seconds after launch that thread, which Tracker and Deskbar both start, caches the icons and localized names of the apps and preferences; Tracker deletes it in `Quit()`, waiting for it, but Deskbar never did, so `exit()` destroyed libbe's static MIME database location under it. `StopIconPreloader()` (libtracker) does what Tracker does, and Deskbar's destructor calls it; the thread checks for the request between entries, and no longer keeps its lock when Tracker is not running. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -153,6 +154,7 @@ look before deciding:**
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()` not destroying the context's lock before freeing it on an allocation failure -- generic VFS code, any architecture. |
 | `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()` turning I/O BARs into memory addresses -- the PCI bus manager on every non-x86 architecture. |
 | `0054-virtio-block-discard` | Not a bug: discard support for `virtio_block`, useful to any VM host with thin disks. |
+| `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 
 Everything else in the table above is this port's own: arm64 build-profile
 work, packaging, and config that only matters because this is a stripped
