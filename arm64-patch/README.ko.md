@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0054
+### 오디오 너머: 0005-0055
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -115,6 +115,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0052-reinstall-apps` | 라이브 세션의 시스템은 `/boot/system/packages`까지 overlay에 있어서, 새 릴리스(나 초기화)는 처음부터 다시 시작합니다. 홈 폴더는 남지만(`0048`) pkgman이나 R AppMarket으로 설치한 것은 모두 없어졌습니다. `renku_apps`(새로 추가, `src/bin`, `data/launch/user` 작업)는 새 시스템의 첫 로그인 때 있는 패키지를 이미지 자체 패키지로 기록하고(`/boot/system/settings`의 표시 파일로 구분하며, 이 파일은 overlay와 함께 사라집니다), 그 밖에 설치된 패키지 이름을 `~/config/settings/renku/apps`에 유지하다가, 다음 새 시스템의 첫 로그인 때 pkgman으로 다시 설치하고 알림을 띄웁니다(한 번에, 안 되면 하나씩. 아무것도 설치되지 않는 동안 10분간 재시도). 설치하지 못한 것은 목록에 남아 다음 로그인 때 다시 시도합니다. `/boot/home`이 부팅 볼륨에 있으면 다시 설치할 것이 없습니다. 이 앱들의 업데이트도 알려 줍니다. 로그인 몇 분 뒤와 그 뒤 하루에 한 번 `pkgman refresh`를 실행하고, 설치된 버전과 저장소의 버전을 package kit으로 비교해, 새 버전이 있는 앱을 알림으로 알립니다. 알림을 누르면 Terminal에서 그 앱들에 `pkgman update`를 실행합니다(같은 버전은 두 번 알리지 않습니다). |
 | `0053-image-harfbuzz` | `libfreetype`은 `libharfbuzz.so.0`을 링크하지 않고 dlopen으로 불러와서(FreeType의 동적 HarfBuzz), freetype 패키지가 harfbuzz를 요구하지 않고 minimum 이미지에도 빠져 있었습니다. 그래서 글꼴을 불러오는 모든 프로그램(첫째로 app_server)이 `Cannot open file libharfbuzz.so.0 (needed by libfreetype)`를 남겼고(한 번 부팅에 109번), autohinter는 한글 같은 복잡한 문자에 shaping을 쓰지 못했습니다. 이제 harfbuzz와 graphite2(이미지에 없던 유일한 의존성)가 이미지에 들어가고, app_server가 둘 다 불러옵니다. |
 | `0054-virtio-block-discard` | 홈 디스크(`0048`)는 `discard=unmap`으로 붙지만 `virtio_block`이 discard를 받지 않아서(BFS와 `fstrim`은 `B_TRIM_DEVICE`를 지원하는데 드라이버가 `B_DEV_INVALID_IOCTL`로 답함) 디스크 파일이 커지기만 했습니다. 이제 드라이버가 `VIRTIO_BLK_F_DISCARD`를 협상하고 `B_TRIM_DEVICE`를 `VIRTIO_BLK_T_DISCARD` 요청으로 처리합니다(QEMU에 맞춰 요청마다 범위 하나, discard 정렬로 맞추고 `max_discard_sectors`에서 나눔). `do_io()`는 I/O 스케줄러가 재시도하지 않는 `B_BUSY`를 돌려주는 대신 장치 락을 기다립니다. `data/launch/system` 작업이 부팅마다 한 번 `fstrim /boot/home`을 실행합니다. |
+| `0055-korean-input-method` | 한글이 보이기는 했지만 입력할 수 없었습니다. RENKU Apps의 한글 입력기 `koreanime`(두벌식/세벌식, Deskbar 표시, 한자)이 이미지에 들어갑니다. `arm64-patch/packages`에 vendor만 "Haiku Project"로 바꿔 넣었습니다(`.PackageInfo` 말고는 같음). 1.1.1부터는 첫 선호 언어가 한국어일 때만 스스로를 선택하고, 언어를 바꾸면(Locale 설정) 따라갑니다. 한국어로 바꾸면 바로 선택되고, 다른 언어로 바꾸면 keymap으로 돌아갑니다. 직접 설치하면 post-install 스크립트가 시스템 언어를 한국어로 바꾸는데, `system/settings/koreanime/keep_locale`이 있어서 이미지에서는 언어를 건드리지 않습니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

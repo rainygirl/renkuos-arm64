@@ -190,6 +190,15 @@ Files deleted in the guest give their space back to the Mac at the next
 boot: RenkuOS discards the home volume's free space then (`fstrim`, `0054`),
 and QEMU drops those parts of the home disk.
 
+## Korean input
+
+RenkuOS shows Hangul out of the box, and types it once Korean is the
+language: choose 한국어 in Locale preferences and the Korean input method
+(`koreanime`, `0055`) is selected at once -- the Deskbar shows 가/A, and the
+Hangul/English key, right Alt or Shift+Space switch between them. With any
+other language it stays out of the way (Deskbar > keyboard menu still
+offers it).
+
 ## Sleep and the clock
 
 The guest's clock stands still while the Mac sleeps (or QEMU is paused),

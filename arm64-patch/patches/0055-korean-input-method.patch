@@ -1,0 +1,82 @@
+From: RENKU arm64
+Subject: [PATCH] image: the Korean input method, selected while the language is Korean
+
+The image showed Hangul but had no way to type it. koreanime (RENKU Apps,
+renkuos-koreanime) is an input_server method for 2-beolsik and 3-beolsik
+input with a Deskbar indicator and hanja conversion. From 1.1.1 it selects
+itself at boot only when the first preferred language is Korean ("ko",
+"ko_*", "ko-*"), and follows B_LOCALE_CHANGED: choosing Korean in Locale
+preferences selects it at once, choosing another language goes back to the
+keymap if it was selected. Its post-install script switches the system to
+Korean when installed by hand; system/settings/koreanime/keep_locale, put on
+the image here, makes it leave the language alone.
+
+The package is staged from arm64-patch/packages with its vendor changed to
+"Haiku Project" (package add -f -i: only .PackageInfo differs from RENKU
+Apps' 1.1.1-1, sha256 59c780f1...), which AddRepositoryPackage requires.
+noto_sans_cjk_kr, its other requirement, is already on the image (0014).
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0054 applied.
+
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index 0eab2747..d67e6211 100644
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -291,6 +291,17 @@ rule DefineDefaultBuildProfiles
+ 					;
+ 			}
+ 
++			# The Korean input method. It selects itself only while the
++			# preferred language is Korean, and follows a change of language;
++			# system/settings/koreanime/keep_locale (minimum) stops its
++			# post-install script from switching the system to Korean, which
++			# it does when installed by hand.
++			if $(TARGET_PACKAGING_ARCH) = arm64 {
++				AddHaikuImageSystemPackages
++					koreanime
++					;
++			}
++
+ 			# R Chromium: only for the live medium (RENKU_LIVE_BUILD=1, set
+ 			# by build-renku-arm64-iso.sh), which ships it on the image
+ 			# instead of leaving it for 0041's post-install job to fetch.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index cfe37d48..e2d771c5 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -494,6 +494,13 @@ SEARCH on $(networkSettingsFiles)
+ 	= [ FDirName $(HAIKU_TOP) data settings network ] ;
+ AddFilesToHaikuImage system settings network : $(networkSettingsFiles) ;
+ 
++# koreanime's post-install script switches the system to Korean unless this
++# file exists: on this image the input method only follows the language.
++local koreanimeSettingsFiles = <koreanime-settings>keep_locale ;
++SEARCH on $(koreanimeSettingsFiles)
++	= [ FDirName $(HAIKU_TOP) data settings koreanime ] ;
++AddFilesToHaikuImage system settings koreanime : $(koreanimeSettingsFiles) ;
++
+ # repository config and cache files
+ local repository ;
+ for repository in $(HAIKU_REPOSITORIES) {
+diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
+index 57f444f5..426060c3 100644
+--- a/build/jam/repositories/HaikuPorts/arm64
++++ b/build/jam/repositories/HaikuPorts/arm64
+@@ -356,6 +356,9 @@ RemotePackageRepository HaikuPorts
+ 	# The image translators, prebuilt against haikuwebkit's libjpeg-turbo,
+ 	# libpng and libwebp and libavif1.0's libavif (see DefaultBuildProfiles).
+ 	renku_imagetranslators-1.0.0-1
++	# The Korean input method -- published in RENKU Apps, staged from
++	# arm64-patch/packages re-vendored to "Haiku Project", like rappmarket.
++	koreanime-1.1.1-1
+ 	# R Chromium -- published in RENKU Apps, re-vendored to "Haiku Project"
+ 	# at build time (see build-renku-arm64-iso.sh); only pulled onto the
+ 	# image when RENKU_LIVE_BUILD=1 (see DefaultBuildProfiles).
+diff --git a/data/settings/koreanime/keep_locale b/data/settings/koreanime/keep_locale
+new file mode 100644
+index 00000000..7a6a24fe
+--- /dev/null
++++ b/data/settings/koreanime/keep_locale
+@@ -0,0 +1,2 @@
++# koreanime: the language is the user's choice here; koreanime's post-install
++# script leaves it alone while this file exists.

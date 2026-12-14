@@ -371,6 +371,17 @@ else
 	skip_check "no harfbuzz package (0053)"
 fi
 
+# The Korean input method (0055), on the image without switching it to Korean
+if guest 'ls /boot/system/packages' 2>/dev/null | grep -q '^koreanime-'; then
+	if guest 'test -e /boot/system/settings/koreanime/keep_locale && test -e /boot/system/add-ons/input_server/methods/KoreanIME'; then
+		pass "koreanime is installed, with keep_locale"
+	else
+		fail "koreanime is installed, but without its add-on or keep_locale"
+	fi
+else
+	skip_check "no koreanime package (0055)"
+fi
+
 # The clock after QEMU was stopped (as the Mac sleeping): the launcher
 # sets it through renku_webdavd (0047's POST /.renku/time) on RESUME
 clock_off() { local g; g="$(guest 'date +%s' 2>/dev/null)" || { echo 999; return; }; echo $(( $(date +%s) - g )); }
