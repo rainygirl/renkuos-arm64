@@ -10,7 +10,8 @@
 #
 # Data lives in ~/Library/Application Support/Renku, shared with MacRenkuOS
 # (`renkuos` command). Writes persist in renku-arm64-live-overlay.qcow2 there;
-# delete it to reset. Extra args pass to the launcher (e.g. --window, --clipboard).
+# delete it to reset. Extra args pass to the launcher (e.g. --window, --clipboard,
+# --restore to boot the copy kept after the last clean shutdown).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
 set -euo pipefail
 
@@ -78,7 +79,8 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   log "Downloading the RenkuOS live image${latest:+ ($latest)}"
   if curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL"; then
     mv "$ISO.part" "$ISO"
-    rm -f "$ISO.part.tag" "$OVERLAY"   # the overlay is bound to the old ISO
+    # the overlay, and its clean copies, are bound to the old ISO
+    rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
     echo "$latest" > "$TAG_FILE"
   else
     [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to resume)"

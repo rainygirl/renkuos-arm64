@@ -1,10 +1,10 @@
-Subject: [PATCH] renku_webdavd: the boot volume as a WebDAV share for the Mac host
+Subject: [PATCH] renku_webdavd: the home folder as a WebDAV share for the Mac host
 
 run-qemu-renku-arm64.sh (and so MacRenkuOS's `renkuos`) mounts the guest's
-/boot on the Mac, where Finder lists it under Locations like any network
-volume. QEMU's cocoa display has no shared-folder channel and Haiku has no
-virtio-9p/virtiofs driver, and the one network file protocol macOS mounts
-read-write with nothing to install, no root and no dialog is WebDAV
+/boot/home on the Mac, where Finder lists it under Locations like any
+network volume. QEMU's cocoa display has no shared-folder channel and Haiku
+has no virtio-9p/virtiofs driver, and the one network file protocol macOS
+mounts read-write with nothing to install, no root and no dialog is WebDAV
 (mount_webdav -S) -- so the guest serves one.
 
 renku_webdavd is a small threaded HTTP/1.1 server (POSIX + libnetwork
@@ -17,14 +17,32 @@ advertises DAV class 2; locks are granted, not enforced.
 - It listens on port 2280 and only accepts connections from 10.0.2.2
   (where QEMU usermode networking delivers a hostfwd'ed connection) and
   127.0.0.1. With --bridged the guest is also on the real LAN, which would
-  otherwise get read-write access to the whole volume.
+  otherwise get read-write access to the share.
 - It only answers requests whose Host is 127.0.0.1, localhost or [::1]
   (what mount_webdav sends). To the guest every request from the Mac
   comes from 10.0.2.2, so the peer check cannot tell a web page in the
   Mac's browser that rebinds its own name to 127.0.0.1 (DNS rebinding)
   from the mount; the name that page's requests carry can.
-- The share is /RenkuOS/ -> /boot; the last path component is what macOS
-  names the volume.
+- Nor can the peer check tell the launcher apart from any other process
+  on the Mac, so the share sits below a secret path,
+  /<share key>/RenkuOS/. The launcher makes a share key and a control key
+  for every run and hands them over through a QEMU guestfwd: the guest
+  connects to 10.0.2.100:2281, which only it can reach, and a command on
+  the Mac prints both. A path rather than a password because mount_webdav
+  takes one only from the keychain or a dialog, and webdavfs_agent then
+  asks for keychain access in a dialog of its own, every time. A launcher
+  from before the keys offers none; the share then stays at /RenkuOS/.
+- The share is /boot/home, not all of /boot: the Mac has no business in
+  the system's own folders. Paths are confined to it with symbolic links
+  resolved, so a link inside that points elsewhere is neither followed
+  nor listed.
+- POST /.renku/shutdown with "Authorization: Bearer <control key>" runs
+  /bin/shutdown. This guest does not act on QEMU's ACPI power button
+  (system_powerdown), and the launcher needs a way to shut it down
+  cleanly when the Mac side is told to quit: closing the window or
+  Ctrl-C used to pull the plug on a write-back cache. Never served
+  without the control key, which is in no mount's URL.
+- The last path component is what macOS names the volume.
 - macOS writes AppleDouble "._name" files (extended attributes, including
   the com.apple.provenance/quarantine nearly every file carries) and
   .DS_Store next to everything it copies. Those are held in memory instead
@@ -34,10 +52,11 @@ advertises DAV class 2; locks are granted, not enforced.
   named in Korean from the Mac shows correctly in Tracker.
 
 Started by a launch_daemon service in data/launch/system, through
-`sh -c "exec ..."` for the same reason sshd is (0016).
+`sh -c "exec ..."` for the same reason sshd is (0016). tests/webdavd.sh in
+this repository builds the same source on the Mac or Linux and tests it.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 4aac0622d67..2554df15388 100644
+index 4aac0622..2554df15 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
 @@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
@@ -49,19 +68,20 @@ index 4aac0622d67..2554df15388 100644
  	resizefs
  	rmattr
 diff --git a/data/launch/system b/data/launch/system
-index d98c711fce8..e49fd515315 100644
+index d98c711f..de967a68 100644
 --- a/data/launch/system
 +++ b/data/launch/system
-@@ -61,6 +61,15 @@ service x-vnd.Haiku-power_daemon {
+@@ -61,6 +61,16 @@ service x-vnd.Haiku-power_daemon {
  	legacy
  }
  
 +service x-vnd.Renku-webdavd {
-+	# The boot volume as a WebDAV share, for the Mac running this guest
-+	# under QEMU (run-qemu-renku-arm64.sh mounts it in Finder). Only the
-+	# QEMU host may connect; see src/bin/renku_webdavd.cpp. Launched
-+	# through sh -c for the same reason as sshd (data/launch/sshd).
-+	launch /bin/sh -c "exec /bin/renku_webdavd"
++	# The home folder as a WebDAV share, for the Mac running this guest
++	# under QEMU (run-qemu-renku-arm64.sh mounts it in Finder), and the
++	# Mac's way to ask for a clean shutdown. Only the QEMU host may
++	# connect, with this run's keys; see src/bin/renku_webdavd.cpp.
++	# Launched through sh -c for the same reason as sshd (data/launch/sshd).
++	launch /bin/sh -c "exec /bin/renku_webdavd -r /boot/home"
 +	no_safemode
 +}
 +
@@ -69,7 +89,7 @@ index d98c711fce8..e49fd515315 100644
  	launch /system/bin/cddb_lookup
  	no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 275a18bfdbe..17526dd6693 100644
+index 275a18bf..17526dd6 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -163,6 +163,11 @@ StdBinCommands
@@ -86,20 +106,43 @@ index 275a18bfdbe..17526dd6693 100644
  	mountvolume.cpp
 diff --git a/src/bin/renku_webdavd.cpp b/src/bin/renku_webdavd.cpp
 new file mode 100644
-index 00000000000..372fc9ab4a3
+index 00000000..65b4b222
 --- /dev/null
 +++ b/src/bin/renku_webdavd.cpp
-@@ -0,0 +1,1291 @@
+@@ -0,0 +1,1569 @@
 +/*
 + * renku_webdavd -- serves the boot volume over WebDAV so the Mac running this
 + * guest under QEMU can mount it as a network volume (Finder > Locations).
 + *
-+ *   renku_webdavd [-p port] [-r root] [-n share-name] [-a] [-v]
++ *   renku_webdavd [-p port] [-r root] [-n share-name] [-k host:port] [-a] [-v]
 + *
 + * Only the QEMU host may connect: QEMU's usermode network hands a hostfwd'ed
 + * connection to the guest from 10.0.2.2, and 127.0.0.1 is allowed for testing
 + * inside the guest; -a lifts that (with --bridged, the LAN would otherwise
 + * get read-write access to the whole volume).
++ *
++ * The peer check cannot tell the launcher's mount apart from any other
++ * process on the Mac: all of them reach the guest as 10.0.2.2. So the share
++ * also sits below a secret path, /<share key>/RenkuOS/, that only the
++ * launcher knows. (A path, not a password: macOS's mount_webdav takes a
++ * password only from the keychain or a dialog, and webdavfs_agent asks for
++ * keychain access in a dialog of its own.) run-qemu-renku-arm64.sh makes
++ * new keys for every run and hands them to the guest through a QEMU
++ * guestfwd: a connection from the guest to 10.0.2.100 port 2281 (-k)
++ * reaches a command on the host that prints them, one per line -- the
++ * share key, then the control key -- and nothing but the guest can open
++ * that address. A launcher from before the keys offers nothing there; the
++ * share then stays at /RenkuOS/ as it used to be, since the guest cannot
++ * tell "no launcher support" from anything else.
++ *
++ * Paths are confined to the root (-r): a symbolic link inside it that
++ * leads out of it is not followed.
++ *
++ * POST /.renku/shutdown, with "Authorization: Bearer <control key>" (never
++ * served without one; the control key is not in any mount's URL) runs
++ * /bin/shutdown: the launcher's way to shut the guest down cleanly when
++ * the Mac side is asked to quit, since this guest does not act on QEMU's
++ * ACPI power button.
 + *
 + * Enough of RFC 4918 for macOS's webdavfs to mount it read-write: OPTIONS,
 + * PROPFIND (depth 0/1), GET/HEAD (single ranges), PUT (also chunked), MKCOL,
@@ -114,6 +157,8 @@ index 00000000000..372fc9ab4a3
 +
 +#include <arpa/inet.h>
 +#include <dirent.h>
++#include <limits.h>
++#include <poll.h>
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <netinet/in.h>
@@ -138,10 +183,26 @@ index 00000000000..372fc9ab4a3
 +
 +using std::string;
 +
++// What POST /.renku/shutdown runs. Overridable at build time only for the
++// tests that run this server outside the guest.
++#ifndef SHUTDOWN_COMMAND
++#	define SHUTDOWN_COMMAND "/bin/shutdown"
++#endif
++
 +static string gRoot = "/boot";
 +static string gShare = "RenkuOS";
++static string gRealRoot;	// gRoot with symbolic links resolved
 +static bool gAnyPeer = false;
 +static bool gVerbose = false;
++
++// Where the host hands out this run's keys (see the top of this file).
++static string gKeyHost = "10.0.2.100";
++static int gKeyPort = 2281;
++static pthread_mutex_t gKeyLock = PTHREAD_MUTEX_INITIALIZER;
++static bool gKeysKnown = false;
++static string gShareKey;		// empty: the share is at /<gShare>/ alone
++static string gControlKey;		// empty: no control requests at all
++static time_t gKeysChecked = 0;
 +
 +static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 +static std::map<string, string> gShadow;	// url path -> contents
@@ -169,6 +230,17 @@ index 00000000000..372fc9ab4a3
 +		return "";
 +	size_t b = s.find_last_not_of(" \t\r");
 +	return s.substr(a, b - a + 1);
++}
++
++
++// Compares in time that does not depend on where the strings differ.
++static bool
++same_secret(const string& a, const string& b)
++{
++	unsigned char diff = a.size() != b.size();
++	for (size_t i = 0; i < a.size(); i++)
++		diff |= (unsigned char)a[i] ^ (unsigned char)(i < b.size() ? b[i] : 0);
++	return diff == 0;
 +}
 +
 +
@@ -314,11 +386,15 @@ index 00000000000..372fc9ab4a3
 +// #pragma mark - paths
 +
 +
++static string share_key();
++
++
 +// Turns a request target (or a Destination URL) into a clean path below the
 +// share, "/" for the share itself. Returns false for anything outside it.
 +static bool
 +share_path(string target, string& path)
 +{
++	string key = share_key();
 +	if (target.compare(0, 7, "http://") == 0 || target.compare(0, 8, "https://") == 0) {
 +		size_t slash = target.find('/', target.find("//") + 2);
 +		target = slash == string::npos ? "/" : target.substr(slash);
@@ -341,12 +417,18 @@ index 00000000000..372fc9ab4a3
 +			parts.push_back(part);
 +		i = j + 1;
 +	}
-+	if (parts.empty() || parts[0] != gShare)
++	size_t first = 0;
++	if (!key.empty()) {
++		if (parts.empty() || !same_secret(parts[0], key))
++			return false;
++		first = 1;
++	}
++	if (parts.size() <= first || parts[first] != gShare)
 +		return false;
 +
 +	path = "/";
-+	for (size_t k = 1; k < parts.size(); k++) {
-+		if (k > 1)
++	for (size_t k = first + 1; k < parts.size(); k++) {
++		if (k > first + 1)
 +			path += "/";
 +		path += parts[k];
 +	}
@@ -361,10 +443,34 @@ index 00000000000..372fc9ab4a3
 +}
 +
 +
++// Whether a path below the share stays inside the root once symbolic links
++// are resolved. A path that does not exist yet (PUT, MKCOL, a COPY/MOVE
++// destination) is judged by the nearest ancestor that does.
++static bool
++within_root(const string& path)
++{
++	string fs = fs_path(path);
++	char resolved[PATH_MAX];
++	while (realpath(fs.c_str(), resolved) == NULL) {
++		if (errno != ENOENT && errno != ENOTDIR)
++			return false;
++		size_t slash = fs.rfind('/');
++		if (slash == string::npos || slash == 0 || fs.size() <= gRoot.size())
++			return false;
++		fs.erase(slash);
++	}
++	string r = resolved;
++	return r == gRealRoot
++		|| (r.compare(0, gRealRoot.size(), gRealRoot) == 0
++			&& (gRealRoot == "/" || r[gRealRoot.size()] == '/'));
++}
++
++
 +static string
 +href(const string& path, bool dir)
 +{
-+	string h = "/" + gShare + (path == "/" ? "" : path);
++	string key = share_key();
++	string h = (key.empty() ? "" : "/" + key) + "/" + gShare + (path == "/" ? "" : path);
 +	if (dir)
 +		h += "/";
 +	return url_encode(h);
@@ -644,6 +750,7 @@ index 00000000000..372fc9ab4a3
 +			case 204: text = "No Content"; break;
 +			case 206: text = "Partial Content"; break;
 +			case 207: text = "Multi-Status"; break;
++			case 202: text = "Accepted"; break;
 +			case 400: text = "Bad Request"; break;
 +			case 403: text = "Forbidden"; break;
 +			case 404: text = "Not Found"; break;
@@ -797,7 +904,8 @@ index 00000000000..372fc9ab4a3
 +					if (is_shadow(child))
 +						continue;
 +					struct stat cst;
-+					if (stat(fs_path(child).c_str(), &cst) == 0)
++					// a link out of the root is left out, not described
++					if (stat(fs_path(child).c_str(), &cst) == 0 && within_root(child))
 +						body += prop_entry(child, &cst, NULL, 0);
 +				}
 +				closedir(d);
@@ -1040,7 +1148,7 @@ index 00000000000..372fc9ab4a3
 +		return;
 +	}
 +	bool overwrite = lower(r.Header("overwrite")) != "f";
-+	if (path == "/" || dest == "/" || dest == path) {
++	if (path == "/" || dest == "/" || dest == path || !within_root(dest)) {
 +		c.Respond(403);
 +		return;
 +	}
@@ -1198,6 +1306,167 @@ index 00000000000..372fc9ab4a3
 +}
 +
 +
++// #pragma mark - keys
++
++
++// Asks the host for this run's keys: connects to gKeyHost:gKeyPort, which
++// QEMU's guestfwd hands to a command on the Mac that prints it. Returns
++// false if nothing answers there (a launcher without the token channel).
++static bool
++fetch_keys(string& data)
++{
++	int fd = socket(AF_INET, SOCK_STREAM, 0);
++	if (fd < 0)
++		return false;
++	struct sockaddr_in addr;
++	memset(&addr, 0, sizeof(addr));
++	addr.sin_family = AF_INET;
++	addr.sin_port = htons(gKeyPort);
++	if (inet_pton(AF_INET, gKeyHost.c_str(), &addr.sin_addr) != 1) {
++		close(fd);
++		return false;
++	}
++	int flags = fcntl(fd, F_GETFL, 0);
++	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++	int status = connect(fd, (struct sockaddr*)&addr, sizeof(addr));
++	if (status != 0 && errno != EINPROGRESS) {
++		close(fd);
++		return false;
++	}
++	data.clear();
++	struct pollfd pfd = { fd, POLLOUT, 0 };
++	if (status != 0) {
++		int error = 0;
++		socklen_t length = sizeof(error);
++		if (poll(&pfd, 1, 2000) != 1
++			|| getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0
++			|| error != 0) {
++			close(fd);
++			return false;
++		}
++	}
++	// The command answers at once and closes; 3 s covers starting it.
++	pfd.events = POLLIN;
++	time_t deadline = time(NULL) + 3;
++	while (data.size() < 512 && time(NULL) <= deadline) {
++		if (poll(&pfd, 1, 1000) != 1)
++			continue;
++		char buf[256];
++		ssize_t n = recv(fd, buf, sizeof(buf), 0);
++		if (n <= 0)
++			break;
++		data.append(buf, n);
++	}
++	close(fd);
++	return !data.empty();
++}
++
++
++// Reads this run's keys from the host, once. Asked lazily, on the first
++// request: one arriving means the network is up. A host without the channel
++// is asked again a minute later.
++static void
++load_keys()
++{
++	pthread_mutex_lock(&gKeyLock);
++	if (!gKeysKnown && time(NULL) - gKeysChecked >= 60) {
++		string data;
++		if (fetch_keys(data)) {
++			std::vector<string> lines;
++			size_t i = 0;
++			while (i < data.size()) {
++				size_t j = data.find('\n', i);
++				if (j == string::npos)
++					j = data.size();
++				lines.push_back(trim(data.substr(i, j - i)));
++				i = j + 1;
++			}
++			// both, or neither: a share key without a control key (or the
++			// other way round) is a launcher this server does not know
++			if (lines.size() >= 2 && lines[0].size() >= 16 && lines[1].size() >= 16
++				&& lines[0].find('/') == string::npos) {
++				gShareKey = lines[0];
++				gControlKey = lines[1];
++				gKeysKnown = true;
++			} else
++				fprintf(stderr, "renku_webdavd: the host's keys are malformed\n");
++		} else {
++			fprintf(stderr, "renku_webdavd: the host offers no keys -- serving "
++				"/%s/ without one (an older launcher)\n", gShare.c_str());
++		}
++		gKeysChecked = time(NULL);
++	}
++	pthread_mutex_unlock(&gKeyLock);
++}
++
++
++static string
++share_key()
++{
++	load_keys();
++	pthread_mutex_lock(&gKeyLock);
++	string key = gShareKey;
++	pthread_mutex_unlock(&gKeyLock);
++	return key;
++}
++
++
++// Whether the request carries "Authorization: Bearer <control key>". Never
++// true without a control key.
++static bool
++control_authorized(const Request& r)
++{
++	load_keys();
++	pthread_mutex_lock(&gKeyLock);
++	string key = gControlKey;
++	pthread_mutex_unlock(&gKeyLock);
++	if (key.empty())
++		return false;
++	string header = r.Header("authorization");
++	size_t space = header.find(' ');
++	if (space == string::npos || lower(header.substr(0, space)) != "bearer")
++		return false;
++	return same_secret(trim(header.substr(space + 1)), key);
++}
++
++
++// #pragma mark - control
++
++
++// Requests below /.renku/, outside the share: the launcher's own.
++static void
++do_control(Connection& c, const Request& r)
++{
++	Discard discard;
++	c.keepAlive = c.ReadBody(r, discard) && c.keepAlive;
++	string target = r.target.substr(0, r.target.find('?'));
++	if (target != "/.renku/shutdown") {
++		c.Respond(404);
++		return;
++	}
++	if (r.method != "POST") {
++		c.Respond(405, "", "Allow: POST\r\n");
++		return;
++	}
++	// Never without a token: anything on the Mac could otherwise turn the
++	// guest off.
++	if (!control_authorized(r)) {
++		c.Respond(403);
++		return;
++	}
++	fprintf(stderr, "renku_webdavd: the host asked to shut down\n");
++	c.keepAlive = false;
++	c.Respond(202);
++	pid_t pid = fork();
++	if (pid == 0) {
++		// Not a child of this server's lifetime: shutdown stops it.
++		setsid();
++		execl(SHUTDOWN_COMMAND, "shutdown", (char*)NULL);
++		_exit(127);
++	}
++}
++
++
 +// The Host a request names must be the loopback address the Mac mounts
 +// through (any port). A web page that rebinds its own name to 127.0.0.1 gets
 +// the browser to treat this server as same-origin, but its requests still
@@ -1236,6 +1505,10 @@ index 00000000000..372fc9ab4a3
 +		c.Respond(403);
 +		return;
 +	}
++	if (r.target.compare(0, 8, "/.renku/") == 0) {
++		do_control(c, r);
++		return;
++	}
 +	string path;
 +	if (!share_path(r.target, path)) {
 +		Discard discard;
@@ -1244,6 +1517,13 @@ index 00000000000..372fc9ab4a3
 +			c.Respond(200, "", "DAV: 1, 2\r\nAllow: OPTIONS, PROPFIND\r\n");
 +		else
 +			c.Respond(404);
++		return;
++	}
++
++	if (m != "OPTIONS" && !within_root(path)) {
++		Discard discard;
++		c.keepAlive = c.ReadBody(r, discard) && c.keepAlive;
++		c.Respond(403);
 +		return;
 +	}
 +
@@ -1317,21 +1597,39 @@ index 00000000000..372fc9ab4a3
 +{
 +	int port = 2280;
 +	int opt;
-+	while ((opt = getopt(argc, argv, "p:r:n:av")) != -1) {
++	while ((opt = getopt(argc, argv, "p:r:n:k:av")) != -1) {
 +		switch (opt) {
 +			case 'p': port = atoi(optarg); break;
 +			case 'r': gRoot = optarg; break;
 +			case 'n': gShare = optarg; break;
++			case 'k':
++			{
++				string key = optarg;
++				size_t colon = key.rfind(':');
++				if (colon != string::npos) {
++					gKeyHost = key.substr(0, colon);
++					gKeyPort = atoi(key.c_str() + colon + 1);
++				} else
++					gKeyHost = key;
++				break;
++			}
 +			case 'a': gAnyPeer = true; break;
 +			case 'v': gVerbose = true; break;
 +			default:
-+				fprintf(stderr, "usage: %s [-p port] [-r root] [-n share-name] [-a] [-v]\n",
++				fprintf(stderr, "usage: %s [-p port] [-r root] [-n share-name] "
++					"[-k host:port] [-a] [-v]\n",
 +					argv[0]);
 +				return 1;
 +		}
 +	}
 +	while (gRoot.size() > 1 && gRoot[gRoot.size() - 1] == '/')
 +		gRoot.erase(gRoot.size() - 1);
++	char resolved[PATH_MAX];
++	if (realpath(gRoot.c_str(), resolved) == NULL) {
++		perror(gRoot.c_str());
++		return 1;
++	}
++	gRealRoot = resolved;
 +
 +	signal(SIGPIPE, SIG_IGN);
 +

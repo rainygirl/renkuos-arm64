@@ -38,6 +38,15 @@
 // or after 30 s regardless; and an app that was started in the background
 // enters full screen when it is first brought forward.
 //
+// Quitting (close button, Cmd-Q): with QEMU_GRACEFUL_QMP=<qmp socket> the
+// first quit does not end QEMU, which would cut the guest off mid-write;
+// it sends QMP "system_powerdown" instead, and run-qemu-renku-arm64.sh,
+// listening for that, asks the guest to shut down (the guest powers QEMU
+// off itself once it has). Quitting again within a minute is QEMU's own
+// quit, confirmation and all, for a guest that does not answer.
+// QEMU_NOTCH_DISABLE=1 keeps only this (and the App Nap opt-out below),
+// leaving full screen to QEMU.
+//
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
@@ -66,6 +75,34 @@ static __thread int gInUIInfo;
 static QNOverlay* gOverlay;
 static NSView* gView;
 static BOOL gStarted;
+
+// Sends one QMP command over the socket at path and waits for its answer.
+// Blocks: call it off the main thread.
+static BOOL QMPCommand(const char* path, const char* command) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return NO;
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strlcpy(address.sun_path, path, sizeof(address.sun_path));
+    BOOL sent = NO;
+    if (connect(fd, (struct sockaddr*)&address, sizeof(address)) == 0) {
+        char commands[256];
+        snprintf(commands, sizeof(commands),
+            "{\"execute\":\"qmp_capabilities\"}\n{\"execute\":\"%s\"}\n", command);
+        sent = write(fd, commands, strlen(commands)) == (ssize_t)strlen(commands);
+        char reply[512];
+        // greeting, capabilities and the command each answer one line
+        for (int lines = 0; sent && lines < 3;) {
+            ssize_t n = read(fd, reply, sizeof(reply));
+            if (n <= 0)
+                break;
+            for (ssize_t i = 0; i < n; i++)
+                lines += reply[i] == '\n';
+        }
+    }
+    close(fd);
+    return sent;
+}
 
 // Starts a guest QEMU was told to hold (-S): QMP capabilities, then "cont".
 static void StartGuest(void) {
@@ -119,29 +156,9 @@ static void StartGuest(void) {
             + (waitEnd.tv_nsec - waitStart.tv_nsec) / 1e6;
         fprintf(stderr, "qemu-notch: waited %.1fms (requested %dms) before cont\n",
             waitedMs, delayMs);
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (fd < 0)
-            return;
-        struct sockaddr_un address = {.sun_family = AF_UNIX};
-        strlcpy(address.sun_path, socketPath.UTF8String, sizeof(address.sun_path));
-        if (connect(fd, (struct sockaddr*)&address, sizeof(address)) == 0) {
-            const char* commands = "{\"execute\":\"qmp_capabilities\"}\n"
-                "{\"execute\":\"cont\"}\n";
-            write(fd, commands, strlen(commands));
-            char reply[512];
-            // greeting, capabilities and cont each answer one line
-            for (int lines = 0; lines < 3;) {
-                ssize_t n = read(fd, reply, sizeof(reply));
-                if (n <= 0)
-                    break;
-                for (ssize_t i = 0; i < n; i++)
-                    lines += reply[i] == '\n';
-            }
-        } else {
+        if (!QMPCommand(socketPath.UTF8String, "cont"))
             fprintf(stderr, "qemu-notch: could not start the guest over %s\n",
                 socketPath.UTF8String);
-        }
-        close(fd);
     });
 }
 
@@ -258,6 +275,34 @@ static void LeaveOverlay(NSWindow* full) {
     Refresh(view);
 }
 
+// See "Quitting" at the top.
+static IMP gShouldTerminate;
+static CFAbsoluteTime gPowerdownAt;
+
+static NSApplicationTerminateReply ShouldTerminate(id self, SEL _cmd, NSApplication* sender) {
+    const char* path = getenv("QEMU_GRACEFUL_QMP");
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (path != NULL && path[0] != '\0' && (gPowerdownAt == 0 || now - gPowerdownAt > 60)) {
+        gPowerdownAt = now;
+        NSString* socketPath = [NSString stringWithUTF8String:path];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (!QMPCommand(socketPath.UTF8String, "system_powerdown"))
+                fprintf(stderr, "qemu-notch: could not ask for a shutdown over %s\n",
+                    socketPath.UTF8String);
+        });
+        fprintf(stderr, "qemu-notch: quit turned into a shutdown request; "
+            "quit again to quit QEMU at once\n");
+        for (NSWindow* window in NSApp.windows) {
+            if ([window.contentView isKindOfClass:objc_getClass("QemuCocoaView")]
+                && ![window.title hasSuffix:@"(shutting down)"])
+                window.title = [window.title stringByAppendingString:@" (shutting down)"];
+        }
+        return NSTerminateCancel;
+    }
+    return ((NSApplicationTerminateReply (*)(id, SEL, NSApplication*))gShouldTerminate)(
+        self, _cmd, sender);
+}
+
 // macOS naps an app it does not show (QEMU's Space in the background):
 // timers coalesce and the main loop, where QEMU completes the emulated USB
 // disk's I/O, can wait for seconds while the guest's clock runs on. That is
@@ -270,6 +315,19 @@ __attribute__((constructor)) static void Init(void) {
         beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                  | NSActivityLatencyCritical
                           reason:@"virtual machine"];
+
+    Class controller = objc_getClass("QemuCocoaAppController");
+    Method terminate = controller
+        ? class_getInstanceMethod(controller, @selector(applicationShouldTerminate:)) : NULL;
+    if (terminate != NULL)
+        gShouldTerminate = method_setImplementation(terminate, (IMP)ShouldTerminate);
+    else
+        fprintf(stderr, "qemu-notch: no -[QemuCocoaAppController applicationShouldTerminate:]\n");
+
+    const char* disable = getenv("QEMU_NOTCH_DISABLE");
+    if (disable != NULL && strcmp(disable, "1") == 0)
+        return;
+
     Class window = [NSWindow class];
     gSetContentSize = method_setImplementation(
         class_getInstanceMethod(window, @selector(setContentSize:)),

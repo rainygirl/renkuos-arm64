@@ -23,6 +23,9 @@
 #   ./run-qemu-renku-arm64.sh --window       start in a window instead of full
 #                                       screen (Cmd-F toggles either way);
 #                                       --fullscreen is accepted, the default
+#   ./run-qemu-renku-arm64.sh --restore      put back the copy of the disk taken
+#                                       after the last clean shutdown, then
+#                                       boot (see "Clean copies" below)
 #
 # The disk (renku-arm64-vm.img, created empty on first run) persists between
 # runs. The installer medium is renku-arm64.iso, built by
@@ -106,24 +109,75 @@
 #   RENKU_SSH_KEY=/path/to/key if that's not the one the guest trusts.
 #
 # Shared folder (on by default):
-#   The guest's boot volume shows up on the Mac as a network volume named
-#   RenkuOS (Finder > Locations), read-write, with no login. The guest serves
-#   it over WebDAV (renku_webdavd, arm64-patch 0047) on port 2280, forwarded
-#   to 127.0.0.1:2280 here only -- never the LAN -- and answering only
-#   requests addressed to 127.0.0.1/localhost, so a web page that rebinds its
-#   own name to 127.0.0.1 can't reach it either; this script mounts it
-#   with `mount_webdav -S` once the guest answers, then unmounts it when QEMU
-#   exits. Not through Finder's own "Connect to Server" path (`mount volume`
-#   / NetFS): that pops a "connect as" login dialog for 127.0.0.1 even though
-#   the server asks for no credentials; -S suppresses all UI.
+#   The guest's home folder (/boot/home) shows up on the Mac as a network
+#   volume named RenkuOS (Finder > Locations), read-write, with no login. The
+#   guest serves it over WebDAV (renku_webdavd, arm64-patch 0047) on port
+#   2280, forwarded to 127.0.0.1:2280 here only -- never the LAN -- and
+#   answering only requests addressed to 127.0.0.1/localhost, so a web page
+#   that rebinds its own name to 127.0.0.1 can't reach it either; this
+#   script mounts it with `mount_webdav -S` once the guest answers, then
+#   unmounts it when QEMU exits. Not through Finder's own "Connect to
+#   Server" path (`mount volume` / NetFS): that pops a "connect as" login
+#   dialog for 127.0.0.1 even though the server asks for no credentials; -S
+#   suppresses all UI.
+#
+#   Every process on the Mac reaches 127.0.0.1:2280, so the share is not at
+#   a guessable URL: every run makes a new share key and the share is at
+#   http://127.0.0.1:2280/<share key>/RenkuOS/. A key in the path, not a
+#   password: mount_webdav takes a password only from the keychain or a
+#   dialog, and webdavfs_agent then asks for keychain access in a dialog of
+#   its own, over and over. The guest learns this run's keys from a QEMU
+#   guestfwd: connecting to 10.0.2.100:2281, which only the guest can
+#   reach, runs `cat` on the keys file in this run's private directory.
+#   (Other accounts on the same Mac can read the mounted URL in `mount`'s
+#   output; the control key below is in no URL.) A guest from before the
+#   keys ignores them and serves /RenkuOS/ as before, which this script
+#   then mounts instead.
+#
 #   A guest built without 0047 just never answers and nothing is mounted.
-#   RENKU_SHARE=0 turns it off, RENKU_SHARE_PORT moves the host port,
-#   RENKU_SHARE_MNT moves the mount point (default
+#   RENKU_SHARE=0 turns the mount off (the port stays forwarded: it is also
+#   how the guest is shut down, below), RENKU_SHARE_PORT moves the host
+#   port, RENKU_SHARE_MNT moves the mount point (default
 #   ~/Library/Application Support/Renku/RenkuOS; Finder lists the volume by
 #   name, not by that path).
 #
+# Shutting down (closing the window, Cmd-Q, Ctrl-C):
+#   QEMU on its own pulls the plug on all three, and a guest that loses
+#   power before its write-back cache is flushed can come up with a
+#   corrupted boot loader or system package (AGENTS.md, "Shut the guest
+#   down properly"). This guest does not act on QEMU's ACPI power button
+#   (system_powerdown), so instead:
+#     - QEMU runs in a process group of its own, so Ctrl-C in this terminal
+#       reaches this script and not QEMU;
+#     - the notch dylib turns quitting QEMU's window (close button, Cmd-Q)
+#       into a QMP system_powerdown, and leaves QEMU running;
+#     - Ctrl-C (or SIGTERM/SIGHUP) and every POWERDOWN QEMU reports ask the
+#       guest to shut down: POST /.renku/shutdown to renku_webdavd with this
+#       run's control key, which runs /bin/shutdown in the guest. The guest
+#       then powers QEMU off itself.
+#   Asking a second time (window or Ctrl-C) quits QEMU at once, for a guest
+#   that no longer answers. A guest from before the shutdown request (or
+#   one still booting after 15 s of asking) cannot take it: Ctrl-C then
+#   quits QEMU at once, as it always did, and a window close leaves it
+#   running -- closing it again is QEMU's own quit, confirmation and all.
+#
+# Clean copies (on by default; RENKU_SNAPSHOT=0 turns them off):
+#   After the guest shuts down cleanly -- powered off from inside, which
+#   QMP reports as a guest SHUTDOWN -- the disk it booted from (the live
+#   overlay, or renku-arm64-vm.img) is copied next to it as <name>.clean.
+#   The copy is an APFS clone (cp -c; a reflink on Linux): instant, and it
+#   only takes space as the two diverge. On a filesystem without clones no
+#   copy is made. --restore moves the current disk aside as
+#   <name>.before-restore and boots the clean copy instead -- for a guest
+#   that panics or no longer boots after QEMU was killed under it.
+#
+# Linux (headless only, as CI runs it -- tests/boot-smoke.sh): firmware from
+# the qemu-efi-aarch64 package, KVM when /dev/kvm is usable, no audio, no
+# shared-folder mount.
+#
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OS="$(uname -s)"
 
 DISK="${RENKU_DISK:-$DIR/renku-arm64-vm.img}"
 ISO="${RENKU_ISO:-$DIR/renku-arm64.iso}"
@@ -131,6 +185,7 @@ HDA_CODEC="hda-output"
 [ "${RENKU_MIC:-0}" = "1" ] && HDA_CODEC="hda-duplex"
 
 INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; CLIPBOARD=0; FULLSCREEN=1
+RESTORE=0
 for a in "$@"; do
 	case "$a" in
 		--install)   INSTALL=1 ;;
@@ -141,9 +196,65 @@ for a in "$@"; do
 		--clipboard) CLIPBOARD=1 ;;
 		--fullscreen) FULLSCREEN=1 ;;
 		--window)    FULLSCREEN=0 ;;
+		--restore)   RESTORE=1 ;;
 		*) echo "unknown option: $a" >&2; exit 1 ;;
 	esac
 done
+[ "$OS" = "Darwin" ] || HEADLESS=1
+
+# kill -0 fails on a process this user may not signal -- QEMU under sudo
+# (--bridged) -- though it runs; ps does not care whose it is.
+alive() {
+	kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+# This run's private directory: the keys handed to the guest, the QMP event
+# socket, what QMP reported. Not in a path with a space or a comma: QEMU's
+# guestfwd splits its command at spaces, and its option parser at commas.
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/renku-arm64.XXXXXX" 2>/dev/null || true)"
+case "$RUN_DIR" in
+	""|*" "*|*,*) RUN_DIR="$(mktemp -d /tmp/renku-arm64.XXXXXX)" ;;
+esac
+chmod 700 "$RUN_DIR"
+new_key() {
+	od -An -tx1 -N16 /dev/urandom | tr -d ' \n'
+}
+SHARE_KEY="$(new_key)"
+CONTROL_KEY="$(new_key)"
+( umask 077; printf '%s\n%s\n' "$SHARE_KEY" "$CONTROL_KEY" > "$RUN_DIR/keys" )
+EVENTS="$RUN_DIR/events.qmp"
+# Replaced by the full cleanup once QEMU runs.
+trap 'rm -rf "$RUN_DIR"' EXIT
+
+# The disk the guest boots from, which clean copies are taken of.
+LIVE_OVERLAY="$(dirname "$DISK")/renku-arm64-live-overlay.qcow2"
+BOOT_IMAGE="$DISK"
+[ "$LIVE" = "1" ] && BOOT_IMAGE="$LIVE_OVERLAY"
+SNAPSHOT="${RENKU_SNAPSHOT:-1}"
+
+# A copy that shares its blocks with the original (APFS clone, reflink):
+# instant and free until either changes. Never a full copy -- that is many
+# GB, every clean shutdown. Fails where the filesystem has no clones.
+clone_file() {	# $1 = from, $2 = to
+	local tmp="$2.tmp.$$"
+	rm -f "$tmp"
+	case "$OS" in
+		Darwin) cp -c "$1" "$tmp" 2>/dev/null ;;
+		*)      cp --reflink=always "$1" "$tmp" 2>/dev/null ;;
+	esac || { rm -f "$tmp"; return 1; }
+	mv -f "$tmp" "$2"
+}
+
+if [ "$RESTORE" = "1" ]; then
+	[ -f "$BOOT_IMAGE.clean" ] || { echo "no clean copy to restore: $BOOT_IMAGE.clean does not exist" >&2; exit 1; }
+	if [ -f "$BOOT_IMAGE" ]; then
+		mv -f "$BOOT_IMAGE" "$BOOT_IMAGE.before-restore"
+	fi
+	clone_file "$BOOT_IMAGE.clean" "$BOOT_IMAGE" \
+		|| cp "$BOOT_IMAGE.clean" "$BOOT_IMAGE" \
+		|| { echo "could not restore $BOOT_IMAGE.clean" >&2; exit 1; }
+	echo "restored:  $BOOT_IMAGE from the clean copy of $(date -r "$BOOT_IMAGE.clean" '+%Y-%m-%d %H:%M') (the one it replaced is $BOOT_IMAGE.before-restore)"
+fi
 
 # A --bridged run execs qemu through sudo, so the QMP socket and serial log
 # it creates end up root-owned; a later plain run, as a normal user, can't
@@ -151,18 +262,22 @@ done
 # and the log file's permissions block reopening it for write). Giving
 # --bridged its own filenames avoids that collision entirely instead of
 # trying to clean up across privilege levels.
-QMP="/tmp/renku-arm64.qmp"
-SERIAL="$DIR/serial.log"
-NET_ARGS=(-netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0)
+QMP="${RENKU_QMP:-/tmp/renku-arm64.qmp}"
+SERIAL="${RENKU_SERIAL:-$DIR/serial.log}"
+SSH_PORT="${RENKU_SSH_PORT:-2222}"
 SHARE="${RENKU_SHARE:-1}"
+[ "$OS" = "Darwin" ] || SHARE=0
 SHARE_PORT="${RENKU_SHARE_PORT:-2280}"
-SHARE_URL="http://127.0.0.1:$SHARE_PORT/RenkuOS/"
+SHARE_BASE="http://127.0.0.1:$SHARE_PORT"
 SHARE_MNT="${RENKU_SHARE_MNT:-$HOME/Library/Application Support/Renku/RenkuOS}"
-[ "$SHARE" = "1" ] && NET_ARGS[1]="${NET_ARGS[1]},hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280"
+# renku_webdavd's port is forwarded even with RENKU_SHARE=0: the shutdown
+# request goes through it too. The guestfwd hands the guest this run's keys.
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys"
+          -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
-	QMP="/tmp/renku-arm64-bridged.qmp"
-	SERIAL="$DIR/serial-bridged.log"
+	QMP="${RENKU_QMP:-/tmp/renku-arm64-bridged.qmp}"
+	SERIAL="${RENKU_SERIAL:-$DIR/serial-bridged.log}"
 	IFACE="${RENKU_NET_IFACE:-$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')}"
 	[ -n "$IFACE" ] || { echo "could not auto-detect the default network interface -- set RENKU_NET_IFACE=en0 (or similar) and retry" >&2; exit 1; }
 	NET_ARGS+=(-netdev vmnet-bridged,id=n1,ifname="$IFACE" -device virtio-net-pci,netdev=n1)
@@ -176,7 +291,7 @@ if [ "$LIVE" = "0" ] && pgrep -f "qemu-system-aarch64.*$DISK" >/dev/null 2>&1; t
 	echo "already running against $DISK -- two QEMU instances on the same disk will corrupt it" >&2
 	exit 1
 fi
-if [ "$LIVE" = "1" ] && pgrep -f "qemu-system-aarch64.*renku-arm64-live-overlay.qcow2" >/dev/null 2>&1; then
+if [ "$LIVE" = "1" ] && pgrep -f "qemu-system-aarch64.*$LIVE_OVERLAY" >/dev/null 2>&1; then
 	echo "a --live session is already running against the same overlay -- two instances on it will corrupt it" >&2
 	exit 1
 fi
@@ -201,17 +316,22 @@ if [ "$LIVE" = "0" ] && [ ! -f "$DISK" ]; then
 	fi
 fi
 
-FW=""
+FW="${RENKU_FIRMWARE:-}"
 for c in /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
-         /usr/local/share/qemu/edk2-aarch64-code.fd; do
-	[ -f "$c" ] && { FW="$c"; break; }
+         /usr/local/share/qemu/edk2-aarch64-code.fd \
+         /usr/share/qemu/edk2-aarch64-code.fd \
+         /usr/share/qemu-efi-aarch64/QEMU_EFI.fd; do
+	[ -z "$FW" ] && [ -f "$c" ] && FW="$c"
 done
-[ -n "$FW" ] || { echo "no aarch64 EFI firmware found (brew install qemu)" >&2; exit 1; }
+[ -n "$FW" ] || { echo "no aarch64 EFI firmware found (brew install qemu; on Linux, apt install qemu-efi-aarch64)" >&2; exit 1; }
 
 ACCEL=tcg; CPU=max
-if [ "$FORCE_TCG" = "0" ] && [ "$(uname -m)" = "arm64" ] \
+if [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] \
    && qemu-system-aarch64 -accel help 2>/dev/null | grep -q hvf; then
 	ACCEL=hvf; CPU=host
+elif [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Linux" ] && [ "$(uname -m)" = "aarch64" ] \
+   && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+	ACCEL=kvm; CPU=host
 fi
 
 MEDIA=()
@@ -236,7 +356,7 @@ if [ "$LIVE" = "1" ]; then
 	# login the guest moves the EFI partition to the end and grows /boot
 	# into the rest (arm64-patch's 0046). An overlay made before this was
 	# exactly the ISO's size; it is enlarged in place.
-	ISO_OVERLAY="$(dirname "$DISK")/renku-arm64-live-overlay.qcow2"
+	ISO_OVERLAY="$LIVE_OVERLAY"
 	LIVE_DISK_GB="${LIVE_DISK_GB:-16}"
 	if [ ! -f "$ISO_OVERLAY" ]; then
 		qemu-img create -f qcow2 -F raw -b "$ISO" "$ISO_OVERLAY" "${LIVE_DISK_GB}G" >/dev/null \
@@ -289,8 +409,11 @@ else
 fi
 
 # The guest's screen: the Mac's main display, in pixels, unless overridden.
-RES="${RENKU_RES:-$(system_profiler SPDisplaysDataType 2>/dev/null \
-	| awk '/Resolution:/ { print $2 "x" $4; exit }')}"
+RES="${RENKU_RES:-}"
+if [ -z "$RES" ] && command -v system_profiler >/dev/null 2>&1; then
+	RES="$(system_profiler SPDisplaysDataType 2>/dev/null \
+		| awk '/Resolution:/ { print $2 "x" $4; exit }' || true)"
+fi
 case "$RES" in
 	[0-9]*x[0-9]*) ;;
 	*) RES=2560x1600 ;;
@@ -314,11 +437,17 @@ else
 	COCOA=cocoa,zoom-to-fit=on,zoom-interpolation=on
 	[ "$FULLSCREEN" = "1" ] && COCOA="$COCOA,full-screen=on"
 	DISPLAY_ARGS=(-display "$COCOA" "${GPU[@]}" -serial file:"$SERIAL")
+	# The dylib also turns quitting QEMU's window into a clean shutdown (see
+	# "Shutting down" above), so it is loaded with RENKU_NOTCH=0 too, its
+	# full-screen part then switched off.
+	NOTCH="$DIR/tools/qemu-notch/libqemu-notch.dylib"
+	[ -f "$NOTCH" ] || "$DIR/tools/qemu-notch/build.sh" >/dev/null \
+		|| echo "could not build $NOTCH -- full screen will stop below the notch, and closing the window quits QEMU without a clean shutdown" >&2
+	if [ -f "$NOTCH" ] && [ "${RENKU_NOTCH:-1}" != "1" ]; then
+		ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_DISABLE=1 QEMU_GRACEFUL_QMP="$QMP")
+	fi
 	if [ "${RENKU_NOTCH:-1}" = "1" ]; then
-		NOTCH="$DIR/tools/qemu-notch/libqemu-notch.dylib"
-		[ -f "$NOTCH" ] || "$DIR/tools/qemu-notch/build.sh" >/dev/null \
-			|| echo "could not build $NOTCH -- full screen will stop below the notch" >&2
-		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_SIZE="$GUEST_FULL")
+		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_SIZE="$GUEST_FULL" QEMU_GRACEFUL_QMP="$QMP")
 		# QEMU 11 sizes the guest as the view's points times the backing scale
 		# (it used the points alone before), so the dylib proposes points there.
 		QEMU_MAJOR="$(qemu-system-aarch64 --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -1)"
@@ -335,11 +464,14 @@ else
 fi
 
 rm -f "$QMP"
-[ "$LIVE" = "1" ] || echo "disk:     $DISK"
+if [ "$LIVE" = "0" ]; then echo "disk:     $DISK"; fi
 echo "accel:    $ACCEL   cpu: $CPU"
 echo "serial:   $SERIAL"
 echo "qmp:      $QMP"
 echo "screen:   $RES"
+
+AUDIO="${RENKU_AUDIO:-coreaudio}"
+[ "$OS" = "Darwin" ] || AUDIO="${RENKU_AUDIO:-none}"
 
 QEMU_BIN="$(command -v qemu-system-aarch64)"
 [ -n "$QEMU_BIN" ] || { echo "qemu-system-aarch64 not found in PATH" >&2; exit 1; }
@@ -347,7 +479,7 @@ QEMU_BIN="$(command -v qemu-system-aarch64)"
 qemu_args_for() {
 	# $1 = vCPU count for this attempt
 	printf '%s\n' \
-		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m 8192 \
+		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m "${RENKU_MEM:-8192}" \
 		-bios "$FW" \
 		-device qemu-xhci,id=usb
 	printf '%s\n' "${MEDIA[@]}"
@@ -356,13 +488,36 @@ qemu_args_for() {
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
 	printf '%s\n' \
-		-audiodev "${RENKU_AUDIO:-coreaudio}",id=snd0 -device intel-hda -device "$HDA_CODEC",audiodev=snd0 \
-		-qmp unix:"$QMP",server,nowait
+		-audiodev "$AUDIO",id=snd0 -device intel-hda -device "$HDA_CODEC",audiodev=snd0 \
+		-qmp unix:"$QMP",server,nowait \
+		-qmp unix:"$EVENTS",server,nowait
 	printf '%s\n' "${DISPLAY_ARGS[@]}"
 	if [ -n "${HOLD_ARGS+set}" ] && [ "${#HOLD_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${HOLD_ARGS[@]}"
 	fi
 	return 0
+}
+
+# QEMU in a process group of its own: Ctrl-C in this terminal goes to the
+# terminal's foreground group, and QEMU quits on SIGINT without asking the
+# guest -- the very thing "Shutting down" above is there to avoid. This
+# script gets it instead and shuts the guest down. (perl only because macOS
+# has no setsid(1); without it, QEMU stays in this group as before.)
+OWN_GROUP=()
+command -v perl >/dev/null 2>&1 \
+	&& OWN_GROUP=(perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' --)
+
+# --bridged runs QEMU through sudo, and a process outside the terminal's
+# foreground group cannot ask for a password: ask now.
+if [ "${#RUNNER[@]}" -gt 0 ] && [ "${#OWN_GROUP[@]}" -gt 0 ]; then
+	sudo -v || exit 1
+fi
+
+# Sends one QMP command ("quit", "system_powerdown", ...). nc -w rather than
+# timeout(1), which macOS does not have.
+qmp() {
+	{ printf '{"execute":"qmp_capabilities"}\n{"execute":"%s"}\n' "$1"; sleep 1; } \
+		| nc -w 3 -U "$QMP" >/dev/null 2>&1 || true
 }
 
 # Launches qemu in the background (not exec'd -- the boot watchdog below
@@ -372,8 +527,9 @@ LAST_LAUNCH_PID=""
 launch_qemu() {
 	local args=() line
 	while IFS= read -r line; do args+=("$line"); done < <(qemu_args_for "$1")
-	rm -f "$SERIAL"
-	"${RUNNER[@]+"${RUNNER[@]}"}" "${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" "$QEMU_BIN" "${args[@]}" &
+	rm -f "$SERIAL" "$EVENTS"
+	"${OWN_GROUP[@]+"${OWN_GROUP[@]}"}" "${RUNNER[@]+"${RUNNER[@]}"}" \
+		"${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" "$QEMU_BIN" "${args[@]}" &
 	LAST_LAUNCH_PID=$!
 }
 
@@ -390,7 +546,7 @@ boot_watchdog() {
 	local budget="$1" pid="$2"
 	local elapsed=0 consecutive_repeats=0 stalled_checks=0 last_size=-1 cur_size last_line
 	while [ "$elapsed" -lt "$budget" ]; do
-		if ! kill -0 "$pid" 2>/dev/null; then
+		if ! alive "$pid"; then
 			return 1
 		fi
 		if [ -f "$SERIAL" ]; then
@@ -429,7 +585,8 @@ boot_watchdog() {
 			# dialog got killed and silently restarted from scratch by this
 			# exact check, repeatedly, each time wiping out an in-progress
 			# install.
-			if [ "$elapsed" -ge 20 ] && [ "$stalled_checks" -ge 20 ] \
+			if [ "$elapsed" -ge $((20 * WATCHDOG_SCALE)) ] \
+					&& [ "$stalled_checks" -ge $((20 * WATCHDOG_SCALE)) ] \
 					&& ! grep -q "register_domain" "$SERIAL" 2>/dev/null; then
 				return 0
 			fi
@@ -453,18 +610,163 @@ boot_watchdog() {
 # nothing is wrong. Runs until $1 (the qemu PID) exits on its own.
 panic_watchdog() {
 	local pid="$1"
-	while kill -0 "$pid" 2>/dev/null; do
+	trap '' HUP INT
+	while alive "$pid"; do
 		if [ -f "$SERIAL" ] && tail -c 4096 "$SERIAL" 2>/dev/null \
 				| grep -qE 'PANIC:|^kdebug>|entered the debugger'; then
 			echo "PANIC: the guest crashed (kernel panic or a team's debug_server catching it) -- the serial log shows it, not QEMU hanging. Quitting cleanly instead of leaving an unresponsive window; if this was a kernel panic, the disk this VM boots from is likely corrupted (see AGENTS.md's \"Shut the guest down properly\" note) and may need reinstalling." >&2
-			printf '{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n' \
-				| timeout 3 nc -U "$QMP" >/dev/null 2>&1
+			qmp quit
 			touch "$PANIC_MARKER"
 			return
 		fi
 		sleep 3
 	done
 }
+
+share_unmount() {
+	mount | grep -qF " on $SHARE_MNT (" || return 0
+	umount "$SHARE_MNT" 2>/dev/null || diskutil unmount force "$SHARE_MNT" >/dev/null 2>&1 || true
+}
+
+# HTTP status of a PROPFIND (depth 0) on a URL, 000 when nothing answers.
+propfind_status() {
+	curl -s -m 2 -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 0' "$1" 2>/dev/null || true
+}
+
+# Mounts the guest's renku_webdavd whenever it answers and isn't mounted,
+# for as long as QEMU runs: the guest may take a while to boot, a guest
+# restart (0046's first-run one included) takes the server away and
+# webdavfs, with no UI to ask, unmounts by itself -- so it is mounted again
+# once the guest is back. A guest without 0047 never answers at all.
+# The share is below this run's share key; a guest from before the keys
+# serves its whole /boot at /RenkuOS/ instead, and that is mounted then.
+share_mount_loop() {
+	local pid="$1" said=0 url what
+	trap '' HUP INT
+	share_unmount   # left over from a run that never got to clean up
+	mkdir -p "$SHARE_MNT"
+	while alive "$pid"; do
+		if ! mount | grep -qF " on $SHARE_MNT ("; then
+			url=""
+			if [ "$(propfind_status "$SHARE_BASE/$SHARE_KEY/RenkuOS/")" = 207 ]; then
+				url="$SHARE_BASE/$SHARE_KEY/RenkuOS/"; what="home folder"
+			elif [ "$(propfind_status "$SHARE_BASE/RenkuOS/")" = 207 ]; then
+				url="$SHARE_BASE/RenkuOS/"; what="/boot (an image from before the share keys)"
+			fi
+			if [ -n "$url" ] && /sbin/mount_webdav -S -v RenkuOS "$url" "$SHARE_MNT" 2>/dev/null; then
+				[ "$said" = 1 ] || echo "shared:   the guest's $what is mounted as RenkuOS (Finder > Locations)"
+				said=1
+			fi
+		fi
+		sleep 3
+	done
+}
+
+# Asks the guest to shut down: renku_webdavd runs /bin/shutdown for a POST
+# with this run's control key (passed to curl on stdin, never on its
+# command line, where ps would show it). Retries for 15 s while nothing
+# answers -- a guest still booting. Fails at once for a guest that answers
+# without taking it: an image from before the shutdown request.
+request_guest_shutdown() {
+	local status i
+	for i in $(seq 1 15); do
+		status="$(printf 'header = "Authorization: Bearer %s"\n' "$CONTROL_KEY" \
+			| curl -s -m 3 -o /dev/null -w '%{http_code}' -K - -X POST \
+				"$SHARE_BASE/.renku/shutdown" 2>/dev/null || true)"
+		case "$status" in
+			202) return 0 ;;
+			000|"") sleep 1 ;;
+			*) return 1 ;;
+		esac
+	done
+	return 1
+}
+
+# One clean shutdown per run, however many ways it was asked for (QEMU
+# reports a POWERDOWN for each window close; Ctrl-C asks directly).
+# $1 says who asked. If the guest cannot take the request -- an image from
+# before it, or one not up yet -- a signal quits QEMU at once, which is
+# what Ctrl-C always did; a window close leaves QEMU running instead, and
+# closing it again is QEMU's own quit, confirmation dialog and all, as it
+# was before the dylib took over the first close.
+guest_shutdown() {
+	local origin="$1"
+	mkdir "$RUN_DIR/shutdown-asked" 2>/dev/null || return 0
+	echo "shutdown: asking RenkuOS to shut down cleanly (ask again to quit QEMU at once)" 2>/dev/null || true
+	if request_guest_shutdown; then
+		echo "shutdown: RenkuOS is shutting down; QEMU quits when it is done" 2>/dev/null || true
+	elif [ "$origin" = window ]; then
+		echo "shutdown: the guest did not take the request (an image from before it, or one that is not up) -- quit QEMU's window again to quit it without a clean shutdown" 2>/dev/null || true
+		rmdir "$RUN_DIR/shutdown-asked" 2>/dev/null || true
+	else
+		echo "shutdown: the guest did not take the request (an image from before it, or one that is not up) -- quitting QEMU without a clean shutdown" 2>/dev/null || true
+		qmp quit
+	fi
+}
+
+# Listens to QMP's events on a socket of its own (the main one stays free
+# for the dylib and the watchdogs): a POWERDOWN -- what the dylib turns a
+# window close into -- asks the guest to shut down, and the SHUTDOWN at the
+# end says whether the guest powered off itself ("guest": true) or QEMU
+# was quit under it.
+qmp_events_loop() {
+	local pid="$1" line
+	trap '' HUP INT
+	for _ in $(seq 1 50); do [ -S "$EVENTS" ] && break; sleep 0.1; done
+	{ printf '{"execute":"qmp_capabilities"}\n'; while alive "$pid"; do sleep 2; done; } \
+		| nc -U "$EVENTS" 2>/dev/null | while IFS= read -r line; do
+			case "$line" in
+				*'"event"'*'"POWERDOWN"'*) guest_shutdown window & ;;
+				*'"event"'*'"SHUTDOWN"'*) printf '%s\n' "$line" > "$RUN_DIR/shutdown-event" ;;
+			esac
+		done
+}
+
+# Ctrl-C, SIGTERM, a closed Terminal: the first asks the guest to shut
+# down, the next quits QEMU at once.
+SIGNALLED=0
+on_signal() {
+	if [ "$1" = HUP ]; then
+		exec >/dev/null 2>&1   # the terminal is gone; echo would fail
+	fi
+	SIGNALLED=$((SIGNALLED + 1))
+	if [ "$SIGNALLED" -ge 2 ] || [ -d "$RUN_DIR/shutdown-asked" ]; then
+		echo "shutdown: quitting QEMU without a clean shutdown" 2>/dev/null || true
+		qmp quit
+	else
+		guest_shutdown signal &
+	fi
+}
+
+SHARE_LOOP_PID=""
+EVENTS_LOOP_PID=""
+CLIP_PID=""
+cleanup() {
+	# (all of it || true: under set -e, one failing command here -- a loop
+	# that already ended -- would turn the exit status into 1)
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$CLIP_PID"; do
+		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+	done
+	if [ -n "$CLIP_PID" ]; then
+		ssh -o ControlPath=/tmp/renku-arm64-clip.ctl -O exit baron@127.0.0.1 2>/dev/null || true
+	fi
+	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
+	# server that is gone makes Finder hang on it.
+	if [ "$SHARE" = "1" ]; then share_unmount; fi
+	rm -rf "$RUN_DIR"
+	return 0
+}
+# Set before QEMU starts: from then on, Ctrl-C must not just end this
+# script and leave QEMU (in a group of its own) running unwatched.
+trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
+
+# Emulation (TCG) boots several times slower, with longer quiet stretches
+# on the serial console that are not the hang the watchdog looks for.
+WATCHDOG_SCALE=1
+[ "$ACCEL" = "tcg" ] && WATCHDOG_SCALE="${RENKU_TCG_WATCHDOG_SCALE:-4}"
 
 PANIC_MARKER="/tmp/renku-arm64-panic.$$"
 rm -f "$PANIC_MARKER"
@@ -474,13 +776,18 @@ for SMP_TRY in 4 2 1; do
 	[ "$SMP_TRY" = "4" ] || echo "boot watchdog: retrying at -smp $SMP_TRY after a hung attempt (see AGENTS.md's QEMU gotchas)" >&2
 	launch_qemu "$SMP_TRY"
 	TRY_PID="$LAST_LAUNCH_PID"
-	BUDGET=40
-	[ "$SMP_TRY" = "2" ] && BUDGET=60
-	[ "$SMP_TRY" = "1" ] && BUDGET=90
+	# Listening from the start: a window closed while the guest boots must
+	# still turn into a shutdown request, not be lost.
+	qmp_events_loop "$TRY_PID" &
+	EVENTS_LOOP_PID=$!
+	BUDGET=$((40 * WATCHDOG_SCALE))
+	[ "$SMP_TRY" = "2" ] && BUDGET=$((60 * WATCHDOG_SCALE))
+	[ "$SMP_TRY" = "1" ] && BUDGET=$((90 * WATCHDOG_SCALE))
 	if boot_watchdog "$BUDGET" "$TRY_PID"; then
 		echo "boot watchdog: hung at -smp $SMP_TRY, killing and falling back" >&2
 		kill -9 "$TRY_PID" 2>/dev/null || true
 		wait "$TRY_PID" 2>/dev/null || true
+		kill "$EVENTS_LOOP_PID" 2>/dev/null || true
 		continue
 	fi
 	QEMU_PID="$TRY_PID"
@@ -495,52 +802,39 @@ fi
 panic_watchdog "$QEMU_PID" &
 PANIC_WATCHDOG_PID=$!
 
-share_unmount() {
-	mount | grep -qF " on $SHARE_MNT (" || return 0
-	umount "$SHARE_MNT" 2>/dev/null || diskutil unmount force "$SHARE_MNT" >/dev/null 2>&1 || true
-}
-
-# Mounts the guest's renku_webdavd whenever it answers and isn't mounted,
-# for as long as QEMU runs: the guest may take a while to boot, a guest
-# restart (0046's first-run one included) takes the server away and
-# webdavfs, with no UI to ask, unmounts by itself -- so it is mounted again
-# once the guest is back. A guest without 0047 never answers at all.
-share_mount_loop() {
-	local pid="$1" said=0
-	share_unmount   # left over from a run that never got to clean up
-	mkdir -p "$SHARE_MNT"
-	while kill -0 "$pid" 2>/dev/null; do
-		if ! mount | grep -qF " on $SHARE_MNT (" \
-				&& curl -fs -m 2 -X OPTIONS -D - -o /dev/null "$SHARE_URL" 2>/dev/null | grep -qi '^DAV:'; then
-			if /sbin/mount_webdav -S -v RenkuOS "$SHARE_URL" "$SHARE_MNT" 2>/dev/null; then
-				[ "$said" = 1 ] || echo "shared:   the guest's /boot is mounted as RenkuOS (Finder > Locations)"
-				said=1
-			fi
-		fi
-		sleep 3
-	done
-}
-
-SHARE_LOOP_PID=""
-share_cleanup() {
-	[ -n "$SHARE_LOOP_PID" ] && kill "$SHARE_LOOP_PID" 2>/dev/null
-	share_unmount
-}
 if [ "$SHARE" = "1" ]; then
 	share_mount_loop "$QEMU_PID" &
 	SHARE_LOOP_PID=$!
-	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
-	# server that is gone makes Finder hang on it.
-	trap share_cleanup EXIT
 fi
+
+# A clean copy of the disk after the guest shut down by itself (see "Clean
+# copies" above); after anything else, a pointer to the last one.
+after_exit() {
+	if [ "$SNAPSHOT" = "1" ] && grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null \
+			&& [ -f "$BOOT_IMAGE" ]; then
+		if clone_file "$BOOT_IMAGE" "$BOOT_IMAGE.clean"; then
+			echo "snapshot: clean copy kept as $BOOT_IMAGE.clean (--restore boots it)"
+		else
+			echo "snapshot: no clean copy -- $(dirname "$BOOT_IMAGE") is not on a filesystem with clones (APFS)" >&2
+		fi
+	elif [ -f "$BOOT_IMAGE.clean" ]; then
+		echo "QEMU ended without a clean shutdown of the guest. If RenkuOS does not boot properly next time, --restore brings back the clean copy of $(date -r "$BOOT_IMAGE.clean" '+%Y-%m-%d %H:%M')." >&2
+	fi
+}
 
 # Exit 42 means panic_watchdog quit qemu itself after a guest kernel panic
 # -- distinct from qemu's own exit status (0 for a clean guest shutdown,
 # nonzero for qemu itself failing) so a caller
 # can tell a corrupted disk apart from an ordinary exit.
 finish() {
-	kill "$PANIC_WATCHDOG_PID" 2>/dev/null
-	wait "$PANIC_WATCHDOG_PID" 2>/dev/null
+	kill "$PANIC_WATCHDOG_PID" 2>/dev/null || true
+	wait "$PANIC_WATCHDOG_PID" 2>/dev/null || true
+	# the event loop may still be writing what QMP said last
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		[ -f "$RUN_DIR/shutdown-event" ] && break
+		sleep 0.2
+	done
+	after_exit
 	if [ -f "$PANIC_MARKER" ]; then
 		rm -f "$PANIC_MARKER"
 		exit 42
@@ -548,64 +842,73 @@ finish() {
 	exit "$1"
 }
 
-# --clipboard needs to clean up its background sync loop once qemu exits;
-# every other mode just waits for the PID the watchdog above settled on,
-# propagating its exit status like `exec` used to.
-if [ "$CLIPBOARD" = "0" ]; then
-	wait "$QEMU_PID"
-	finish $?
+# Waits for QEMU, through any number of traps: a signal interrupts `wait`
+# (status > 128) while QEMU itself carries on shutting the guest down.
+wait_qemu() {
+	local status
+	while true; do
+		status=0
+		wait "$QEMU_PID" 2>/dev/null || status=$?
+		if [ "$status" -le 128 ] || ! alive "$QEMU_PID"; then
+			if [ "$status" -gt 128 ]; then
+				# interrupted, and QEMU ended meanwhile: its own status
+				local again=0
+				wait "$QEMU_PID" 2>/dev/null || again=$?
+				[ "$again" != 127 ] && status="$again"
+			fi
+			return "$status"
+		fi
+	done
+}
+
+if [ "$CLIPBOARD" = "1" ]; then
+	clipboard_sync_loop() {
+		local key="${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519}"
+		local ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+		                 -o UserKnownHostsFile=/dev/null -o ControlMaster=auto
+		                 -o ControlPath=/tmp/renku-arm64-clip.ctl -o ControlPersist=120
+		                 -p "$SSH_PORT")
+		local remote=baron@127.0.0.1
+		local remote_bin=/boot/home/.renku-clipboard-cli
+	
+		local waited=0
+		until ssh "${ssh_opts[@]}" -o ConnectTimeout=2 -o BatchMode=yes "$remote" true 2>/dev/null; do
+			waited=$((waited + 2))
+			if [ "$waited" -ge 120 ]; then
+				echo "clipboard: guest sshd never came up after 120s -- giving up" >&2
+				return 1
+			fi
+			sleep 2
+		done
+	
+		scp -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile=/dev/null -P "$SSH_PORT" \
+			"$DIR/clipboard/clipboard-cli" "$remote:$remote_bin" 2>/dev/null
+		ssh "${ssh_opts[@]}" "$remote" "chmod +x $remote_bin" 2>/dev/null
+	
+		local last_mac="" last_guest="" mac_now guest_now
+		while true; do
+			if mac_now="$(pbpaste 2>/dev/null)" && [ "$mac_now" != "$last_mac" ]; then
+				printf '%s' "$mac_now" | ssh "${ssh_opts[@]}" "$remote" "$remote_bin set" 2>/dev/null
+				last_mac="$mac_now"
+				last_guest="$mac_now"
+			fi
+			if guest_now="$(ssh "${ssh_opts[@]}" "$remote" "$remote_bin get" 2>/dev/null)" \
+			   && [ "$guest_now" != "$last_guest" ]; then
+				printf '%s' "$guest_now" | pbcopy
+				last_guest="$guest_now"
+				last_mac="$guest_now"
+			fi
+			sleep 1
+		done
+	}
+	
+
+	clipboard_sync_loop &
+	CLIP_PID=$!
+	echo "clipboard: syncing with the Mac (ssh key: ${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519})"
 fi
 
-clipboard_sync_loop() {
-	local key="${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519}"
-	local ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-	                 -o UserKnownHostsFile=/dev/null -o ControlMaster=auto
-	                 -o ControlPath=/tmp/renku-arm64-clip.ctl -o ControlPersist=120
-	                 -p 2222)
-	local remote=baron@127.0.0.1
-	local remote_bin=/boot/home/.renku-clipboard-cli
-
-	local waited=0
-	until ssh "${ssh_opts[@]}" -o ConnectTimeout=2 -o BatchMode=yes "$remote" true 2>/dev/null; do
-		waited=$((waited + 2))
-		if [ "$waited" -ge 120 ]; then
-			echo "clipboard: guest sshd never came up after 120s -- giving up" >&2
-			return 1
-		fi
-		sleep 2
-	done
-
-	scp -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-		-o UserKnownHostsFile=/dev/null -P 2222 \
-		"$DIR/clipboard/clipboard-cli" "$remote:$remote_bin" 2>/dev/null
-	ssh "${ssh_opts[@]}" "$remote" "chmod +x $remote_bin" 2>/dev/null
-
-	local last_mac="" last_guest="" mac_now guest_now
-	while true; do
-		if mac_now="$(pbpaste 2>/dev/null)" && [ "$mac_now" != "$last_mac" ]; then
-			printf '%s' "$mac_now" | ssh "${ssh_opts[@]}" "$remote" "$remote_bin set" 2>/dev/null
-			last_mac="$mac_now"
-			last_guest="$mac_now"
-		fi
-		if guest_now="$(ssh "${ssh_opts[@]}" "$remote" "$remote_bin get" 2>/dev/null)" \
-		   && [ "$guest_now" != "$last_guest" ]; then
-			printf '%s' "$guest_now" | pbcopy
-			last_guest="$guest_now"
-			last_mac="$guest_now"
-		fi
-		sleep 1
-	done
-}
-
-clipboard_sync_loop &
-CLIP_PID=$!
-cleanup_clipboard() {
-	kill "$CLIP_PID" 2>/dev/null
-	ssh -o ControlPath=/tmp/renku-arm64-clip.ctl -O exit baron@127.0.0.1 2>/dev/null
-	share_cleanup
-}
-trap cleanup_clipboard EXIT
-echo "clipboard: syncing with the Mac (ssh key: ${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519})"
-
-wait "$QEMU_PID"
-finish $?
+status=0
+wait_qemu || status=$?
+finish "$status"

@@ -1,0 +1,95 @@
+# Checks that run on every push and pull request, in minutes:
+#   lint        bash -n and shellcheck (errors only) on every script
+#   webdavd     tests/webdavd.sh -- renku_webdavd (0047) built and tested on
+#               Linux and macOS: share keys, confinement, the shutdown request
+#   notch       tools/qemu-notch still builds against the current macOS SDK
+#   patches     tests/patches-apply.sh -- arm64-patch/patches applies to the
+#               RenkuOS/Source commit the build uses
+#   boot-smoke  tests/boot-smoke.sh -- the latest release's live ISO (or
+#               iso_url) boots headless through run-qemu-renku-arm64.sh, on
+#               an arm64 runner, and shuts down the way the launcher expects
+#
+# Building the ISO itself takes hours: that is build.yml, run by hand.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Live ISO for boot-smoke (default: the latest release's)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: |
+          git ls-files '*.sh' | while read -r f; do
+            bash -n "$f" || { echo "syntax error in $f"; exit 1; }
+          done
+      - name: shellcheck (errors only)
+        run: git ls-files '*.sh' | xargs shellcheck -S error
+
+  webdavd:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/webdavd.sh
+
+  notch:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/qemu-notch/build.sh
+
+  patches:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/patches-apply.sh
+
+  boot-smoke:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils netcat-openbsd
+          qemu-system-aarch64 --version
+          # KVM when the runner offers it; TCG otherwise
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: emulating (TCG)"
+      - name: Download the live ISO
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+        run: |
+          url="${ISO_URL:-https://github.com/${{ github.repository }}/releases/latest/download/renku-arm64-live-current.iso}"
+          echo "fetching $url"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/renku-arm64-live.iso" "$url"
+      - name: Boot it
+        env:
+          SMOKE_DIR: ${{ runner.temp }}/smoke
+        run: tests/boot-smoke.sh "$RUNNER_TEMP/renku-arm64-live.iso"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-smoke-logs
+          path: |
+            ${{ runner.temp }}/smoke/*.log
+          if-no-files-found: ignore

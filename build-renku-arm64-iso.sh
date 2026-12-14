@@ -58,6 +58,13 @@
 #   - Docker Desktop, with Settings > General > "Use Virtualization
 #     Framework" ON.
 #   - Roughly 40 GB free for the container's own filesystem.
+#
+# On Linux (what CI does, .github/workflows/build.yml) the same steps run
+# directly on the machine, no container: an Ubuntu 22.04/24.04 on the
+# architecture to build on, with sudo for apt-get if build tools are
+# missing. RENKU_WORK_DIR (default ~/renku-arm64-work) holds the trees and
+# the build, and keeps the cross-toolchain between runs as the container
+# does.
 
 set -euo pipefail
 
@@ -81,9 +88,14 @@ log() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 log "RENKU_LIVE_BUILD=$RENKU_LIVE_BUILD, SKIP_CROSS_TOOLS=$SKIP_CROSS_TOOLS, output=$OUTPUT_ISO"
 die() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] || die "this script is for macOS"
 [ -d "$SCRIPT_DIR/arm64-patch/patches" ] || die "arm64-patch/patches is missing -- that is the arm64 port"
+case "$(uname -s)" in
+	Darwin) NATIVE=0 ;;
+	Linux)  NATIVE=1 ;;
+	*)      die "this script runs on macOS (in a container) or Linux (directly)" ;;
+esac
 
+if [ "$NATIVE" = "0" ]; then
 DOCKER=docker
 command -v docker >/dev/null 2>&1 || DOCKER=/Applications/Docker.app/Contents/Resources/bin/docker
 command -v "$DOCKER" >/dev/null 2>&1 || die "docker not found -- install Docker Desktop first"
@@ -136,16 +148,35 @@ log "Copying arm64-patch/ into the container"
 # ---------------------------------------------------------------------------
 log "Running the build inside the container (this is the slow part)"
 # ---------------------------------------------------------------------------
-"$DOCKER" exec -i \
-	-e HAIKU_TREE_GIT_URL="$HAIKU_TREE_GIT_URL" \
-	-e HAIKU_TREE_GIT_REF="$HAIKU_TREE_GIT_REF" \
-	-e BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF" \
-	-e SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS" \
-	-e RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" \
-	-e JOBS="$JOBS" \
-	-e WORK_DIR="$WORK_IN_CONTAINER" \
-	-e OUTPUT_ISO="$ISO_IN_CONTAINER" \
-	"$CONTAINER_NAME" bash -s <<'INSIDE_CONTAINER'
+BUILD_SHELL=("$DOCKER" exec -i
+	-e HAIKU_TREE_GIT_URL="$HAIKU_TREE_GIT_URL"
+	-e HAIKU_TREE_GIT_REF="$HAIKU_TREE_GIT_REF"
+	-e BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF"
+	-e SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS"
+	-e RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD"
+	-e JOBS="$JOBS"
+	-e WORK_DIR="$WORK_IN_CONTAINER"
+	-e OUTPUT_ISO="$ISO_IN_CONTAINER"
+	-e PATCH_DIR=/root/arm64-patch
+	"$CONTAINER_NAME" bash -s)
+else
+# ---------------------------------------------------------------------------
+log "Building directly on this Linux machine (this is the slow part)"
+# ---------------------------------------------------------------------------
+case "$OUTPUT_ISO" in /*) ;; *) OUTPUT_ISO="$PWD/$OUTPUT_ISO" ;; esac
+BUILD_SHELL=(env
+	HAIKU_TREE_GIT_URL="$HAIKU_TREE_GIT_URL"
+	HAIKU_TREE_GIT_REF="$HAIKU_TREE_GIT_REF"
+	BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF"
+	SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS"
+	RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD"
+	JOBS="$JOBS"
+	WORK_DIR="${RENKU_WORK_DIR:-$HOME/renku-arm64-work}"
+	OUTPUT_ISO="$OUTPUT_ISO"
+	PATCH_DIR="$SCRIPT_DIR/arm64-patch"
+	bash -s)
+fi
+"${BUILD_SHELL[@]}" <<'INSIDE_CONTAINER'
 set -euo pipefail
 
 log() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -162,8 +193,10 @@ MISSING=()
 for c in "${REQUIRED[@]}"; do command -v "$c" >/dev/null 2>&1 || MISSING+=("$c"); done
 if [ "${#MISSING[@]}" -gt 0 ]; then
 	log "Installing missing packages via apt: ${MISSING[*]}"
-	apt-get update -qq
-	apt-get install -y -qq build-essential bison flex gawk texinfo nasm \
+	SUDO=""
+	[ "$(id -u)" = 0 ] || SUDO=sudo
+	$SUDO apt-get update -qq
+	$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential bison flex gawk texinfo nasm \
 		git wget curl autoconf automake libtool python3 zip unzip xorriso \
 		zlib1g-dev libzstd-dev liblzma-dev libncurses-dev
 fi
@@ -218,7 +251,7 @@ JAM="$WORK_DIR/$JAM"
 # ---------------------------------------------------------------------------
 log "Applying arm64-patch/patches"
 # ---------------------------------------------------------------------------
-for p in /root/arm64-patch/patches/*.patch; do
+for p in "$PATCH_DIR"/patches/*.patch; do
 	name="$(basename "$p")"
 	if git -C haiku apply --whitespace=nowarn --check "$p" 2>/dev/null; then
 		git -C haiku apply --whitespace=nowarn "$p"
@@ -230,8 +263,8 @@ done
 
 GEN="$WORK_DIR/generated.arm64"
 mkdir -p "$GEN/download"
-cp -f /root/arm64-patch/packages/*.hpkg "$GEN/download/"
-log "Staged $(ls /root/arm64-patch/packages/*.hpkg | wc -l | tr -d ' ') packages into download/"
+cp -f "$PATCH_DIR"/packages/*.hpkg "$GEN/download/"
+log "Staged $(ls "$PATCH_DIR"/packages/*.hpkg | wc -l | tr -d ' ') packages into download/"
 
 # ---------------------------------------------------------------------------
 log "Staging generic bootstrap packages HaikuPorts doesn't mirror after HAIKU_NO_DOWNLOADS"
@@ -490,12 +523,14 @@ cp "$SRC_ISO" "$OUTPUT_ISO"
 log "Built: $OUTPUT_ISO ($(du -h "$OUTPUT_ISO" | cut -f1))"
 INSIDE_CONTAINER
 
+if [ "$NATIVE" = "0" ]; then
 # ---------------------------------------------------------------------------
 log "Copying the finished ISO out to the Mac"
 # ---------------------------------------------------------------------------
 mkdir -p "$(dirname "$OUTPUT_ISO")"
 "$DOCKER" cp "$CONTAINER_NAME:$ISO_IN_CONTAINER" "$OUTPUT_ISO"
 "$DOCKER" exec "$CONTAINER_NAME" rm -f "$ISO_IN_CONTAINER"
+fi
 
 log "Built: $OUTPUT_ISO ($(du -h "$OUTPUT_ISO" | cut -f1))"
 echo "Boot it with:      ./run-qemu-renku-arm64.sh --install"

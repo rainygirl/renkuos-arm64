@@ -1,0 +1,93 @@
+# Builds both ISOs on an arm64 runner and boots the live one, by hand
+# (Actions > Build ISO > Run workflow). Hours, most of it the
+# cross-toolchain the first time; it is cached afterwards, keyed on the two
+# commits it is built from, so later runs only build the image.
+#
+# build-renku-arm64-iso.sh runs directly on Linux (no Docker), inside an
+# ubuntu:22.04 container -- the same distribution the Mac's build container
+# uses. The ISOs are kept as a workflow artifact for a week; this workflow
+# does not publish a release.
+name: Build ISO
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RENKU_WORK_DIR: /opt/renku-arm64-work
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    container: ubuntu:22.04
+    steps:
+      - name: Tools the checkout and cache need
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            git curl ca-certificates zstd python3
+      - uses: actions/checkout@v4
+      - name: Which commits
+        id: refs
+        run: |
+          get() { sed -n "s/^$1=\"\${$1:-\(.*\)}\"\$/\1/p" build-renku-arm64-iso.sh | head -1; }
+          echo "haiku=$(get HAIKU_TREE_GIT_REF)" >> "$GITHUB_OUTPUT"
+          echo "buildtools=$(get BUILDTOOLS_GIT_REF)" >> "$GITHUB_OUTPUT"
+          df -h / "$GITHUB_WORKSPACE"
+      # configure's whole output, not only cross-tools-arm64: SKIP_CROSS_TOOLS
+      # skips configure too, and the build reads its BuildConfig.
+      - name: Cross-toolchain cache
+        id: cross
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.RENKU_WORK_DIR }}/generated.arm64
+            !${{ env.RENKU_WORK_DIR }}/generated.arm64/objects
+            !${{ env.RENKU_WORK_DIR }}/generated.arm64/download
+          key: cross-arm64-${{ steps.refs.outputs.buildtools }}-${{ steps.refs.outputs.haiku }}
+      - name: Build the USB install ISO
+        env:
+          SKIP_CROSS_TOOLS: ${{ steps.cross.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: ./build-renku-arm64-iso.sh "$GITHUB_WORKSPACE/out/renku-arm64.iso"
+      - name: Build the live ISO
+        env:
+          SKIP_CROSS_TOOLS: "1"
+          RENKU_LIVE_BUILD: "1"
+        run: ./build-renku-arm64-iso.sh "$GITHUB_WORKSPACE/out/renku-arm64-live.iso"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renku-arm64-iso
+          path: out/*.iso
+          retention-days: 7
+          compression-level: 0
+
+  boot-smoke:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: renku-arm64-iso
+          path: out
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils netcat-openbsd
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Boot it
+        env:
+          SMOKE_DIR: ${{ runner.temp }}/smoke
+        run: tests/boot-smoke.sh out/renku-arm64-live.iso
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-smoke-logs
+          path: ${{ runner.temp }}/smoke/*.log
+          if-no-files-found: ignore

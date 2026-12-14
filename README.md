@@ -116,11 +116,14 @@ first time. Then, inside the guest:
    sync
    ```
 4. **Shut the guest down properly** -- Deskbar menu > Shutdown > Power
-   off -- before closing the QEMU window or quitting it any other way.
-   This matters: an installed Haiku disk that loses power before its
+   off. This matters: an installed Haiku disk that loses power before its
    write-back cache is flushed can come up with a corrupted boot loader or
    a corrupted system package on the *next* boot. A normal shutdown avoids
    it entirely, and this port powers QEMU off by itself when you do.
+   Closing the QEMU window, Cmd-Q and Ctrl-C now do the same (see
+   [Shutting down](#shutting-down)) -- with a guest built from this
+   tree; this step still matters during the install itself, from the
+   installer medium's own (older) image.
 
 After that, `./run-qemu-renku-arm64.sh` (no `--install`) boots the installed
 disk directly. `--headless` drops the window (serial console only); the
@@ -141,12 +144,55 @@ dylib off.
 
 ## Shared folder
 
-While the guest runs, its boot volume is mounted on the Mac as a network
-volume named **RenkuOS** (Finder > Locations), read-write, with no login --
-files dragged into it land in the guest, and the other way round. The guest
-serves it over WebDAV (`0047`, `renku_webdavd`), reachable from this Mac
-only, and `run-qemu-renku-arm64.sh` mounts it once the guest answers and
-unmounts it when QEMU exits. `RENKU_SHARE=0` turns it off.
+While the guest runs, its home folder (`/boot/home`) is mounted on the Mac
+as a network volume named **RenkuOS** (Finder > Locations), read-write,
+with no login -- files dragged into it land in the guest, and the other way
+round. The guest serves it over WebDAV (`0047`, `renku_webdavd`), reachable
+from this Mac only, and `run-qemu-renku-arm64.sh` mounts it once the guest
+answers and unmounts it when QEMU exits. `RENKU_SHARE=0` turns it off.
+
+Every run puts the share at a new random URL
+(`http://127.0.0.1:2280/<key>/RenkuOS/`), which the launcher hands to the
+guest over a channel only the guest can reach, so other programs on the
+Mac cannot open it by guessing. Links inside the home folder that point
+out of it are not followed. An image from before this serves the whole
+boot volume at `/RenkuOS/` as it used to, and the launcher mounts that.
+
+## Shutting down
+
+Closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
+launcher no longer pulls the plug on the guest: the launcher asks RenkuOS
+to shut down (through `renku_webdavd`, with a key only it knows, since
+RenkuOS does not act on QEMU's ACPI power button), and QEMU quits once
+the guest has powered off. Asking a second time quits at once. An image
+from before this cannot take the request: Ctrl-C then quits QEMU at once,
+as it always did, and a closed window stays open -- closing it again is
+QEMU's own quit, with its confirmation.
+
+After every clean shutdown the disk the guest booted from is kept as
+`<name>.clean` next to it -- an APFS clone, instant and taking space only
+as the two diverge. If the guest panics or stops booting after QEMU was
+killed under it, `--restore` boots that copy (the broken one is kept as
+`<name>.before-restore`):
+
+```sh
+./run-qemu-renku-arm64.sh --live --restore      # or ./qemu-renkuos.sh --restore
+```
+
+`RENKU_SNAPSHOT=0` turns the copies off.
+
+## Tests and CI
+
+```sh
+tests/webdavd.sh                  # renku_webdavd, built and tested on the Mac (or Linux)
+tests/patches-apply.sh            # the patches apply to the pinned RenkuOS/Source commit
+tests/boot-smoke.sh some-live.iso # boot headless, check it comes up and shuts down cleanly
+```
+
+GitHub Actions runs all three on every push (`.github/workflows/ci.yml`;
+the boot test on an arm64 runner, against the latest release's live ISO),
+and builds both ISOs and boots the live one when run by hand
+(`.github/workflows/build.yml`, Actions > Build ISO).
 
 ## SSH
 
