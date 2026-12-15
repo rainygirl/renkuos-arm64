@@ -12,7 +12,7 @@
 # (`renkuos` command). Writes persist in renku-arm64-live-overlay.qcow2 there
 # (delete it to reset the system), the home folder in renku-arm64-live-home.qcow2
 # (kept when a new release replaces the overlay; delete it to reset the home
-# folder). Extra args pass to the launcher (e.g. --window, --clipboard,
+# folder). Extra args pass to the launcher (e.g. --window, --bridged,
 # --restore to boot the copies kept after the last clean shutdown, --report).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
 set -euo pipefail

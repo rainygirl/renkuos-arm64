@@ -21,7 +21,7 @@ display, the notch strip included. Data and the persistent overlay live in
 `renku-arm64-live-overlay.qcow2` there to reset the system, and
 `renku-arm64-live-home.qcow2` to reset the home folder -- see
 [Home folder](#home-folder)). Extra arguments pass to
-`run-qemu-renku-arm64.sh` (`--window`, `--clipboard`, ...);
+`run-qemu-renku-arm64.sh` (`--window`, `--bridged`, ...);
 `FOREGROUND=1` keeps QEMU attached to the terminal. Needs only Homebrew and
 the Xcode Command Line Tools -- no Docker. A downloaded ISO is checked
 against the SHA-256 GitHub records for the release's file, and one that
@@ -169,6 +169,16 @@ into the RenkuOS folder window they were dropped on (`0062`), or onto the
 Desktop when no folder window is there, through the share (not the Mac's
 mount of it, which this does not need); a name already there gets " 2" and
 so on. Symbolic links are left out. `RENKU_DROP=0` turns it off.
+
+## Clipboard
+
+RenkuOS's clipboard and the Mac's are one (`0065`): text, styled text (RTF
+both ways, so bold stays bold) and pictures (PNG). A copy on either side can
+be pasted on the other at once -- RenkuOS sends its changes as they happen,
+the Mac's are looked at twice a second. In RenkuOS's Terminal,
+`renku_clipboard --copy` and `--paste` work as `pbcopy` and `pbpaste`.
+`RENKU_CLIPBOARD=0` turns it off. (It no longer needs SSH: `--clipboard` is
+still accepted and changes nothing.)
 
 ## Files to the Mac
 

@@ -3,7 +3,7 @@
 # Pull a complete Haiku arm64 devel SDK (headers, crt objects, libbe.so/
 # libroot.so, cross-g++'s own libstdc++ headers, libstdc++.so/libgcc_s.so)
 # out of the haiku-builder container into the directory given as $1. Shared
-# by every clipboard/, appmarket/, etc. build.sh so the extraction logic --
+# by every appmarket/, etc. build.sh so the extraction logic --
 # and the three packagefs-merge-only symlinks it has to work around -- live
 # in exactly one place.
 #

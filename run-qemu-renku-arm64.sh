@@ -20,8 +20,6 @@
 #   ./run-qemu-renku-arm64.sh --tcg          force emulation over hvf
 #   ./run-qemu-renku-arm64.sh --bridged      add a second NIC on the real LAN
 #                                       (see "Bridged networking" below)
-#   ./run-qemu-renku-arm64.sh --clipboard    sync the Mac's clipboard with
-#                                       the guest's (see "Clipboard sync")
 #   ./run-qemu-renku-arm64.sh --window       start in a window instead of full
 #                                       screen (Cmd-F toggles either way);
 #                                       --fullscreen is accepted, the default
@@ -111,20 +109,17 @@
 #   RENKU_RES=WxH overrides the resolution, RENKU_GUEST_SCALE multiplies it,
 #   RENKU_NOTCH=0 leaves QEMU's own full screen alone.
 #
-# Clipboard sync (--clipboard):
-#   QEMU's cocoa display has no clipboard support at all (no suboption for
-#   it, unlike its GTK/SPICE backends) -- confirmed against `qemu -help`'s
-#   own -display listing -- and Haiku has no virtio-console/virtio-serial
-#   driver either, so there is no hypervisor-channel shortcut. --clipboard
-#   polls instead, over the SSH port that's already open (2222): a
-#   background loop pushes `pbpaste` to the guest and pulls the guest's
-#   clipboard back with clipboard/clipboard-cli (see clipboard/build.sh)
-#   whenever either side changes, once a second. Text only.
-#
-#   This needs the guest's authorized_keys to already trust a key on this
-#   Mac -- the same requirement the SSH section in README.md already has,
-#   nothing new. Default identity: ~/.ssh/id_ed25519; override with
-#   RENKU_SSH_KEY=/path/to/key if that's not the one the guest trusts.
+# Clipboard (on by default, arm64-patch 0065):
+#   RenkuOS's clipboard and the Mac's are one: text, styled text (RTF both
+#   ways) and images (PNG). QEMU's cocoa display has no clipboard support at
+#   all, and Haiku no virtio-console; so renku_clipboard in the guest listens
+#   on port 2285, forwarded from a port of 127.0.0.1 picked here, and the
+#   dylib -- in QEMU, so it can use NSPasteboard, which tells nobody about a
+#   change: it looks at its change count twice a second -- sends each side's
+#   changes to the other. RENKU_CLIPBOARD=0 turns it off; for a test,
+#   RENKU_CLIPBOARD_PASTEBOARD is a named pasteboard to use instead of the
+#   Mac's own. (--clipboard, which used to turn on a sync over SSH, is
+#   accepted and changes nothing.)
 #
 # Shared folder (on by default):
 #   The guest's home folder (/boot/home) shows up on the Mac as a network
@@ -292,7 +287,7 @@ DISK="${RENKU_DISK:-$DIR/renku-arm64-vm.img}"
 ISO="${RENKU_ISO:-$DIR/renku-arm64.iso}"
 HDA_CODEC="hda-output"
 
-INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; CLIPBOARD=0; FULLSCREEN=1
+INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; FULLSCREEN=1
 RESTORE=0; REPORT=0; STATUS=0
 for a in "$@"; do
 	case "$a" in
@@ -301,7 +296,7 @@ for a in "$@"; do
 		--headless)  HEADLESS=1 ;;
 		--tcg)       FORCE_TCG=1 ;;
 		--bridged)   BRIDGED=1 ;;
-		--clipboard) CLIPBOARD=1 ;;
+		--clipboard) ;;	# (on by default now: RENKU_CLIPBOARD)
 		--fullscreen) FULLSCREEN=1 ;;
 		--window)    FULLSCREEN=0 ;;
 		--restore)   RESTORE=1 ;;
@@ -762,7 +757,15 @@ if [ "$HEADLESS" = "0" ] && [ "${RENKU_SCROLL:-1}" = "1" ]; then
 	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
+# The clipboard (arm64-patch 0065; see "Clipboard" above): renku_clipboard's
+# port 2285, through a port of the Mac's own picked here, for the dylib.
+CLIP_FWD=""
+CLIP_PORT=""
+if [ "$OS" = "Darwin" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
+	CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
+	[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285"
+fi
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
@@ -957,7 +960,8 @@ if [ "$HEADLESS" = "1" ]; then
 	# Memory the guest gives back (0061) leaves QEMU's footprint on macOS
 	# only through the dylib's madvise (see "virtio-balloon" below): loaded
 	# without a window for that alone.
-	if [ "$OS" = "Darwin" ] && [ "${RENKU_BALLOON:-1}" = "1" ]; then
+	# (the clipboard too: see "Clipboard" above)
+	if [ "$OS" = "Darwin" ] && { [ "${RENKU_BALLOON:-1}" = "1" ] || [ -n "$CLIP_PORT" ]; }; then
 		NOTCH="$DIR/tools/qemu-notch/libqemu-notch.dylib"
 		{ [ -f "$NOTCH" ] && [ ! "$DIR/tools/qemu-notch/qemu-notch.m" -nt "$NOTCH" ]; } \
 			|| "$DIR/tools/qemu-notch/build.sh" >/dev/null 2>&1 || true
@@ -1027,6 +1031,10 @@ else
 		ENV_ARGS+=(QEMU_SCROLL_PORT="$SCROLL_PORT")
 		[ -z "${RENKU_SCROLL_POINTS:-}" ] || ENV_ARGS+=(QEMU_SCROLL_POINTS="$RENKU_SCROLL_POINTS")
 	fi
+fi
+if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$CLIP_PORT" ]; then
+	ENV_ARGS+=(QEMU_CLIPBOARD_PORT="$CLIP_PORT")
+	[ -z "${RENKU_CLIPBOARD_PASTEBOARD:-}" ] || ENV_ARGS+=(QEMU_CLIPBOARD_PASTEBOARD="$RENKU_CLIPBOARD_PASTEBOARD")
 fi
 
 rm -f "$QMP"
@@ -1589,18 +1597,14 @@ on_signal() {
 SHARE_LOOP_PID=""
 EVENTS_LOOP_PID=""
 WAKE_LOOP_PID=""
-CLIP_PID=""
 cleanup() {
 	# (all of it || true: under set -e, one failing command here -- a loop
 	# that already ended -- would turn the exit status into 1)
 	# (a download under way ends with it; the next run goes on with it)
 	[ -n "${UPDATE_LOOP_PID:-}" ] && pkill -P "$UPDATE_LOOP_PID" 2>/dev/null || true
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
-	if [ -n "$CLIP_PID" ]; then
-		ssh -o ControlPath=/tmp/renku-arm64-clip.ctl -O exit baron@127.0.0.1 2>/dev/null || true
-	fi
 	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
 	# server that is gone makes Finder hang on it.
 	if [ "$SHARE" = "1" ]; then share_unmount; fi
@@ -2060,53 +2064,6 @@ wait_qemu() {
 	done
 }
 
-if [ "$CLIPBOARD" = "1" ]; then
-	clipboard_sync_loop() {
-		local key="${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519}"
-		local ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-		                 -o UserKnownHostsFile=/dev/null -o ControlMaster=auto
-		                 -o ControlPath=/tmp/renku-arm64-clip.ctl -o ControlPersist=120
-		                 -p "$SSH_PORT")
-		local remote=baron@127.0.0.1
-		local remote_bin=/boot/home/.renku-clipboard-cli
-	
-		local waited=0
-		until ssh "${ssh_opts[@]}" -o ConnectTimeout=2 -o BatchMode=yes "$remote" true 2>/dev/null; do
-			waited=$((waited + 2))
-			if [ "$waited" -ge 120 ]; then
-				echo "clipboard: guest sshd never came up after 120s -- giving up" >&2
-				return 1
-			fi
-			sleep 2
-		done
-	
-		scp -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-			-o UserKnownHostsFile=/dev/null -P "$SSH_PORT" \
-			"$DIR/clipboard/clipboard-cli" "$remote:$remote_bin" 2>/dev/null
-		ssh "${ssh_opts[@]}" "$remote" "chmod +x $remote_bin" 2>/dev/null
-	
-		local last_mac="" last_guest="" mac_now guest_now
-		while true; do
-			if mac_now="$(pbpaste 2>/dev/null)" && [ "$mac_now" != "$last_mac" ]; then
-				printf '%s' "$mac_now" | ssh "${ssh_opts[@]}" "$remote" "$remote_bin set" 2>/dev/null
-				last_mac="$mac_now"
-				last_guest="$mac_now"
-			fi
-			if guest_now="$(ssh "${ssh_opts[@]}" "$remote" "$remote_bin get" 2>/dev/null)" \
-			   && [ "$guest_now" != "$last_guest" ]; then
-				printf '%s' "$guest_now" | pbcopy
-				last_guest="$guest_now"
-				last_mac="$guest_now"
-			fi
-			sleep 1
-		done
-	}
-	
-
-	clipboard_sync_loop &
-	CLIP_PID=$!
-	echo "clipboard: syncing with the Mac (ssh key: ${RENKU_SSH_KEY:-$HOME/.ssh/id_ed25519})"
-fi
 
 
 status=0

@@ -19,7 +19,7 @@ QEMU가 없으면 Homebrew로 설치하고, 런처를 받고, 최신 릴리스�
 `~/Library/Application Support/Renku`에 있습니다. 시스템을 초기화하려면 그
 안의 `renku-arm64-live-overlay.qcow2`를, 홈 폴더를 초기화하려면
 `renku-arm64-live-home.qcow2`를 지우면 됩니다([홈 폴더](#홈-폴더) 참고). 추가 인자는
-`run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--clipboard` 등),
+`run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--bridged` 등),
 `FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. Homebrew와 Xcode
 Command Line Tools만 있으면 되고 Docker는 필요 없습니다. 내려받은 ISO는
 GitHub가 릴리스 파일에 기록해 둔 SHA-256과 비교하고, 다르면 부팅하지 않습니다.
@@ -159,6 +159,16 @@ Finder에서 파일이나 폴더를 QEMU 창에 끌어다 놓으면 놓은 자�
 창으로(`0062`), 폴더 창이 없는 곳이면 바탕화면으로 복사됩니다. 공유를 통해 보내므로 맥에 공유 폴더가 마운트되어 있지 않아도
 됩니다. 같은 이름이 이미 있으면 " 2" 같은 번호가 붙고, 심볼릭 링크는 건너뜁니다.
 `RENKU_DROP=0`이면 끕니다.
+
+## 클립보드
+
+RenkuOS의 클립보드와 맥의 클립보드는 하나입니다(`0065`). 글, 서식 있는 글
+(양쪽 모두 RTF로 주고받아 굵은 글씨는 굵은 채로), 그림(PNG)이 오갑니다.
+어느 쪽에서 복사해도 다른 쪽에서 바로 붙여 넣을 수 있습니다. RenkuOS 쪽
+변화는 생기는 즉시 보내고, 맥 쪽은 1초에 두 번 살핍니다. RenkuOS의
+터미널에서는 `renku_clipboard --copy`와 `--paste`가 `pbcopy`, `pbpaste`처럼
+동작합니다. `RENKU_CLIPBOARD=0`이면 끕니다. (이제 SSH가 필요 없습니다.
+`--clipboard`는 받아들이지만 아무것도 바꾸지 않습니다.)
 
 ## 맥으로 파일 보내기
 

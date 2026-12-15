@@ -76,6 +76,16 @@ export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_VNC="127.0.0.1:$((VNC_PORT - 5900))"
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
 export RENKU_REPORT_DIR="$E2E_DIR/reports"
 export RENKU_FORWARD="$FORWARD_PORT:2280"
+# The clipboard (0065): on a Mac through the dylib, onto a pasteboard of the
+# test's own, never the Mac's; elsewhere tests/clipboard-peer.py stands in
+# for the dylib, through a port forwarded here
+CLIP_BOARD="renku-e2e-$$"
+if [ "$(uname -s)" = Darwin ]; then
+	export RENKU_CLIPBOARD_PASTEBOARD="$CLIP_BOARD"
+else
+	CLIP_PEER_PORT="$(free_port)"
+	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
+fi
 
 # The Mac's CUPS, stood in for, and one printer to offer (0057)
 export RENKU_CUPS_SOCKET="$E2E_DIR/cups.sock" RENKU_PRINTERS_LIST="$E2E_DIR/printers"
@@ -562,6 +572,47 @@ if guest 'test -e /boot/system/add-ons/userlandfs/renku_macfs'; then
 	fi
 else
 	skip_check "the Mac folder as a volume (0064)"
+fi
+
+# RenkuOS's clipboard and the Mac's are one (0065)
+if guest 'test -x /bin/renku_clipboard'; then
+	mac_text="from the mac $(printf '\355\225\234')"
+	renku_text="from renku $(printf '\352\270\200')"
+	if [ "$(uname -s)" = Darwin ]; then
+		pasteboard() {	# set <text> | get, on the test's own pasteboard
+			osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+				var b = $.NSPasteboard.pasteboardWithName(a[0]);
+				if (a[1] == "set") { b.clearContents; b.setStringForType(a[2], $.NSPasteboardTypeString); return ""; }
+				return ObjC.unwrap(b.stringForType($.NSPasteboardTypeString)) || ""; }' "$CLIP_BOARD" "$@"
+		}
+		pasteboard set "$mac_text"
+	else
+		: > "$E2E_DIR/clipboard-peer"
+		python3 -I "$DIR/tests/clipboard-peer.py" "$CLIP_PEER_PORT" "$mac_text" "$E2E_DIR/clipboard-peer" &
+		CLIP_PEER=$!
+		pasteboard() { tail -n 1 "$E2E_DIR/clipboard-peer"; }
+	fi
+	got_in=""
+	for i in $(seq 1 20); do
+		got_in="$(guest 'renku_clipboard --paste' 2>/dev/null || true)"
+		[ "$got_in" = "$mac_text" ] && break
+		sleep 2
+	done
+	guest "printf '%s' '$renku_text' | renku_clipboard --copy" || true
+	got_out=""
+	for i in $(seq 1 10); do
+		got_out="$(pasteboard get 2>/dev/null || true)"
+		[ "$got_out" = "$renku_text" ] && break
+		sleep 1
+	done
+	[ -n "${CLIP_PEER:-}" ] && kill "$CLIP_PEER" 2>/dev/null || true
+	if [ "$got_in" = "$mac_text" ] && [ "$got_out" = "$renku_text" ]; then
+		pass "the clipboard goes both ways"
+	else
+		fail "the clipboard does not go both ways (in RenkuOS: '$got_in', on the Mac: '$got_out')"
+	fi
+else
+	skip_check "the clipboard (0065)"
 fi
 
 # A notification shown in RenkuOS is shown on the Mac too (0058)

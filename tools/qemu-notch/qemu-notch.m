@@ -69,6 +69,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdatomic.h>
@@ -758,9 +759,259 @@ static void SetUpScrolling(void) {
     gHandleEvent = method_setImplementation(handle, (IMP)HandleEvent);
 }
 
+// --- clipboard ------------------------------------------------------------
+// RenkuOS's clipboard and the Mac's are one (arm64-patch 0065,
+// renku_clipboard in the guest; "Clipboard" in run-qemu-renku-arm64.sh).
+// QEMU_CLIPBOARD_PORT is 127.0.0.1's end of a hostfwd to the guest's port
+// 2285. Both ways the same message, "clip <count>\n", then for each item
+// "<MIME type> <length>\n" and its bytes: text/plain, text/rtf, image/png.
+// NSPasteboard says nothing when it changes: its change count is looked at
+// twice a second. What one side set is not sent back. Without a window too
+// (--headless). QEMU_CLIPBOARD_PASTEBOARD names a pasteboard to use instead
+// of the Mac's own, for a test.
+static int gClipPort;
+static NSPasteboard* gClipBoard;
+static dispatch_queue_t gClipQueue;
+static int gClipFd = -1;                   // on gClipQueue only
+static NSInteger gClipSeen = -1;           // on gClipQueue only
+static NSInteger gClipSet = -1;            // on gClipQueue only
+static CFAbsoluteTime gClipTriedAt;        // on gClipQueue only
+static dispatch_source_t gClipTimer;
+static const size_t kClipMax = 64 * 1024 * 1024;
+
+static BOOL ClipSendAll(int fd, const void* data, size_t length) {
+    const char* bytes = data;
+    while (length > 0) {
+        ssize_t sent = send(fd, bytes, length, 0);
+        if (sent <= 0) {
+            if (sent < 0 && errno == EINTR) continue;
+            return NO;
+        }
+        bytes += sent;
+        length -= sent;
+    }
+    return YES;
+}
+
+static void ClipClose(void) {              // on gClipQueue
+    if (gClipFd >= 0) {
+        shutdown(gClipFd, SHUT_RDWR);
+        close(gClipFd);
+    }
+    gClipFd = -1;
+}
+
+// What the pasteboard holds, as the guest takes it.
+static NSArray<NSArray*>* ClipItems(void) {
+    NSMutableArray<NSArray*>* items = [NSMutableArray array];
+    NSPasteboard* board = gClipBoard;
+    NSArray<NSPasteboardType>* types = board.types;
+    // files copied in the Finder: their names and icons are not the point
+    if ([types containsObject:NSPasteboardTypeFileURL])
+        return items;
+    NSString* text = [board stringForType:NSPasteboardTypeString];
+    if (text != nil) {
+        [items addObject:@[ @"text/plain", [text dataUsingEncoding:NSUTF8StringEncoding] ]];
+        NSData* rtf = [board dataForType:NSPasteboardTypeRTF];
+        if (rtf.length > 0 && rtf.length < kClipMax)
+            [items addObject:@[ @"text/rtf", rtf ]];
+    }
+    NSData* png = [board dataForType:NSPasteboardTypePNG];
+    if (png == nil) {
+        NSData* tiff = [board dataForType:NSPasteboardTypeTIFF];
+        if (tiff != nil) {
+            NSBitmapImageRep* image = [NSBitmapImageRep imageRepWithData:tiff];
+            png = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+    }
+    if (png.length > 0 && png.length < kClipMax)
+        [items addObject:@[ @"image/png", png ]];
+    return items;
+}
+
+static void ClipSend(void) {               // on gClipQueue
+    if (gClipFd < 0)
+        return;
+    NSArray<NSArray*>* items;
+    @autoreleasepool {
+        items = ClipItems();
+        if (items.count == 0)
+            return;
+        NSMutableData* out = [NSMutableData data];
+        [out appendData:[[NSString stringWithFormat:@"clip %lu\n", (unsigned long)items.count]
+                            dataUsingEncoding:NSUTF8StringEncoding]];
+        for (NSArray* item in items) {
+            NSData* data = item[1];
+            [out appendData:[[NSString stringWithFormat:@"%@ %lu\n", item[0], (unsigned long)data.length]
+                                dataUsingEncoding:NSUTF8StringEncoding]];
+            [out appendData:data];
+        }
+        if (!ClipSendAll(gClipFd, out.bytes, out.length))
+            ClipClose();
+    }
+}
+
+static void ClipSet(NSDictionary<NSString*, NSData*>* items) {    // on gClipQueue
+    @autoreleasepool {
+        NSData* text = items[@"text/plain"];
+        NSData* rtf = items[@"text/rtf"];
+        NSData* png = items[@"image/png"];
+        if (text == nil && png == nil)
+            return;
+        NSPasteboard* board = gClipBoard;
+        [board clearContents];
+        if (text != nil) {
+            NSString* string = [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding];
+            if (string != nil)
+                [board setString:string forType:NSPasteboardTypeString];
+            if (rtf != nil)
+                [board setData:rtf forType:NSPasteboardTypeRTF];
+        }
+        if (png != nil) {
+            [board setData:png forType:NSPasteboardTypePNG];
+            // (applications that take TIFF alone)
+            NSBitmapImageRep* image = [NSBitmapImageRep imageRepWithData:png];
+            NSData* tiff = image.TIFFRepresentation;
+            if (tiff != nil)
+                [board setData:tiff forType:NSPasteboardTypeTIFF];
+        }
+        gClipSet = board.changeCount;
+        gClipSeen = gClipSet;
+    }
+}
+
+static BOOL ClipReadLine(int fd, char* line, size_t size) {
+    size_t length = 0;
+    while (length + 1 < size) {
+        char c;
+        ssize_t got = recv(fd, &c, 1, 0);
+        if (got <= 0) {
+            if (got < 0 && errno == EINTR) continue;
+            return NO;
+        }
+        if (c == '\n') {
+            line[length] = 0;
+            return YES;
+        }
+        line[length++] = c;
+    }
+    return NO;
+}
+
+static void ClipRead(int fd) {             // a thread of its own
+    char line[300];
+    while (ClipReadLine(fd, line, sizeof(line)) && strncmp(line, "clip ", 5) == 0) {
+        int count = atoi(line + 5);
+        if (count < 0 || count > 16)
+            break;
+        NSMutableDictionary<NSString*, NSData*>* items = [NSMutableDictionary dictionary];
+        BOOL ok = YES;
+        for (int i = 0; i < count && ok; i++) {
+            char* space;
+            if (!ClipReadLine(fd, line, sizeof(line)) || (space = strrchr(line, ' ')) == NULL) {
+                ok = NO;
+                break;
+            }
+            *space = 0;
+            size_t length = strtoul(space + 1, NULL, 10);
+            if (length > kClipMax) {
+                ok = NO;
+                break;
+            }
+            NSMutableData* data = [NSMutableData dataWithLength:length];
+            size_t done = 0;
+            while (done < length) {
+                ssize_t got = recv(fd, (char*)data.mutableBytes + done, length - done, 0);
+                if (got <= 0) {
+                    if (got < 0 && errno == EINTR) continue;
+                    ok = NO;
+                    break;
+                }
+                done += got;
+            }
+            if (ok)
+                items[[NSString stringWithUTF8String:line]] = data;
+        }
+        if (!ok)
+            break;
+        dispatch_async(gClipQueue, ^{ ClipSet(items); });
+    }
+    dispatch_async(gClipQueue, ^{
+        if (gClipFd == fd)
+            ClipClose();
+    });
+}
+
+static void ClipTick(void);
+
+static void ClipConnect(void) {            // on gClipQueue
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (gClipFd >= 0 || now - gClipTriedAt < 2)
+        return;
+    gClipTriedAt = now;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET,
+        .sin_port = htons(gClipPort), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+        close(fd);
+        return;
+    }
+    // QEMU's user network takes any connection, then closes it when nothing
+    // in the guest takes it on: connected only if it is still open a moment
+    // later (RenkuOS may send its clipboard at once: that is no close)
+    struct pollfd p = { fd, POLLIN, 0 };
+    char peek;
+    if (poll(&p, 1, 300) != 0 && recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) <= 0) {
+        close(fd);
+        return;
+    }
+    gClipFd = fd;
+    [NSThread detachNewThreadWithBlock:^{ ClipRead(fd); }];
+    // The Mac's clipboard goes over first when it changed since the last
+    // connection (always on the first): not when RenkuOS was started again
+    // or resumed with nothing new here, whose own clipboard is the newer.
+    ClipTick();
+}
+
+static void ClipTick(void) {               // on gClipQueue
+    if (gClipFd < 0) {
+        ClipConnect();
+        return;
+    }
+    NSInteger count = gClipBoard.changeCount;
+    if (count == gClipSeen)
+        return;
+    gClipSeen = count;
+    if (count != gClipSet)
+        ClipSend();
+}
+
+static void SetUpClipboard(void) {
+    const char* port = getenv("QEMU_CLIPBOARD_PORT");
+    if (port == NULL || atoi(port) <= 0)
+        return;
+    gClipPort = atoi(port);
+    const char* name = getenv("QEMU_CLIPBOARD_PASTEBOARD");
+    gClipBoard = name != NULL && *name != 0
+        ? [NSPasteboard pasteboardWithName:[NSString stringWithUTF8String:name]]
+        : [NSPasteboard generalPasteboard];
+    gClipQueue = dispatch_queue_create("qemu-notch clipboard", DISPATCH_QUEUE_SERIAL);
+    gClipTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gClipQueue);
+    dispatch_source_set_timer(gClipTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+        NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(gClipTimer, ^{ ClipTick(); });
+    dispatch_resume(gClipTimer);
+}
+
 __attribute__((constructor)) static void Init(void) {
-    // Without a window (--headless) the dylib is loaded for RenkuMadvise
-    // alone, which works through __interpose whatever Init does.
+    // Without a window (--headless) the dylib is loaded for RenkuMadvise,
+    // which works through __interpose whatever Init does, and the clipboard.
+    SetUpClipboard();
     const char* headless = getenv("QEMU_NOTCH_HEADLESS");
     if (headless != NULL && strcmp(headless, "1") == 0)
         return;

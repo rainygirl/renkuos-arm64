@@ -1,0 +1,730 @@
+From: RENKU arm64
+Subject: [PATCH] renku_clipboard: RenkuOS's clipboard and the Mac's are one
+
+QEMU's cocoa display has no clipboard support, and Haiku has no
+virtio-console driver for a channel of its own, so the clipboard goes over
+the network that is already there: renku_clipboard
+(src/bin/renku_clipboard), a background application started by
+data/launch/user, listens on TCP port 2285 and takes connections from
+10.0.2.2 (QEMU's user network, i.e. the Mac) and 127.0.0.1 only. The
+launcher forwards a port of the Mac's 127.0.0.1 to it, and its dylib
+(tools/qemu-notch) is the Mac's end.
+
+Both ways the same message: "clip <count>\n", then for each item
+"<MIME type> <length>\n" and its bytes, at most 16 items of 64 MB. Three
+types: text/plain (UTF-8), text/rtf, image/png.
+
+ - A change of the clipboard here (B_CLIPBOARD_CHANGED, no polling) goes
+   to the Mac at once: its text, its styles (BTextView's
+   application/x-vnd.Be-text_run_array) as RTF, and a picture (image/png,
+   or an archived BBitmap, image/bitmap, made PNG with the PNG translator).
+ - What comes from the Mac becomes text/plain and text_run_array (the RTF
+   parsed by the RTF translator's own parser, whose RTF.cpp and convert.cpp
+   are built in), and image/png with an archived BBitmap next to it, as
+   ShowImage and WonderBrush put pictures on the clipboard.
+ - What one side set is not sent back. The newest connection wins (a
+   session resumed, the launcher started again), and on a new connection
+   what was copied here since the last one went is sent.
+
+`renku_clipboard --copy` and `--paste` are a Terminal's pbcopy and pbpaste.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 02063022..9d5e14a5 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -87,6 +87,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	reindex
+ 	release
+ 	renice
++	renku_clipboard
+ 	renku_drop
+ 	renku_grow_boot
+ 	renku_resize
+diff --git a/data/launch/user b/data/launch/user
+index 724eccc3..c4f2c679 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -21,6 +21,13 @@ target desktop {
+ 	# src/bin/renku_resize.cpp); quits on anything but virtio-gpu.
+ 	# Files dropped from the Mac go into the folder window they were
+ 	# dropped on (see src/bin/renku_drop.cpp)
++	# RenkuOS's clipboard and the Mac's are one (see
++	# src/bin/renku_clipboard/renku_clipboard.cpp)
++	job x-vnd.Renku-clipboard {
++		launch /bin/renku_clipboard
++		no_safemode
++	}
++
+ 	job x-vnd.Renku-drop {
+ 		launch /bin/renku_drop
+ 		no_safemode
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index eb902039..65179ac7 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -302,6 +302,7 @@ SubInclude HAIKU_TOP src bin pkgman ;
+ SubInclude HAIKU_TOP src bin power ;
+ SubInclude HAIKU_TOP src bin query ;
+ SubInclude HAIKU_TOP src bin rc ;
++SubInclude HAIKU_TOP src bin renku_clipboard ;
+ SubInclude HAIKU_TOP src bin screen_blanker ;
+ SubInclude HAIKU_TOP src bin screenmode ;
+ SubInclude HAIKU_TOP src bin sonyctl ;
+diff --git a/src/bin/renku_clipboard/Jamfile b/src/bin/renku_clipboard/Jamfile
+new file mode 100644
+index 00000000..abd8fee2
+--- /dev/null
++++ b/src/bin/renku_clipboard/Jamfile
+@@ -0,0 +1,17 @@
++SubDir HAIKU_TOP src bin renku_clipboard ;
++
++# The RTF translator's own parser and converters, built in: RenkuOS's
++# minimum image carries no RTF translator.
++SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src add-ons translators rtf ] ;
++SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons translators rtf ] ;
++UsePrivateHeaders shared ;
++
++AddResources renku_clipboard : renku_clipboard.rdef ;
++
++Application renku_clipboard :
++	renku_clipboard.cpp
++	RTF.cpp
++	convert.cpp
++	: be translation $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
++	: renku_clipboard.rdef
++;
+diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
+new file mode 100644
+index 00000000..c4644975
+--- /dev/null
++++ b/src/bin/renku_clipboard/renku_clipboard.cpp
+@@ -0,0 +1,621 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * renku_clipboard: RenkuOS's clipboard and the Mac's are one.
++ *
++ * Listens on port 2285 for the Mac side -- the launcher's qemu-notch dylib,
++ * through a QEMU hostfwd of 127.0.0.1 only -- and takes a connection from
++ * the QEMU host alone (10.0.2.2; 127.0.0.1 for a test inside the guest), as
++ * renku_webdavd does. Both ways the same message, whenever a clipboard
++ * changes (and the Mac's when it connects):
++ *
++ *	clip <count>
++ *	<MIME type> <length>		count times, each followed by its bytes
++ *	...
++ *
++ * Types: text/plain (UTF-8), text/rtf, image/png. RTF is the styled text
++ * Haiku keeps as text/plain plus application/x-vnd.Be-text_run_array,
++ * converted both ways with the RTF translator's own code (src/add-ons/
++ * translators/rtf), so it needs no translator installed. An image is
++ * image/png and an archived BBitmap, image/bitmap, which is what Haiku's
++ * applications paste; one copied in RenkuOS goes to the Mac as PNG, made by
++ * the PNG translator. What this set itself is not sent back.
++ *
++ * From a Terminal, as pbcopy and pbpaste are on the Mac:
++ *
++ *	renku_clipboard --copy		the clipboard's text from standard input
++ *	renku_clipboard --paste		the clipboard's text to standard output
++ */
++
++
++#include <Application.h>
++#include <Bitmap.h>
++#include <BitmapStream.h>
++#include <ByteOrder.h>
++#include <Clipboard.h>
++#include <DataIO.h>
++#include <Message.h>
++#include <String.h>
++#include <TextView.h>
++#include <TranslationUtils.h>
++#include <TranslatorFormats.h>
++#include <TranslatorRoster.h>
++
++#include <arpa/inet.h>
++#include <errno.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include <string>
++#include <vector>
++
++#include "RTF.h"
++#include "convert.h"
++
++
++static const int kPort = 2285;
++static const size_t kMaxItem = 64 * 1024 * 1024;
++static const uint32 kMsgFromMac = 'rcFm';
++static const uint32 kMsgConnected = 'rcCn';
++
++static const char* kRunArrayType = "application/x-vnd.Be-text_run_array";
++
++
++struct Item {
++	std::string	type;
++	std::string	data;
++};
++
++
++// #pragma mark - styled text and RTF
++
++
++/*!	Styled text (Haiku's text and its flattened text_run_array) as RTF,
++	through a STXT stream: what the RTF translator converts from.
++*/
++static bool
++styled_to_rtf(const std::string& text, const void* runs, ssize_t runsSize,
++	std::string& rtf)
++{
++	BMallocIO stxt;
++	TranslatorStyledTextStreamHeader stream;
++	stream.header.magic = 'STXT';
++	stream.header.header_size = sizeof(stream);
++	stream.header.data_size = 0;
++	stream.version = 100;
++	swap_data(B_UINT32_TYPE, &stream, sizeof(stream), B_SWAP_HOST_TO_BENDIAN);
++	stxt.Write(&stream, sizeof(stream));
++
++	TranslatorStyledTextTextHeader textHeader;
++	textHeader.header.magic = 'TEXT';
++	textHeader.header.header_size = sizeof(textHeader);
++	textHeader.header.data_size = text.size();
++	textHeader.charset = B_UNICODE_UTF8;
++	swap_data(B_UINT32_TYPE, &textHeader, sizeof(textHeader),
++		B_SWAP_HOST_TO_BENDIAN);
++	stxt.Write(&textHeader, sizeof(textHeader));
++	stxt.Write(text.data(), text.size());
++
++	if (runs != NULL && runsSize > 0) {
++		TranslatorStyledTextStyleHeader styleHeader;
++		styleHeader.header.magic = 'STYL';
++		styleHeader.header.header_size = sizeof(styleHeader);
++		styleHeader.header.data_size = runsSize;
++		styleHeader.apply_offset = 0;
++		styleHeader.apply_length = text.size();
++		swap_data(B_UINT32_TYPE, &styleHeader, sizeof(styleHeader),
++			B_SWAP_HOST_TO_BENDIAN);
++		stxt.Write(&styleHeader, sizeof(styleHeader));
++		stxt.Write(runs, runsSize);
++	}
++
++	BMallocIO out;
++	if (convert_styled_text_to_rtf(&stxt, &out) != B_OK)
++		return false;
++	rtf.assign((const char*)out.Buffer(), out.BufferLength());
++	return !rtf.empty();
++}
++
++
++/*!	RTF as Haiku's text and flattened text_run_array (\a runs empty when it
++	had no styles).
++*/
++static bool
++rtf_to_styled(const std::string& rtf, std::string& text, std::string& runs)
++{
++	BMemoryIO source(rtf.data(), rtf.size());
++	RTF::Parser parser(source);
++	RTF::Header header;
++	if (parser.Parse(header) != B_OK)
++		return false;
++	BMallocIO stxt;
++	if (convert_to_stxt(header, stxt) != B_OK)
++		return false;
++
++	const uint8* bytes = (const uint8*)stxt.Buffer();
++	size_t size = stxt.BufferLength();
++	size_t offset = 0;
++	text.clear();
++	runs.clear();
++	while (offset + sizeof(TranslatorStyledTextRecordHeader) <= size) {
++		TranslatorStyledTextRecordHeader record;
++		memcpy(&record, bytes + offset, sizeof(record));
++		swap_data(B_UINT32_TYPE, &record, sizeof(record),
++			B_SWAP_BENDIAN_TO_HOST);
++		if (record.header_size < sizeof(record)
++			|| offset + record.header_size + record.data_size > size)
++			return false;
++		const char* data = (const char*)bytes + offset + record.header_size;
++		if (record.magic == 'TEXT')
++			text.assign(data, record.data_size);
++		else if (record.magic == 'STYL')
++			runs.assign(data, record.data_size);
++		offset += record.header_size + record.data_size;
++	}
++	return true;
++}
++
++
++// #pragma mark - images
++
++
++static bool
++bitmap_to_png(BBitmap* bitmap, std::string& png)
++{
++	BBitmapStream stream(bitmap);
++	BMallocIO out;
++	status_t status = BTranslatorRoster::Default()->Translate(&stream, NULL,
++		NULL, &out, B_PNG_FORMAT);
++	BBitmap* detached = NULL;
++	stream.DetachBitmap(&detached);
++	if (status != B_OK)
++		return false;
++	png.assign((const char*)out.Buffer(), out.BufferLength());
++	return !png.empty();
++}
++
++
++// #pragma mark - the application
++
++
++class ClipboardApp : public BApplication {
++public:
++								ClipboardApp();
++
++	virtual	void				ReadyToRun();
++	virtual	void				MessageReceived(BMessage* message);
++
++private:
++	static	status_t			_Listen(void* self);
++	static	status_t			_Read(void* self);
++			void				_Serve(int socket);
++			bool				_ReadMessage(int socket,
++									std::vector<Item>& items);
++
++			void				_SendClipboard();
++			void				_SetClipboard(BMessage* message);
++			bool				_Send(const std::vector<Item>& items);
++
++			pthread_mutex_t		fLock;
++			int					fSocket;		// under fLock
++			int32				fSetCount;		// what _SetClipboard made
++			int32				fSentCount;		// what went to the Mac last
++};
++
++
++ClipboardApp::ClipboardApp()
++	:
++	BApplication("application/x-vnd.Renku-clipboard"),
++	fSocket(-1),
++	fSetCount(-1),
++	fSentCount(-1)
++{
++	pthread_mutex_init(&fLock, NULL);
++}
++
++
++void
++ClipboardApp::ReadyToRun()
++{
++	be_clipboard->StartWatching(BMessenger(this));
++	thread_id thread = spawn_thread(_Listen, "renku clipboard listener",
++		B_NORMAL_PRIORITY, this);
++	resume_thread(thread);
++}
++
++
++void
++ClipboardApp::MessageReceived(BMessage* message)
++{
++	switch (message->what) {
++		case B_CLIPBOARD_CHANGED:
++			_SendClipboard();
++			break;
++		case kMsgConnected:
++			// what was copied here while the Mac was away (the Mac sends
++			// its own only when it changed in the meantime too)
++			if (be_clipboard->Lock()) {
++				int32 count = be_clipboard->SystemCount();
++				be_clipboard->Unlock();
++				if (count != fSentCount)
++					_SendClipboard();
++			}
++			break;
++		case kMsgFromMac:
++			_SetClipboard(message);
++			break;
++		default:
++			BApplication::MessageReceived(message);
++	}
++}
++
++
++status_t
++ClipboardApp::_Listen(void* self)
++{
++	ClipboardApp* app = (ClipboardApp*)self;
++	int server = -1;
++	while (true) {
++		// the network stack may come up after this
++		if (server < 0) {
++			server = socket(AF_INET, SOCK_STREAM, 0);
++			int one = 1;
++			setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++			sockaddr_in address;
++			memset(&address, 0, sizeof(address));
++			address.sin_family = AF_INET;
++			address.sin_port = htons(kPort);
++			address.sin_addr.s_addr = htonl(INADDR_ANY);
++			if (server < 0
++				|| bind(server, (sockaddr*)&address, sizeof(address)) != 0
++				|| listen(server, 2) != 0) {
++				if (server >= 0)
++					close(server);
++				server = -1;
++				snooze(2000000);
++				continue;
++			}
++		}
++		sockaddr_in peer;
++		socklen_t peerLength = sizeof(peer);
++		int socket = accept(server, (sockaddr*)&peer, &peerLength);
++		if (socket < 0) {
++			if (errno != EINTR)
++				snooze(100000);
++			continue;
++		}
++		uint32 from = ntohl(peer.sin_addr.s_addr);
++		if (from != 0x0a000202 && from != INADDR_LOOPBACK) {
++			close(socket);
++			continue;
++		}
++		int one = 1;
++		setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++		app->_Serve(socket);
++	}
++	return B_OK;
++}
++
++
++void
++ClipboardApp::_Serve(int socket)
++{
++	// the newest connection is the Mac side: one before it is gone
++	// (a session resumed, the launcher started again)
++	pthread_mutex_lock(&fLock);
++	if (fSocket >= 0)
++		shutdown(fSocket, SHUT_RDWR);
++	fSocket = socket;
++	pthread_mutex_unlock(&fLock);
++	PostMessage(kMsgConnected);
++
++	struct Reader { ClipboardApp* app; int socket; };
++	Reader* reader = new Reader { this, socket };
++	thread_id thread = spawn_thread(_Read, "renku clipboard reader",
++		B_NORMAL_PRIORITY, reader);
++	resume_thread(thread);
++}
++
++
++status_t
++ClipboardApp::_Read(void* data)
++{
++	struct Reader { ClipboardApp* app; int socket; };
++	Reader* reader = (Reader*)data;
++	ClipboardApp* app = reader->app;
++	int socket = reader->socket;
++	delete reader;
++
++	std::vector<Item> items;
++	while (app->_ReadMessage(socket, items)) {
++		BMessage message(kMsgFromMac);
++		for (size_t i = 0; i < items.size(); i++) {
++			message.AddString("type", items[i].type.c_str());
++			message.AddData("data", B_RAW_TYPE, items[i].data.data(),
++				items[i].data.size(), false);
++		}
++		app->PostMessage(&message);
++	}
++
++	pthread_mutex_lock(&app->fLock);
++	if (app->fSocket == socket)
++		app->fSocket = -1;
++	pthread_mutex_unlock(&app->fLock);
++	close(socket);
++	return B_OK;
++}
++
++
++static bool
++read_line(int socket, std::string& line)
++{
++	line.clear();
++	char c;
++	while (true) {
++		ssize_t got = recv(socket, &c, 1, 0);
++		if (got <= 0) {
++			if (got < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		if (c == '\n')
++			return true;
++		if (line.size() > 1024)
++			return false;
++		line += c;
++	}
++}
++
++
++static bool
++read_bytes(int socket, std::string& data, size_t length)
++{
++	data.resize(length);
++	size_t done = 0;
++	while (done < length) {
++		ssize_t got = recv(socket, &data[done], length - done, 0);
++		if (got <= 0) {
++			if (got < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		done += got;
++	}
++	return true;
++}
++
++
++bool
++ClipboardApp::_ReadMessage(int socket, std::vector<Item>& items)
++{
++	items.clear();
++	std::string line;
++	if (!read_line(socket, line) || line.compare(0, 5, "clip ") != 0)
++		return false;
++	int count = atoi(line.c_str() + 5);
++	if (count < 0 || count > 16)
++		return false;
++	for (int i = 0; i < count; i++) {
++		if (!read_line(socket, line))
++			return false;
++		size_t space = line.rfind(' ');
++		if (space == std::string::npos)
++			return false;
++		size_t length = strtoul(line.c_str() + space + 1, NULL, 10);
++		if (length > kMaxItem)
++			return false;
++		Item item;
++		item.type = line.substr(0, space);
++		if (!read_bytes(socket, item.data, length))
++			return false;
++		items.push_back(item);
++	}
++	return true;
++}
++
++
++bool
++ClipboardApp::_Send(const std::vector<Item>& items)
++{
++	std::string out;
++	char line[256];
++	snprintf(line, sizeof(line), "clip %d\n", (int)items.size());
++	out += line;
++	for (size_t i = 0; i < items.size(); i++) {
++		snprintf(line, sizeof(line), "%s %zu\n", items[i].type.c_str(),
++			items[i].data.size());
++		out += line;
++		out += items[i].data;
++	}
++
++	pthread_mutex_lock(&fLock);
++	bool ok = fSocket >= 0;
++	size_t done = 0;
++	while (ok && done < out.size()) {
++		ssize_t sent = send(fSocket, out.data() + done, out.size() - done, 0);
++		if (sent <= 0) {
++			if (sent < 0 && errno == EINTR)
++				continue;
++			ok = false;
++			break;
++		}
++		done += sent;
++	}
++	pthread_mutex_unlock(&fLock);
++	return ok;
++}
++
++
++void
++ClipboardApp::_SendClipboard()
++{
++	std::vector<Item> items;
++	if (!be_clipboard->Lock())
++		return;
++	int32 count = be_clipboard->SystemCount();
++	if (count == fSetCount) {
++		// what came from the Mac
++		be_clipboard->Unlock();
++		return;
++	}
++	BMessage* clip = be_clipboard->Data();
++	const void* text = NULL;
++	ssize_t textSize = 0;
++	const void* runs = NULL;
++	ssize_t runsSize = 0;
++	const void* png = NULL;
++	ssize_t pngSize = 0;
++	BMessage bitmapArchive;
++	bool hasBitmap = false;
++	if (clip != NULL) {
++		clip->FindData("text/plain", B_MIME_TYPE, &text, &textSize);
++		clip->FindData(kRunArrayType, B_MIME_TYPE, &runs, &runsSize);
++		clip->FindData("image/png", B_MIME_TYPE, &png, &pngSize);
++		hasBitmap = clip->FindMessage("image/bitmap", &bitmapArchive) == B_OK;
++	}
++	if (text != NULL) {
++		Item item;
++		item.type = "text/plain";
++		item.data.assign((const char*)text, textSize);
++		items.push_back(item);
++		Item rtf;
++		rtf.type = "text/rtf";
++		if (runs != NULL && runsSize > 0
++			&& styled_to_rtf(item.data, runs, runsSize, rtf.data))
++			items.push_back(rtf);
++	}
++	if (png != NULL && pngSize > 0) {
++		Item item;
++		item.type = "image/png";
++		item.data.assign((const char*)png, pngSize);
++		items.push_back(item);
++	}
++	be_clipboard->Unlock();
++
++	if (png == NULL && hasBitmap) {
++		BBitmap* bitmap = dynamic_cast<BBitmap*>(
++			BBitmap::Instantiate(&bitmapArchive));
++		Item item;
++		item.type = "image/png";
++		if (bitmap != NULL && bitmap_to_png(bitmap, item.data))
++			items.push_back(item);
++		delete bitmap;
++	}
++	if (!items.empty() && _Send(items))
++		fSentCount = count;
++}
++
++
++void
++ClipboardApp::_SetClipboard(BMessage* message)
++{
++	std::string text;
++	std::string runs;
++	std::string rtf;
++	std::string png;
++	const char* type;
++	for (int32 i = 0; message->FindString("type", i, &type) == B_OK; i++) {
++		const void* data;
++		ssize_t size;
++		if (message->FindData("data", B_RAW_TYPE, i, &data, &size) != B_OK)
++			continue;
++		if (strcmp(type, "text/plain") == 0)
++			text.assign((const char*)data, size);
++		else if (strcmp(type, "text/rtf") == 0)
++			rtf.assign((const char*)data, size);
++		else if (strcmp(type, "image/png") == 0)
++			png.assign((const char*)data, size);
++	}
++	if (!rtf.empty()) {
++		std::string rtfText;
++		// the run array's offsets are into the RTF's own text
++		if (rtf_to_styled(rtf, rtfText, runs) && !rtfText.empty())
++			text = rtfText;
++		else
++			runs.clear();
++	}
++
++	BMessage bitmapArchive;
++	bool hasBitmap = false;
++	if (!png.empty()) {
++		BMemoryIO source(png.data(), png.size());
++		BBitmap* bitmap = BTranslationUtils::GetBitmap(&source);
++		if (bitmap != NULL && bitmap->Archive(&bitmapArchive) == B_OK)
++			hasBitmap = true;
++		delete bitmap;
++	}
++	if (text.empty() && png.empty())
++		return;
++
++	if (!be_clipboard->Lock())
++		return;
++	be_clipboard->Clear();
++	BMessage* clip = be_clipboard->Data();
++	if (!text.empty()) {
++		clip->AddData("text/plain", B_MIME_TYPE, text.data(), text.size());
++		if (!runs.empty()) {
++			clip->AddData(kRunArrayType, B_MIME_TYPE, runs.data(),
++				runs.size());
++		}
++	}
++	if (!png.empty())
++		clip->AddData("image/png", B_MIME_TYPE, png.data(), png.size());
++	if (hasBitmap)
++		clip->AddMessage("image/bitmap", &bitmapArchive);
++	be_clipboard->Commit();
++	fSetCount = be_clipboard->SystemCount();
++	be_clipboard->Unlock();
++}
++
++
++static int
++command_line(const char* command)
++{
++	// (an application of its own: the one that serves is single-launch)
++	BApplication app("application/x-vnd.Renku-clipboard-cli");
++	if (!be_clipboard->Lock())
++		return 1;
++	if (strcmp(command, "--paste") == 0) {
++		const void* text;
++		ssize_t size;
++		if (be_clipboard->Data()->FindData("text/plain", B_MIME_TYPE, &text,
++				&size) == B_OK)
++			fwrite(text, 1, size, stdout);
++	} else {
++		std::string text;
++		char buffer[65536];
++		ssize_t got;
++		while ((got = read(STDIN_FILENO, buffer, sizeof(buffer))) > 0)
++			text.append(buffer, got);
++		be_clipboard->Clear();
++		be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, text.data(),
++			text.size());
++		be_clipboard->Commit();
++	}
++	be_clipboard->Unlock();
++	return 0;
++}
++
++
++int
++main(int argc, char** argv)
++{
++	if (argc == 2 && (strcmp(argv[1], "--copy") == 0
++			|| strcmp(argv[1], "--paste") == 0))
++		return command_line(argv[1]);
++	if (argc > 1) {
++		fprintf(stderr, "usage: %s [--copy | --paste]\n", argv[0]);
++		return 1;
++	}
++
++	ClipboardApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/bin/renku_clipboard/renku_clipboard.rdef b/src/bin/renku_clipboard/renku_clipboard.rdef
+new file mode 100644
+index 00000000..7d0a1041
+--- /dev/null
++++ b/src/bin/renku_clipboard/renku_clipboard.rdef
+@@ -0,0 +1,3 @@
++resource app_signature "application/x-vnd.Renku-clipboard";
++
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
