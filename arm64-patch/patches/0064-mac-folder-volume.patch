@@ -17,7 +17,10 @@ guest reaches that address. The connection is made again when it breaks:
 after a session is resumed from a save (the old QEMU took its end along) or
 when the Mac side was restarted. What the Mac said about a file is kept for
 2 s. The volume is named after the folder ("Mac" for ~/RenkuOS), through
-the Haiku FUSE extension FUSE_HAIKU_GET_DRIVE_INFO.
+the Haiku FUSE extension FUSE_HAIKU_GET_DRIVE_INFO. Errors are returned as
+Haiku errors (Haiku's errno values are negative already: the usual -ENOENT
+would be positive, which userlandfs passes on as it is), and a folder opens
+for reading, as Haiku opens folders too (mv into one, cd).
 
 userland_fs, which minimum images left out, is added to arm64's (repository
 and image), with renku_macfs in it. data/system/boot/renku-mac-folder,
@@ -163,10 +166,10 @@ index 00000000..957e3d96
 +;
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 new file mode 100644
-index 00000000..5bf9af11
+index 00000000..7ca552fc
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-@@ -0,0 +1,687 @@
+@@ -0,0 +1,703 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -233,6 +236,19 @@ index 00000000..5bf9af11
 +static const char* kHost = "10.0.2.100";
 +static const int kPort = 2284;
 +static const time_t kCacheSeconds = 2;
++
++
++/*!	An errno as a FUSE operation returns it. Haiku's userlandfs passes what
++	an operation returns on as its status_t: a Haiku error, which is
++	negative -- and so are Haiku's errno values, which a -ENOENT would make
++	positive. Elsewhere errno values are positive and FUSE wants them
++	negated.
++*/
++static inline int
++fuse_error(int error)
++{
++	return error < 0 ? error : -error;
++}
 +
 +
 +static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
@@ -429,10 +445,10 @@ index 00000000..5bf9af11
 +	size_t intoSize = 0, size_t* intoLength = NULL)
 +{
 +	pthread_mutex_lock(&sLock);
-+	int result = -EIO;
++	int result = fuse_error(EIO);
 +	for (int attempt = 0; attempt < 2; attempt++) {
 +		if (!connect_mac()) {
-+			result = -ENOTCONN;
++			result = fuse_error(ENOTCONN);
 +			break;
 +		}
 +		string request = line + "\n";
@@ -445,7 +461,7 @@ index 00000000..5bf9af11
 +		}
 +		fields = split(answer);
 +		if (fields.empty() || fields[0] != "OK") {
-+			result = -error_from_name(fields.size() > 1 ? fields[1] : "");
++			result = fuse_error(error_from_name(fields.size() > 1 ? fields[1] : ""));
 +			break;
 +		}
 +		result = 0;
@@ -455,7 +471,7 @@ index 00000000..5bf9af11
 +			if (into != NULL) {
 +				if (length > intoSize) {
 +					disconnect_mac();
-+					result = -EIO;
++					result = fuse_error(EIO);
 +					break;
 +				}
 +				ok = receive_bytes(into, length);
@@ -467,7 +483,7 @@ index 00000000..5bf9af11
 +			}
 +			if (!ok) {
 +				disconnect_mac();
-+				result = -EIO;
++				result = fuse_error(EIO);
 +				continue;
 +			}
 +		}
@@ -557,18 +573,18 @@ index 00000000..5bf9af11
 +		if (exists)
 +			*st = found->second.st;
 +		pthread_mutex_unlock(&sCacheLock);
-+		return exists ? 0 : -ENOENT;
++		return exists ? 0 : fuse_error(ENOENT);
 +	}
 +	pthread_mutex_unlock(&sCacheLock);
 +
 +	std::vector<string> fields;
 +	int result = call(string("STAT\t") + escape(path), fields);
-+	if (result == -ENOENT)
++	if (result == fuse_error(ENOENT))
 +		cache_put(path, NULL);
 +	if (result != 0)
 +		return result;
 +	if (fields.size() < 5)
-+		return -EIO;
++		return fuse_error(EIO);
 +	fill_stat(st, fields[1], fields[2], fields[3], fields[4]);
 +	cache_put(path, st);
 +	return 0;
@@ -616,8 +632,11 @@ index 00000000..5bf9af11
 +	int result = macfs_getattr(path, &st);
 +	if (result != 0)
 +		return result;
-+	if (S_ISDIR(st.st_mode))
-+		return -EISDIR;
++	// (Haiku opens folders through here too: mv, cd and the like)
++	if (S_ISDIR(st.st_mode)) {
++		return (info->flags & O_ACCMODE) == O_RDONLY ? 0
++			: fuse_error(EISDIR);
++	}
 +	if ((info->flags & O_TRUNC) != 0 && (info->flags & O_ACCMODE) != O_RDONLY) {
 +		std::vector<string> fields;
 +		result = call(string("TRUNCATE\t") + escape(path) + "\t0", fields);
@@ -775,13 +794,13 @@ index 00000000..5bf9af11
 +	struct fuse_file_info* info, unsigned int flags, void* data)
 +{
 +	if ((uint32_t)command != FUSE_HAIKU_GET_DRIVE_INFO)
-+		return -ENOTTY;
++		return fuse_error(ENOTTY);
 +	struct statvfs st;
 +	macfs_statfs("/", &st);
 +	// (userlandfs passes the fs_info as the argument)
 +	fs_info* fsInfo = (fs_info*)(data != NULL ? data : argument);
 +	if (fsInfo == NULL)
-+		return -EINVAL;
++		return fuse_error(EINVAL);
 +	memset(fsInfo, 0, sizeof(*fsInfo));
 +	fsInfo->flags = B_FS_IS_PERSISTENT | B_FS_IS_SHARED;
 +	fsInfo->block_size = st.f_bsize;

@@ -416,7 +416,12 @@ disk_fingerprint() {
 	local f
 	for f in "${STATE_IMAGES[@]}"; do
 		if [ -e "$f" ]; then
-			stat -f 'disk %z %m %N' "$f" 2>/dev/null || stat -c 'disk %s %Y %n' "$f"
+			# (GNU stat's -f is the file system's, with its free space)
+			if [ "$OS" = "Darwin" ]; then
+				stat -f 'disk %z %m %N' "$f"
+			else
+				stat -c 'disk %s %Y %n' "$f"
+			fi
 		else
 			echo "disk none $f"
 		fi
