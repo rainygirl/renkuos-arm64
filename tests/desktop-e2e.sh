@@ -43,7 +43,7 @@
 # the app checks are skipped for an image without 0052.
 #
 # Environment: BOOT_TIMEOUT (seconds, default 600), STEP_TIMEOUT (default
-# 300), E2E_NET, E2E_REQUIRE, and anything run-qemu-renku-arm64.sh takes (RENKU_*), e.g.
+# 300), SSH_TIMEOUT (sshd's banner and a login, default STEP_TIMEOUT), E2E_NET, E2E_REQUIRE, and anything run-qemu-renku-arm64.sh takes (RENKU_*), e.g.
 # RENKU_TCG=1. Logs and screenshots stay in $E2E_DIR (default: a new
 # temporary directory, printed at the end).
 set -euo pipefail
@@ -339,14 +339,85 @@ skip_check() {
 	fi
 }
 
-# SSH, with this test's key, through the share
-curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
-curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null \
-	|| skip_old_image "the share does not take this run's key"
-if wait_for 60 guest true; then
-	pass "ssh with a key put in through the share"
-else
-	fail "ssh: no login with the key put in through the share"
+# SSH, with this test's key, through the share.
+#
+# "Up" above is the share answering, which says nothing about sshd: on a
+# new overlay data/launch/sshd first runs ssh-keygen -A (0016), which under
+# TCG takes from seconds to minutes, and only then execs sshd. A fixed 60s
+# for the login failed now and then (Build ISO run 49471460213, passed on a
+# rerun), with nothing to say whether sshd was not up yet, refused the key,
+# or the key never got there. So: the key is put until the share has it,
+# sshd's banner is waited for, then a login, each within its own bound, and
+# a failure says which of them never came.
+SSH_TIMEOUT="${SSH_TIMEOUT:-$STEP_TIMEOUT}"
+SSH_ERR="$E2E_DIR/ssh-login.err"
+AUTH_KEYS="config/settings/ssh/authorized_keys"
+put_key() {
+	curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
+	curl -fs -m 10 -T "$KEY.pub" "$SHARE/$AUTH_KEYS" >/dev/null
+}
+key_on_share() { [ "$(curl -fs -m 10 "$SHARE/$AUTH_KEYS" 2>/dev/null)" = "$(cat "$KEY.pub")" ]; }
+# QEMU's usermode network accepts a connection to the forwarded port
+# whether or not anything listens in the guest: only sshd's banner says it
+# is there
+ssh_banner() {
+	python3 -I - "$SSH_PORT" <<'PY'
+import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+    s.settimeout(10)
+    banner = s.recv(64)
+except OSError:
+    sys.exit(1)
+sys.exit(0 if banner.startswith(b"SSH-") else 1)
+PY
+}
+ssh_diagnose() {	# $1 = seconds since the wait began, $2 = when sshd answered
+	if [ -n "$2" ]; then
+		echo "      sshd: answered (SSH banner) after $2s, but no login since"
+	else
+		echo "      sshd: no SSH banner on port $SSH_PORT within $1s (not listening: host keys"
+		echo "            not made yet, or sshd did not start or stay up)"
+	fi
+	echo "      last ssh error: $(tail -n 3 "$SSH_ERR" 2>/dev/null | tr '\n' ' ')"
+	local got
+	got="$(curl -s -m 10 -w '\n%{http_code}' "$SHARE/$AUTH_KEYS" 2>&1)"
+	echo "      $AUTH_KEYS on the share: HTTP $(tail -n 1 <<<"$got"), $(key_on_share \
+		&& echo "this run's key" || echo "NOT this run's key: $(sed '$d' <<<"$got" | head -c 200 | tr '\n' ' ')")"
+	echo "      config/settings/ssh on the share: $(curl -s -m 10 -X PROPFIND -H 'Depth: 1' \
+		"$SHARE/config/settings/ssh/" 2>&1 | grep -o '<[^>]*href>[^<]*' | sed 's/.*>//' | tr '\n' ' ')"
+	echo "      QEMU: $(qmp_json query-status 2>&1 | head -c 200)"
+	screenshot ssh-failed >/dev/null 2>&1 || true
+}
+ssh_login() {	# $1 = seconds, $2 = the check's name, $3 = 1: put the key again when refused
+	local start now banner_at=""
+	start=$(date +%s)
+	: > "$SSH_ERR"
+	while now=$(date +%s); [ $((now - start)) -lt "$1" ]; do
+		[ -n "$banner_at" ] || { ssh_banner && banner_at=$((now - start)); } || true
+		if [ -n "$banner_at" ]; then
+			if guest true 2>"$SSH_ERR" </dev/null; then
+				pass "$2 (sshd answered after ${banner_at}s, login after $(( $(date +%s) - start ))s)"
+				return 0
+			fi
+			if [ "${3:-0}" = 1 ] && grep -q 'Permission denied' "$SSH_ERR" && ! key_on_share; then
+				echo "      sshd refused the key and the share does not have it: putting it again"
+				put_key || true
+			fi
+		fi
+		sleep 3
+	done
+	ssh_diagnose "$(( $(date +%s) - start ))" "$banner_at"
+	return 1
+}
+
+if ! wait_for 60 put_key; then
+	skip_old_image "the share does not take this run's key (HTTP $(curl -s -m 10 -o /dev/null \
+		-w '%{http_code}' -T "$KEY.pub" "$SHARE/$AUTH_KEYS"))"
+fi
+key_on_share || echo "      the share took the key, but does not give it back yet"
+if ! ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1; then
+	fail "ssh: no login with the key put in through the share within ${SSH_TIMEOUT}s"
 	exit 1
 fi
 guest 'test -x /bin/renku_resize' || skip_old_image "no /bin/renku_resize in the image"
@@ -756,8 +827,9 @@ fi
 # --- second boot, from a new overlay ------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean"
 start_guest || exit 1
-if wait_for 60 guest true; then
-	pass "ssh with the key kept in the home folder"
+# a new overlay makes new host keys too (0016): the same wait as the first
+# boot, but the key is not put again -- it has to be the one kept
+if ssh_login "$SSH_TIMEOUT" "ssh with the key kept in the home folder"; then
 	if [ "$(guest 'cat /boot/home/e2e-kept' 2>/dev/null)" = kept ]; then
 		pass "the home folder kept its file across a new overlay"
 	else
