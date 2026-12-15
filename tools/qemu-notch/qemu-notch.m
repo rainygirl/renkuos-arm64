@@ -788,6 +788,12 @@ static const struct { const void* replacement; const void* replacee; } gInterpos
 // as fractions of a notch (QEMU_SCROLL_POINTS points to one, 40 by default),
 // and RenkuOS scrolls by them. A mouse wheel (no precise deltas) and an
 // image without renku_scroll keep QEMU's notches.
+//
+// Gestures go the same way (arm64-patch 0069): a pinch is RenkuOS's zoom
+// shortcut, Command and + or - (a step a quarter of a pinch), a smart zoom
+// (two fingers tapped twice) Command-0, and a swipe between pages (three
+// fingers, where System Settings > Trackpad leaves them to the app) the
+// next or the previous workspace. An image without them ignores them.
 static int gScrollPort;
 static double gScrollPoints = 40;
 static dispatch_queue_t gScrollQueue;
@@ -838,6 +844,64 @@ static void ScrollSend(double dx, double dy) {
     });
 }
 
+static void ScrollSendLine(const char* text) {
+    if (gScrollQueue == NULL)               // no renku_scroll port: no gestures
+        return;
+    if (!atomic_load(&gScrollReady)) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - gScrollTriedAt > 2) {
+            gScrollTriedAt = now;
+            dispatch_async(gScrollQueue, ^{ ScrollConnect(); });
+        }
+        return;
+    }
+    char* line = strdup(text);
+    dispatch_async(gScrollQueue, ^{
+        size_t length = strlen(line);
+        if (gScrollFd >= 0 && send(gScrollFd, line, length, 0) != (ssize_t)length) {
+            close(gScrollFd);
+            gScrollFd = -1;
+            atomic_store(&gScrollReady, false);
+        }
+        free(line);
+    });
+}
+
+// --- gestures (see above)
+static double gMagnify;                    // main thread: a pinch so far
+
+static void GestureMagnify(NSEvent* event) {
+    if (event.phase == NSEventPhaseBegan)
+        gMagnify = 0;
+    gMagnify += event.magnification;
+    while (gMagnify >= 0.25) {
+        ScrollSendLine("zoom in\n");
+        gMagnify -= 0.25;
+    }
+    while (gMagnify <= -0.2) {
+        ScrollSendLine("zoom out\n");
+        gMagnify += 0.2;
+    }
+    if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled)
+        gMagnify = 0;
+}
+
+static void GestureSmartMagnify(NSEvent* event) {
+    ScrollSendLine("zoom reset\n");
+}
+
+static void GestureSwipe(NSEvent* event) {
+    // fingers to the left (deltaX 1) bring what is to the right: the next
+    if (event.deltaX > 0)
+        ScrollSendLine("workspace +1\n");
+    else if (event.deltaX < 0)
+        ScrollSendLine("workspace -1\n");
+}
+
+static void ViewMagnify(id self, SEL _cmd, NSEvent* event) { GestureMagnify(event); }
+static void ViewSmartMagnify(id self, SEL _cmd, NSEvent* event) { GestureSmartMagnify(event); }
+static void ViewSwipe(id self, SEL _cmd, NSEvent* event) { GestureSwipe(event); }
+
 static bool HandleEvent(id self, SEL _cmd, NSEvent* event) {
     if (event.type == NSEventTypeScrollWheel && event.hasPreciseScrollingDeltas) {
         if (atomic_load(&gScrollReady)) {
@@ -875,6 +939,11 @@ static void SetUpScrolling(void) {
     gScrollPort = atoi(port);
     gScrollQueue = dispatch_queue_create("qemu-notch scroll", DISPATCH_QUEUE_SERIAL);
     gHandleEvent = method_setImplementation(handle, (IMP)HandleEvent);
+    // gestures: QemuCocoaView leaves them to NSResponder, which passes them on
+    const char* types = "v@:@";
+    class_addMethod(view, @selector(magnifyWithEvent:), (IMP)ViewMagnify, types);
+    class_addMethod(view, @selector(smartMagnifyWithEvent:), (IMP)ViewSmartMagnify, types);
+    class_addMethod(view, @selector(swipeWithEvent:), (IMP)ViewSwipe, types);
 }
 
 // --- clipboard ------------------------------------------------------------
@@ -1354,6 +1423,15 @@ static void SeamKey(unsigned short key, BOOL down) {
 - (void)rightMouseUp:(NSEvent*)event { [self pointer:event button:"right" down:NO]; }
 - (void)otherMouseDown:(NSEvent*)event { [self pointer:event button:"middle" down:YES]; }
 - (void)otherMouseUp:(NSEvent*)event { [self pointer:event button:"middle" down:NO]; }
+- (void)magnifyWithEvent:(NSEvent*)event {
+    SeamSendEvents(SeamPointerEvents(event));
+    GestureMagnify(event);
+}
+- (void)smartMagnifyWithEvent:(NSEvent*)event {
+    SeamSendEvents(SeamPointerEvents(event));
+    GestureSmartMagnify(event);
+}
+- (void)swipeWithEvent:(NSEvent*)event { GestureSwipe(event); }
 - (void)scrollWheel:(NSEvent*)event {
     // the pointer first: the guest scrolls what is under it
     SeamSendEvents(SeamPointerEvents(event));
@@ -1549,8 +1627,136 @@ static QNSeamWindow* SeamWindowFor(int32_t token) {
     return window;
 }
 
+// --- who the windows are: titles, the Dock's icon and menu
+// Each window's title is its Mac window's (Mission Control, the Window
+// menu); the Dock's icon is the icon of the RenkuOS application in front
+// (and with it Cmd-Tab's), asked of renku_windows once an application;
+// the Dock's menu lists RenkuOS's applications and their windows,
+// minimized ones too, and brings the one chosen to the front.
+static NSMutableDictionary<NSString*, id>* gSeamIcons;   // signature -> NSImage, or NSNull
+static NSString* gSeamFrontApp;            // the signature whose icon the Dock shows
+
+static void SeamSendLine(NSString* text) {
+    NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    dispatch_async(gSeamQueue, ^{
+        if (gSeamFd >= 0)
+            send(gSeamFd, data.bytes, data.length, 0);
+    });
+}
+
+static void SeamShowIdentity(void) {
+    id icon = gSeamFrontApp != nil ? gSeamIcons[gSeamFrontApp] : nil;
+    NSApp.applicationIconImage = gSeamOn && [icon isKindOfClass:[NSImage class]] ? icon : nil;
+}
+
+static void SeamFrontApp(NSString* signature) {
+    if (signature.length == 0 || [signature isEqual:gSeamFrontApp])
+        return;
+    gSeamFrontApp = signature;
+    if (gSeamIcons == nil)
+        gSeamIcons = [NSMutableDictionary dictionary];
+    if (gSeamIcons[signature] == nil) {
+        gSeamIcons[signature] = [NSNull null];     // asked once
+        SeamSendLine([NSString stringWithFormat:@"icon %@\n", signature]);
+    }
+    SeamShowIdentity();
+}
+
+static void SeamIconArrived(NSString* signature, NSData* png) {
+    if (gSeamIcons == nil)
+        gSeamIcons = [NSMutableDictionary dictionary];
+    NSImage* image = png.length > 0 ? [[NSImage alloc] initWithData:png] : nil;
+    gSeamIcons[signature] = image ?: [NSNull null];
+    if ([signature isEqual:gSeamFrontApp])
+        SeamShowIdentity();
+}
+
+@interface QNSeamDockTarget : NSObject
+@end
+@implementation QNSeamDockTarget
+- (void)front:(NSMenuItem*)item {
+    SeamSendLine([NSString stringWithFormat:@"front %ld\n", (long)item.tag]);
+    [NSApp activateIgnoringOtherApps:YES];
+}
+@end
+static QNSeamDockTarget* gSeamDockTarget;
+static IMP gDockMenu;                      // QEMU's own, if it has one
+static BOOL gDockMenuInstalled;
+
+// QEMU's application delegate's Dock menu: RenkuOS's applications, then
+// QEMU's own items (if it has any)
+static NSMenu* DockMenu(id self, SEL _cmd, NSApplication* sender) {
+    NSMenu* own = gDockMenu != NULL ? ((NSMenu* (*)(id, SEL, id))gDockMenu)(self, _cmd, sender) : nil;
+    if (!gSeamOn || gSeamLast.count == 0)
+        return own;
+    if (gSeamDockTarget == nil)
+        gSeamDockTarget = [QNSeamDockTarget new];
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+    NSMutableArray<NSString*>* apps = [NSMutableArray array];
+    for (NSArray* entry in gSeamLast) {
+        if (![apps containsObject:entry[4]])
+            [apps addObject:entry[4]];
+    }
+    for (NSString* app in apps) {
+        BOOL first = YES;
+        for (NSArray* entry in gSeamLast) {
+            if (![entry[4] isEqual:app])
+                continue;
+            if (first) {
+                // the application: its frontmost window
+                NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:
+                    [entry[5] length] > 0 ? entry[5] : app action:@selector(front:) keyEquivalent:@""];
+                item.target = gSeamDockTarget;
+                item.tag = [entry[0] intValue];
+                id icon = gSeamIcons[app];
+                if ([icon isKindOfClass:[NSImage class]]) {
+                    NSImage* small = [icon copy];
+                    small.size = NSMakeSize(16, 16);
+                    item.image = small;
+                } else if (icon == nil) {
+                    gSeamIcons[app] = [NSNull null];
+                    SeamSendLine([NSString stringWithFormat:@"icon %@\n", app]);
+                }
+                [menu addItem:item];
+                first = NO;
+            }
+            NSMenuItem* window = [[NSMenuItem alloc] initWithTitle:
+                [entry[6] length] > 0 ? entry[6] : @"—" action:@selector(front:) keyEquivalent:@""];
+            window.target = gSeamDockTarget;
+            window.tag = [entry[0] intValue];
+            window.indentationLevel = 1;
+            // as the Mac's Window menu marks them: the key window, a minimized one
+            window.state = [entry[7] boolValue] ? NSControlStateValueMixed
+                : [entry[1] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+            [menu addItem:window];
+        }
+    }
+    for (NSMenuItem* item in own.itemArray) {
+        if (menu.numberOfItems > 0 && item == own.itemArray.firstObject)
+            [menu addItem:[NSMenuItem separatorItem]];
+        [own removeItem:item];
+        [menu addItem:item];
+    }
+    return menu;
+}
+
+static void SetUpDockMenu(void) {
+    id delegate = NSApp.delegate;
+    if (delegate == nil || gDockMenuInstalled)
+        return;
+    gDockMenuInstalled = YES;
+    Class cls = [delegate class];
+    SEL selector = @selector(applicationDockMenu:);
+    Method method = class_getInstanceMethod(cls, selector);
+    if (method != NULL)
+        gDockMenu = method_setImplementation(method, (IMP)DockMenu);
+    else
+        class_addMethod(cls, selector, (IMP)DockMenu, "@@:@");
+}
+
 // What renku_windows said: the windows, the frontmost first, each
-// @[token, focus, frame (CGRect, guest pixels), @[decorator rects]].
+// @[token, focus, frame (CGRect, guest pixels), @[decorator rects],
+//   signature, application, title, minimized].
 static void SeamApply(NSArray* windows, int screenW, int screenH) {
     gSeamScreenW = screenW;
     gSeamScreenH = screenH;
@@ -1567,7 +1773,10 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
     QNSeamWindow* above = nil;
     QNSeamWindow* focus = nil;
     BOOL active = NSApp.isActive;
+    NSString* frontApp = nil;
     for (NSArray* entry in windows) {
+        if ([entry[7] boolValue])
+            continue;                       // minimized: the Dock menu's
         int32_t token = [entry[0] intValue];
         CGRect frame = [entry[2] rectValue];
         CGRect bounds = frame;
@@ -1600,8 +1809,14 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
             window.contentView.layer.mask = mask;
             [window invalidateShadow];
         }
-        if ([entry[1] boolValue])
+        if (![window.title isEqual:entry[6]]) {
+            window.title = entry[6];
+            [NSApp changeWindowsItem:window title:entry[6] filename:NO];
+        }
+        if ([entry[1] boolValue]) {
             focus = window;
+            frontApp = entry[4];
+        }
         // stacked as RenkuOS stacks them; the frontmost in front of the
         // Mac's other windows only while QEMU is the active app (or when it
         // is new)
@@ -1619,6 +1834,8 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
     }
     if (focus != nil && active && !focus.isKeyWindow)
         [focus makeKeyWindow];
+    if (frontApp != nil)
+        SeamFrontApp(frontApp);
     SeamInvalidate(CGRectInfinite);
 }
 
@@ -1628,6 +1845,16 @@ static void SeamRead(int fd) {             // a thread of its own
     char* line = NULL;
     size_t capacity = 0;
     while (in != NULL && getline(&line, &capacity, in) > 0) {
+        char signature[256];
+        size_t length;
+        if (sscanf(line, "icon %255s %zu", signature, &length) == 2) {
+            NSMutableData* png = [NSMutableData dataWithLength:length <= (4 << 20) ? length : 0];
+            if (length > 0 && length <= (4 << 20) && fread(png.mutableBytes, 1, length, in) != length)
+                break;
+            NSString* name = @(signature);
+            dispatch_async(dispatch_get_main_queue(), ^{ SeamIconArrived(name, png); });
+            continue;
+        }
         int count, screenW, screenH;
         if (sscanf(line, "windows %d %d %d", &count, &screenW, &screenH) != 3)
             continue;
@@ -1648,8 +1875,22 @@ static void SeamRead(int fd) {             // a thread of its own
             }
             if (r < l || b < t)
                 continue;
-            [windows addObject:@[@(token), @(focus != 0),
-                [NSValue valueWithRect:NSMakeRect(l, t, r - l + 1, b - t + 1)], rects]];
+            // then, after tabs: signature, application, title
+            NSString* app = @"", *name = @"", *title = @"";
+            char* tab = strchr(next, '\t');
+            if (tab != NULL) {
+                NSArray* fields = [[[NSString stringWithUTF8String:tab + 1]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                    componentsSeparatedByString:@"\t"];
+                if (fields.count >= 3) {
+                    app = fields[0];
+                    name = fields[1];
+                    title = fields[2];
+                }
+            }
+            [windows addObject:@[@(token), @((focus & 1) != 0),
+                [NSValue valueWithRect:NSMakeRect(l, t, r - l + 1, b - t + 1)], rects,
+                app ?: @"", name ?: @"", title ?: @"", @((focus & 2) != 0)]];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ SeamApply(windows, screenW, screenH); });
     }
@@ -1718,6 +1959,7 @@ static void SeamEnter(void) {
     gSeamWindows = gSeamWindows ?: [NSMutableDictionary dictionary];
     gSeamDirty = CGRectNull;
     gSeamOn = YES;
+    SetUpDockMenu();
     // QEMU's window stays on the screen (QEMU reads the display's size and
     // dpi through it), unseen and out of the way
     gSeamHostAlpha = host.alphaValue;
@@ -1748,6 +1990,8 @@ static void SeamLeave(void) {
     host.collectionBehavior = gSeamHostBehavior;
     [host makeKeyAndOrderFront:nil];
     Refresh(gSeamView);
+    gSeamFrontApp = nil;
+    SeamShowIdentity();
     fprintf(stderr, "qemu-notch: seamless left\n");
 }
 
@@ -1843,6 +2087,10 @@ static void SetUpSeamless(void) {
 //                            points (bottom left origin), then the guest's
 //                            pixels (top left)
 //   picture <token> <ppm>    what that window shows, as a PPM (P6) file
+//   dock                     "ok <signature in front> <icon WxH or none>",
+//                            then a line a Dock menu item: "<tag> <indent>
+//                            <state> <title>" (seamless only)
+//   dockpick <n>             the Dock menu's item n (from 0) chosen
 //   damage                   "ok <calls> <area> <view area>": what QEMU
 //                            marked as changed in its view so far, points
 //   click <x> <y>            a click at a point of the guest's screen, as a
@@ -1878,10 +2126,10 @@ static NSString* TestCommand(NSString* line) {
         for (QNSeamWindow* window in gSeamWindows.allValues) {
             NSRect frame = window.frame;
             CGRect guest = window.guestBounds;
-            [out appendFormat:@"\n%d %.1f %.1f %.1f %.1f %d %.0f %.0f %.0f %.0f", window.token,
+            [out appendFormat:@"\n%d %.1f %.1f %.1f %.1f %d %.0f %.0f %.0f %.0f\t%@", window.token,
                 frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
                 window.isKeyWindow ? 1 : 0, guest.origin.x, guest.origin.y,
-                guest.size.width, guest.size.height];
+                guest.size.width, guest.size.height, window.title];
         }
         return out;
     }
@@ -1920,6 +2168,27 @@ static NSString* TestCommand(NSString* line) {
         SeamSendEvents([at stringByAppendingString:
             @",{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}"]);
         return @"ok";
+    }
+    if ([command isEqual:@"dock"] || [command isEqual:@"dockpick"]) {
+        NSMenu* menu = DockMenu(NSApp.delegate, @selector(applicationDockMenu:), NSApp);
+        if ([command isEqual:@"dockpick"]) {
+            NSInteger n = words.count >= 2 ? words[1].integerValue : -1;
+            if (n < 0 || n >= menu.numberOfItems)
+                return @"no such item";
+            NSMenuItem* item = [menu itemAtIndex:n];
+            [NSApp sendAction:item.action to:item.target from:item];
+            return @"ok";
+        }
+        NSImage* icon = NSApp.applicationIconImage;
+        BOOL own = !gSeamOn || gSeamFrontApp == nil
+            || ![gSeamIcons[gSeamFrontApp] isKindOfClass:[NSImage class]];
+        NSMutableString* out = [NSMutableString stringWithFormat:@"ok %@ %@ %ld",
+            gSeamFrontApp ?: @"-", own ? @"none" : [NSString stringWithFormat:@"%.0fx%.0f",
+                icon.size.width, icon.size.height], (long)menu.numberOfItems];
+        for (NSMenuItem* item in menu.itemArray)
+            [out appendFormat:@"\n%ld %ld %ld %@", (long)item.tag, (long)item.indentationLevel,
+                (long)item.state, item.title];
+        return out;
     }
     if ([command isEqual:@"damage"]) {
         NSView* view = SeamQemuWindow().contentView;

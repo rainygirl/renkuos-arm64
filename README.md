@@ -166,6 +166,14 @@ beside the Dock), a pixel for a pixel, and the Deskbar is a window like
 the rest. Control-Command-S again brings QEMU's window back.
 `RENKU_SEAMLESS=0` leaves it out.
 
+Each Mac window carries its RenkuOS window's title (Mission Control, the
+Window menu). QEMU's Dock icon, and with it Cmd-Tab's, is the icon of the
+RenkuOS application in front, and its Dock menu lists RenkuOS's
+applications and their windows -- minimized ones too, marked as the Mac
+marks them -- and brings the one chosen to the front. (Cmd-Tab still shows
+one entry for all of RenkuOS: an entry an application would take a process
+of the Mac's each.)
+
 ## Keyboard
 
 Command works as it does on the Mac: Cmd-C, Cmd-V, Cmd-Q and the rest reach
@@ -332,6 +340,15 @@ Resizing the QEMU window resizes RenkuOS's screen to match, a second after
 the window stops changing (`0050`); full screen stays at the panel's own
 resolution. The UI scale setting in Screen applies to it.
 
+Another display changes it too: the window moved to another monitor, or
+full screen landing on another one (a monitor plugged in or out, the lid
+closed), gives RenkuOS that display's size -- in full screen its own
+resolution -- and, when the UI scale is Automatic (Screen's choice, or none
+made), the scale that display's pixel density calls for (`0068`): the fonts
+change, and Tracker and Deskbar restart to show them; applications already
+open keep theirs until they start again. Resizing a window changes no
+density, and so no scale. `RENKU_RES` keeps full screen at that size.
+
 ## Trackpad scrolling
 
 Two-finger scrolling on a Mac trackpad scrolls RenkuOS smoothly, by as
@@ -339,6 +356,13 @@ little as the fingers moved (`0060`), where QEMU alone turns every scroll
 event into a whole three-line step. A mouse wheel scrolls as before.
 `RENKU_SCROLL_POINTS` is how many points of trackpad movement make one
 step (40), `RENKU_SCROLL=0` turns it off.
+
+The trackpad's gestures reach it too (`0069`): a pinch zooms the window in
+front (Command + and -, as WebPositive, ShowImage and Terminal take it), a
+smart zoom (two fingers tapped twice) resets it (Command-0), and a swipe
+between pages goes to the next or the previous workspace -- three fingers,
+where System Settings > Trackpad leaves that swipe to applications (with
+"Swipe between full-screen applications" on four fingers).
 
 ## Memory and power
 

@@ -1,0 +1,190 @@
+From: RENKU arm64
+Subject: [PATCH] renku_resize: the UI scale follows the display's pixel density
+
+app_server picks the UI scale from the display's pixel density once, as it
+starts (0037); Screen's "Automatic" (0039) means the same. QEMU's window
+moved to another display, or full screen landing on another monitor (the
+qemu-notch dylib then proposes that display's own resolution and size),
+changes the density and kept the old scale: a 2x desktop shrank to half on
+a 110 dpi monitor, a 1x one stayed tiny on a Retina panel.
+
+renku_resize (0050), which switches the screen to the size QEMU proposes,
+now works out the automatic scale again after each switch -- dpi / 110 from
+the EDID's size, as app_server and Screen do -- and when it changed and the
+scale is Automatic (ui_scale is "auto", or no size was chosen: the fonts
+are the size the automatic scale gave before), sizes the plain, bold, fixed
+and menu fonts by it and restarts Tracker and Deskbar, as Screen offers
+when the scale is changed there. Applications already running keep their
+size until they start again. Resizing a window changes no density (QEMU's
+EDID size follows the window), so nothing changes then; a scale chosen in
+Screen or Appearance is left alone.
+diff --git a/src/bin/renku_resize.cpp b/src/bin/renku_resize.cpp
+index 5d277253..53d2dd57 100644
+--- a/src/bin/renku_resize.cpp
++++ b/src/bin/renku_resize.cpp
+@@ -16,6 +16,16 @@
+  * size, which QEMU (with -display cocoa,zoom-to-fit=on) draws one guest
+  * pixel per physical pixel.
+  *
++ * A screen that changed its density -- the QEMU window moved to another
++ * display, full screen on another monitor: the size QEMU's EDID says
++ * changed by another factor than the pixels -- changes the UI scale with
++ * it, as app_server would have picked it on that display, when the scale is
++ * Automatic: Screen's "Automatic" (ui_scale is "auto"), or no size chosen
++ * (the fonts are the size the automatic scale gave the display before). The
++ * fonts follow, and Tracker and Deskbar restart to show them (as Screen
++ * offers when the scale is changed there); applications already running
++ * keep theirs until they start again. Resizing a window changes no density.
++ *
+  * From renkuos-rretina's resize/rretina_resize.cpp,
+  * Copyright (c) 2026 Lee JunHaeng. Distributed under the terms of the MIT
+  * License.
+@@ -24,14 +34,19 @@
+ #include <Application.h>
+ #include <Directory.h>
+ #include <Entry.h>
++#include <File.h>
+ #include <FindDirectory.h>
++#include <Font.h>
++#include <Menu.h>
+ #include <MessageRunner.h>
++#include <Messenger.h>
+ #include <Path.h>
+ #include <Screen.h>
+ 
+ #include <algorithm>
+ 
+ #include <fcntl.h>
++#include <math.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <syslog.h>
+@@ -40,8 +55,66 @@
+ #include <virtio_info.h>
+ 
+ 
++extern void _set_system_font_(const char* which, font_family family,
++	font_style style, float size);
++
+ static const uint32 kMsgPoll = 'poll';
+ static const bigtime_t kPollInterval = 500000;
++static const float kDefaultFontSize = 12.0f;
++
++
++/*!	The scale app_server picks when the UI scale is "Automatic" (Screen's
++	automatic_ui_scale(), app_server's Desktop::_AutomaticUIScale(), arm64-patch
++	0037 and 0039: keep the three in step): dpi / 110 from the EDID's size, in
++	quarter steps from 1 to 3, or by the resolution alone without one.
++*/
++static float
++automatic_ui_scale()
++{
++	BScreen screen;
++	display_mode mode;
++	if (screen.GetMode(&mode) != B_OK || mode.virtual_width == 0)
++		return 1.0f;
++
++	float scale;
++	monitor_info info;
++	if (screen.GetMonitorInfo(&info) == B_OK && info.width >= 10.0f
++		&& info.width < 400.0f && info.height >= 5.0f) {
++		float dpi = mode.virtual_width / (info.width / 2.54f);
++		scale = roundf(dpi / 110.0f * 4.0f) / 4.0f;
++	} else if (mode.virtual_width >= 3840 && mode.virtual_height >= 2160)
++		scale = 2.0f;
++	else if (mode.virtual_width > 1920 && mode.virtual_height > 1080)
++		scale = 1.5f;
++	else
++		scale = 1.0f;
++
++	return std::max(1.0f, std::min(scale, 3.0f));
++}
++
++
++static bool
++ui_scale_is_automatic()
++{
++	BPath path;
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
++		|| path.Append("system/app_server/ui_scale") != B_OK)
++		return false;
++	BFile file(path.Path(), B_READ_ONLY);
++	char buffer[4];
++	return file.Read(buffer, sizeof(buffer)) == (ssize_t)sizeof(buffer)
++		&& memcmp(buffer, "auto", 4) == 0;
++}
++
++
++static void
++set_system_font_size(const char* which, const BFont* font, float size)
++{
++	font_family family;
++	font_style style;
++	font->GetFamilyAndStyle(&family, &style);
++	_set_system_font_(which, family, style, size);
++}
+ 
+ 
+ class ResizeApp : public BApplication {
+@@ -54,7 +127,9 @@ public:
+ 		fCandidateWidth(0),
+ 		fCandidateHeight(0),
+ 		fStablePolls(0),
+-		fHostScale(_ReadHostScale())
++		fHostScale(_ReadHostScale()),
++		fAutomaticScale(automatic_ui_scale()),
++		fFontSize(be_plain_font->Size())
+ 	{
+ 	}
+ 
+@@ -206,6 +281,39 @@ private:
+ 		status_t status = screen.SetMode(&mode);
+ 		syslog(LOG_INFO, "rretina_resize: %" B_PRIu32 "x%" B_PRIu32 ": %s\n",
+ 			width, height, strerror(status));
++		if (status == B_OK)
++			_FollowDensity();
++	}
++
++	void _FollowDensity()
++	{
++		const float scale = automatic_ui_scale();
++		const float before = fAutomaticScale;
++		fAutomaticScale = scale;
++		if (scale == before)
++			return;
++		// Automatic, or the size the automatic scale gave before: none chosen
++		const float size = roundf(kDefaultFontSize * scale);
++		if (!ui_scale_is_automatic()
++			&& fFontSize != roundf(kDefaultFontSize * before)) {
++			syslog(LOG_INFO, "renku_resize: the display is %gx now; the UI "
++				"scale was chosen, and stays\n", scale);
++			return;
++		}
++		syslog(LOG_INFO, "renku_resize: the display is %gx now (was %gx): "
++			"fonts %g pt\n", scale, before, size);
++		fFontSize = size;
++		set_system_font_size("plain", be_plain_font, size);
++		set_system_font_size("bold", be_bold_font, size);
++		set_system_font_size("fixed", be_fixed_font, size);
++		menu_info info;
++		if (get_menu_info(&info) == B_OK) {
++			info.font_size = size;
++			set_menu_info(&info);
++		}
++		// launch_daemon starts them again, at the new size
++		BMessenger("application/x-vnd.Be-TRAK").SendMessage(B_QUIT_REQUESTED);
++		BMessenger("application/x-vnd.Be-TSKB").SendMessage(B_QUIT_REQUESTED);
+ 	}
+ 
+ 	int				fDevice;
+@@ -214,6 +322,10 @@ private:
+ 	uint32			fCandidateHeight;
+ 	int32			fStablePolls;
+ 	float			fHostScale;
++	float			fAutomaticScale;
++		// the automatic scale of the display as it last was
++	float			fFontSize;
++		// the plain font's size as this started, or as it set it last
+ };
+ 
+ 

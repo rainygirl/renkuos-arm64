@@ -20,9 +20,17 @@ their decorator's shape included, which nothing told an application.
    does) what the current workspace shows, whenever it changes (looked at
    20 times a second, only while someone listens):
    "windows <count> <screen width> <screen height>", then a line a window,
-   the frontmost first, the desktop's own left out: token, focus, frame and
-   the decorator's rectangles, in pixels. Input comes back as any other
-   (QMP input-send-event from the Mac); nothing else is needed here.
+   the frontmost first, the desktop's own left out: token, flags (focus,
+   minimized), frame and the decorator's rectangles, in pixels, then the
+   application's signature and name and the window's title. Minimized
+   windows are listed too, for the Mac's Dock menu. The Mac may ask for an
+   application's icon ("icon <signature>": a 128x128 PNG, made once) and
+   bring a window to the front ("front <token>", do_window_action()). Input
+   comes back as any other (QMP input-send-event from the Mac).
+ - The Mac side shows each window's title as its Mac window's (Mission
+   Control, the Window menu), the icon of the RenkuOS application in front
+   as QEMU's Dock icon (Cmd-Tab's too), and RenkuOS's applications and
+   their windows, minimized ones included, in QEMU's Dock menu.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
 index 9d5e14a5..bb80658f 100644
 --- a/build/jam/images/definitions/minimum
@@ -113,7 +121,7 @@ index 65179ac7..0cf0a572 100644
  SubInclude HAIKU_TOP src bin sonyctl ;
 diff --git a/src/bin/renku_windows/Jamfile b/src/bin/renku_windows/Jamfile
 new file mode 100644
-index 00000000..e56015bc
+index 00000000..6d252476
 --- /dev/null
 +++ b/src/bin/renku_windows/Jamfile
 @@ -0,0 +1,9 @@
@@ -123,15 +131,15 @@ index 00000000..e56015bc
 +
 +Application renku_windows :
 +	renku_windows.cpp
-+	: be $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
++	: be translation $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
 +	: renku_windows.rdef
 +;
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
 new file mode 100644
-index 00000000..3cfe78a4
+index 00000000..a41cabcd
 --- /dev/null
 +++ b/src/bin/renku_windows/renku_windows.cpp
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,439 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -150,18 +158,36 @@ index 00000000..3cfe78a4
 + *
 + *	windows <count> <screen width> <screen height>
 + *	<token> <flags> <left> <top> <right> <bottom> <n> <l t r b> * n
++ *		\t<signature>\t<application>\t<title>
 + *	...
 + *
 + * one line a window, the frontmost first, the desktop's own left out; the
 + * frame is the contents (BRect's inclusive coordinates, in pixels), the n
-+ * rectangles its tab and border; flags 1: it has the focus. Nothing comes
-+ * the other way: the Mac's clicks and keys reach RenkuOS as any other.
++ * rectangles its tab and border; flags 1: it has the focus, 2: it is
++ * minimized (not on the screen: listed for the Mac's Dock menu). Then,
++ * after tabs (none inside them), its application's signature and name, and
++ * its title. The Mac may ask, a line each:
++ *
++ *	icon <signature>	"icon <signature> <length>\n" and that many bytes:
++ *				the application's icon, a 128x128 PNG (length 0: none)
++ *	front <token>		that window to the front (a minimized one shown)
++ *
++ * Clicks and keys reach RenkuOS as any other.
 + */
 +
 +
++#include <AppFileInfo.h>
 +#include <Application.h>
++#include <Bitmap.h>
++#include <BitmapStream.h>
++#include <DataIO.h>
++#include <Entry.h>
++#include <File.h>
++#include <NodeInfo.h>
 +#include <Region.h>
++#include <Roster.h>
 +#include <Screen.h>
++#include <TranslatorRoster.h>
 +
 +#include <WindowInfo.h>
 +
@@ -177,6 +203,7 @@ index 00000000..3cfe78a4
 +#include <sys/time.h>
 +#include <unistd.h>
 +
++#include <map>
 +#include <string>
 +
 +
@@ -186,10 +213,8 @@ index 00000000..3cfe78a4
 +
 +
 +static bool
-+send_all(int socket, const std::string& text)
++send_all(int socket, const char* bytes, size_t length)
 +{
-+	const char* bytes = text.data();
-+	size_t length = text.size();
 +	while (length > 0) {
 +		ssize_t sent = send(socket, bytes, length, 0);
 +		if (sent <= 0) {
@@ -201,6 +226,66 @@ index 00000000..3cfe78a4
 +		length -= sent;
 +	}
 +	return true;
++}
++
++
++static bool
++send_all(int socket, const std::string& text)
++{
++	return send_all(socket, text.data(), text.size());
++}
++
++
++/*!	\a text with no tab or line break in it. */
++static std::string
++field(const char* text)
++{
++	std::string result(text != NULL ? text : "");
++	for (size_t i = 0; i < result.size(); i++) {
++		if (result[i] == '\t' || result[i] == '\n' || result[i] == '\r')
++			result[i] = ' ';
++	}
++	return result;
++}
++
++
++/*!	A team's signature and name, as the roster has them. */
++static void
++team_names(team_id team, std::string& signature, std::string& name)
++{
++	app_info info;
++	if (be_roster->GetRunningAppInfo(team, &info) != B_OK) {
++		signature.clear();
++		name.clear();
++		return;
++	}
++	signature = field(info.signature);
++	name = field(info.ref.name);
++}
++
++
++static std::string
++window_line(int32 token, uint32 flags, BRect frame, const BRegion* decorator,
++	const client_window_info* info)
++{
++	char line[256];
++	int32 rects = decorator != NULL ? decorator->CountRects() : 0;
++	snprintf(line, sizeof(line), "%" B_PRId32 " %" B_PRIu32 " %d %d %d %d %"
++		B_PRId32, token, flags, (int)frame.left, (int)frame.top,
++		(int)frame.right, (int)frame.bottom, rects);
++	std::string text = line;
++	for (int32 j = 0; j < rects; j++) {
++		clipping_rect rect = decorator->RectAtInt(j);
++		snprintf(line, sizeof(line), " %d %d %d %d", (int)rect.left,
++			(int)rect.top, (int)rect.right, (int)rect.bottom);
++		text += line;
++	}
++	std::string signature, name;
++	if (info != NULL)
++		team_names(info->team, signature, name);
++	text += "\t" + signature + "\t" + name + "\t"
++		+ field(info != NULL ? info->name : "") + "\n";
++	return text;
 +}
 +
 +
@@ -220,26 +305,27 @@ index 00000000..3cfe78a4
 +	for (int32 i = 0; i < count; i++) {
 +		BRect frame;
 +		BRegion decorator;
-+		uint32 flags;
-+		if (BPrivate::get_window_shape(tokens[i], &frame, &decorator, &flags)
++		uint32 shape;
++		if (BPrivate::get_window_shape(tokens[i], &frame, &decorator, &shape)
 +				!= B_OK
-+			|| (flags & BPrivate::WINDOW_SHAPE_VISIBLE) == 0
-+			|| (flags & BPrivate::WINDOW_SHAPE_DESKTOP) != 0
++			|| (shape & BPrivate::WINDOW_SHAPE_DESKTOP) != 0
 +			|| !frame.IsValid())
 +			continue;
-+		char line[256];
-+		snprintf(line, sizeof(line), "%" B_PRId32 " %d %d %d %d %d %" B_PRId32,
-+			tokens[i], (flags & BPrivate::WINDOW_SHAPE_FOCUS) != 0 ? 1 : 0,
-+			(int)frame.left, (int)frame.top, (int)frame.right,
-+			(int)frame.bottom, decorator.CountRects());
-+		lines += line;
-+		for (int32 j = 0; j < decorator.CountRects(); j++) {
-+			clipping_rect rect = decorator.RectAtInt(j);
-+			snprintf(line, sizeof(line), " %d %d %d %d", (int)rect.left,
-+				(int)rect.top, (int)rect.right, (int)rect.bottom);
-+			lines += line;
-+		}
-+		lines += "\n";
++		client_window_info* info = get_window_info(tokens[i]);
++		uint32 flags = 0;
++		if ((shape & BPrivate::WINDOW_SHAPE_VISIBLE) == 0) {
++			// a minimized window, for the Mac's Dock menu; nothing else that
++			// is hidden
++			if (info == NULL || !info->is_mini) {
++				free(info);
++				continue;
++			}
++			flags |= 2;
++		} else if ((shape & BPrivate::WINDOW_SHAPE_FOCUS) != 0)
++			flags |= 1;
++		lines += window_line(tokens[i], flags, frame,
++			(flags & 2) != 0 ? NULL : &decorator, info);
++		free(info);
 +		shown++;
 +	}
 +	free(tokens);
@@ -248,6 +334,33 @@ index 00000000..3cfe78a4
 +	snprintf(header, sizeof(header), "windows %" B_PRId32 " %d %d\n", shown,
 +		(int)screen.Width() + 1, (int)screen.Height() + 1);
 +	return header + lines;
++}
++
++
++/*!	The icon of the application with \a signature, as a 128x128 PNG; empty
++	when there is none.
++*/
++static std::string
++application_icon(const char* signature)
++{
++	entry_ref ref;
++	if (be_roster->FindApp(signature, &ref) != B_OK)
++		return "";
++	BBitmap* bitmap = new BBitmap(BRect(0, 0, 127, 127), B_RGBA32);
++	if (bitmap->InitCheck() != B_OK
++		|| BNodeInfo::GetTrackerIcon(&ref, bitmap, (icon_size)128) != B_OK) {
++		delete bitmap;
++		return "";
++	}
++	BBitmapStream stream(bitmap);
++	BMallocIO png;
++	status_t status = BTranslatorRoster::Default()->Translate(&stream, NULL,
++		NULL, &png, B_PNG_FORMAT);
++	stream.DetachBitmap(&bitmap);
++	delete bitmap;
++	if (status != B_OK)
++		return "";
++	return std::string((const char*)png.Buffer(), png.BufferLength());
 +}
 +
 +
@@ -271,6 +384,11 @@ index 00000000..3cfe78a4
 +	}
 +
 +private:
++	struct Reader {
++		WindowsApp*	app;
++		int			socket;
++	};
++
 +	static status_t _Listen(void* data)
 +	{
 +		WindowsApp* app = (WindowsApp*)data;
@@ -324,16 +442,94 @@ index 00000000..3cfe78a4
 +				if (app->fSince[i] < app->fSince[slot])
 +					slot = i;
 +			}
-+			if (app->fSockets[slot] >= 0) {
++			if (app->fSockets[slot] >= 0)
 +				shutdown(app->fSockets[slot], SHUT_RDWR);
-+				close(app->fSockets[slot]);
-+			}
++					// its reader closes it
 +			app->fSockets[slot] = socket;
 +			app->fSince[slot] = system_time();
 +			app->fSent[slot].clear();
 +			pthread_mutex_unlock(&app->fLock);
++
++			Reader* reader = new Reader;
++			reader->app = app;
++			reader->socket = socket;
++			resume_thread(spawn_thread(_Read, "renku windows reader",
++				B_NORMAL_PRIORITY, reader));
 +		}
 +		return B_OK;
++	}
++
++	/*!	What the Mac asks on one connection; closes it when it ends. */
++	static status_t _Read(void* data)
++	{
++		Reader* reader = (Reader*)data;
++		WindowsApp* app = reader->app;
++		int socket = reader->socket;
++		delete reader;
++
++		char buffer[1024];
++		size_t used = 0;
++		while (true) {
++			ssize_t got = recv(socket, buffer + used, sizeof(buffer) - 1 - used,
++				0);
++			if (got <= 0) {
++				if (got < 0 && errno == EINTR)
++					continue;
++				break;
++			}
++			used += got;
++			buffer[used] = '\0';
++			char* line = buffer;
++			char* end;
++			while ((end = strchr(line, '\n')) != NULL) {
++				*end = '\0';
++				app->_Answer(socket, line);
++				line = end + 1;
++			}
++			used = buffer + used - line;
++			memmove(buffer, line, used);
++			if (used == sizeof(buffer) - 1)
++				used = 0;
++		}
++
++		pthread_mutex_lock(&app->fLock);
++		for (int i = 0; i < kListeners; i++) {
++			if (app->fSockets[i] == socket)
++				app->fSockets[i] = -1;
++		}
++		pthread_mutex_unlock(&app->fLock);
++		close(socket);
++		return B_OK;
++	}
++
++	void _Answer(int socket, const char* line)
++	{
++		int32 token;
++		if (strncmp(line, "icon ", 5) == 0) {
++			std::string signature = line + 5;
++			std::string png;
++			pthread_mutex_lock(&fLock);
++			std::map<std::string, std::string>::iterator found
++				= fIcons.find(signature);
++			bool known = found != fIcons.end();
++			if (known)
++				png = found->second;
++			pthread_mutex_unlock(&fLock);
++			if (!known) {
++				png = application_icon(signature.c_str());
++				pthread_mutex_lock(&fLock);
++				fIcons[signature] = png;
++				pthread_mutex_unlock(&fLock);
++			}
++			char header[300];
++			snprintf(header, sizeof(header), "icon %s %zu\n",
++				field(signature.c_str()).c_str(), png.size());
++			pthread_mutex_lock(&fLock);
++			if (send_all(socket, header, strlen(header)))
++				send_all(socket, png);
++			pthread_mutex_unlock(&fLock);
++		} else if (sscanf(line, "front %" B_SCNd32, &token) == 1)
++			do_window_action(token, B_BRING_TO_FRONT, BRect(), false);
 +	}
 +
 +	static status_t _Watch(void* data)
@@ -357,7 +553,8 @@ index 00000000..3cfe78a4
 +				if (send_all(app->fSockets[i], now))
 +					app->fSent[i] = now;
 +				else {
-+					close(app->fSockets[i]);
++					shutdown(app->fSockets[i], SHUT_RDWR);
++						// its reader closes it
 +					app->fSockets[i] = -1;
 +				}
 +			}
@@ -370,6 +567,8 @@ index 00000000..3cfe78a4
 +	int					fSockets[kListeners];
 +	bigtime_t			fSince[kListeners];
 +	std::string			fSent[kListeners];
++	std::map<std::string, std::string> fIcons;
++		// PNGs by signature, made once
 +};
 +
 +

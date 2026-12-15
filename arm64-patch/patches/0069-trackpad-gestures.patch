@@ -1,0 +1,107 @@
+From: RENKU arm64
+Subject: [PATCH] renku_scroll: the Mac trackpad's pinch, smart zoom and swipe
+
+The Mac trackpad's gestures never reached RenkuOS: QEMU's Cocoa view has
+no use for them. renku_scroll (0060), the input device the qemu-notch dylib
+already sends a trackpad's scrolling to, takes three more lines:
+
+  zoom in | zoom out | zoom reset
+      Command and + - 0, pressed and let go, as the keyboard sends them
+      (no raw key, only the character) to the window in front: the zoom
+      shortcut of WebPositive, ShowImage, Terminal and the rest. The dylib
+      sends a step for each quarter of a pinch, and reset for a smart zoom
+      (two fingers tapped twice).
+  workspace +1 | workspace -1
+      the next or the previous workspace (activate_workspace()), none past
+      the first or the last: a swipe between pages, three fingers where the
+      Mac's trackpad settings leave that swipe to the application. Haiku
+      has a shortcut for each workspace (Command-F1...) and for the last
+      one, but none for the next.
+
+Only the host (10.0.2.2) is listened to, as before.
+diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+index 60bf43aa..c11b22fc 100644
+--- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
++++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+@@ -10,6 +10,13 @@
+  *
+  *   <dx> <dy>\n     in notches, fractions included, as B_MOUSE_WHEEL_CHANGED
+  *                   takes them (negative dy scrolls up)
++ *   zoom in|out|reset\n
++ *                   a pinch, or a smart zoom (two fingers tapped twice): the
++ *                   shortcut RenkuOS's applications zoom with, Command and
++ *                   + - 0 (WebPositive, ShowImage, ...), to the window in front
++ *   workspace <+1|-1>\n
++ *                   a swipe between workspaces: the next or the previous one,
++ *                   none past the first or the last
+  *
+  * BView scrolls by delta * small step * 3 and keeps the fraction, so the
+  * page follows the fingers. Without that dylib nothing connects and this
+@@ -18,6 +25,7 @@
+ 
+ 
+ #include <InputServerDevice.h>
++#include <InterfaceDefs.h>
+ #include <Message.h>
+ #include <OS.h>
+ 
+@@ -53,6 +61,7 @@ private:
+ 			void				_Thread();
+ 			void				_Serve(int connection);
+ 			void				_Scroll(float dx, float dy);
++			void				_Shortcut(char key);
+ 
+ 			input_device_ref	fRef;
+ 			thread_id			fThread;
+@@ -202,7 +211,18 @@ RenkuScrollDevice::_Serve(int connection)
+ 		while ((end = strchr(line, '\n')) != NULL) {
+ 			*end = '\0';
+ 			float dx = 0, dy = 0;
+-			if (sscanf(line, "%f %f", &dx, &dy) == 2
++			int step = 0;
++			if (strcmp(line, "zoom in") == 0)
++				_Shortcut('+');
++			else if (strcmp(line, "zoom out") == 0)
++				_Shortcut('-');
++			else if (strcmp(line, "zoom reset") == 0)
++				_Shortcut('0');
++			else if (sscanf(line, "workspace %d", &step) == 1) {
++				int32 next = current_workspace() + (step > 0 ? 1 : -1);
++				if (step != 0 && next >= 0 && next < count_workspaces())
++					activate_workspace(next);
++			} else if (sscanf(line, "%f %f", &dx, &dy) == 2
+ 				&& dx > -1000 && dx < 1000 && dy > -1000 && dy < 1000
+ 				&& (dx != 0 || dy != 0))
+ 				_Scroll(dx, dy);
+@@ -231,6 +251,31 @@ RenkuScrollDevice::_Scroll(float dx, float dy)
+ }
+ 
+ 
++/*!	Command and \a key, pressed and let go, as the keyboard would send it
++	(no raw key: no key of the keymap is meant, only the character).
++*/
++void
++RenkuScrollDevice::_Shortcut(char key)
++{
++	const uint32 modifiers = B_COMMAND_KEY | B_LEFT_COMMAND_KEY;
++	const char bytes[2] = { key, '\0' };
++	const uint32 whats[2] = { B_KEY_DOWN, B_KEY_UP };
++	for (int i = 0; i < 2; i++) {
++		BMessage* message = new(std::nothrow) BMessage(whats[i]);
++		if (message == NULL)
++			return;
++		if (message->AddInt64("when", system_time()) != B_OK
++			|| message->AddInt32("key", 0) != B_OK
++			|| message->AddInt32("modifiers", modifiers) != B_OK
++			|| message->AddInt32("raw_char", key) != B_OK
++			|| message->AddInt8("byte", key) != B_OK
++			|| message->AddString("bytes", bytes) != B_OK
++			|| EnqueueMessage(message) != B_OK)
++			delete message;
++	}
++}
++
++
+ extern "C" BInputServerDevice*
+ instantiate_input_device()
+ {

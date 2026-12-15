@@ -99,10 +99,11 @@ s.sendall(sys.argv[2].encode() + b"\n")
 f = s.makefile("rb")
 first = f.readline().decode().rstrip("\n")
 print(first)
-# "windows" says how many lines follow
+# "windows" and "dock" say how many lines follow
 parts = first.split()
-if sys.argv[2] == "windows" and len(parts) > 1 and parts[0] == "ok":
-    for _ in range(int(parts[1])):
+command = sys.argv[2].split()[0]
+if parts and parts[0] == "ok" and command in ("windows", "dock"):
+    for _ in range(int(parts[1] if command == "windows" else parts[3])):
         print(f.readline().decode().rstrip("\n"))
 PY
 }
@@ -131,7 +132,8 @@ PY
 }
 
 # What renku_windows says, straight from it: one snapshot, as lines
-# "<token> <focus> <l> <t> <r> <b> ..." (the first line is the header).
+# "<token> <flags> <l> <t> <r> <b> ...\t<signature>\t<app>\t<title>" (the
+# first line is the header).
 guest_windows() {
 	python3 -I - "$SEAM_PORT" <<'PY'
 import socket, sys
@@ -295,7 +297,7 @@ fi
 qmp screendump "$E2E_DIR/seamless-screen.ppm" || true
 sleep 2
 matched=0
-while read -r token _ _ _ _ _ gx gy gw gh; do
+while read -r token _ _ _ _ _ gx gy gw gh _; do
 	[ -n "${gh:-}" ] || continue
 	notch picture "$token" "$E2E_DIR/window-$token.ppm" >/dev/null
 	diff="$(python3 -I - "$E2E_DIR/seamless-screen.ppm" "$E2E_DIR/window-$token.ppm" "$gx" "$gy" <<'PY'
@@ -352,6 +354,44 @@ if [ -n "$home_token" ]; then
 		pass "a click on the window behind gave it the focus, and the Mac's key window followed"
 	else
 		fail "after the click: RenkuOS's focus ${focused:-none}, the Mac's key window ${key:-none}, wanted $home_token"
+	fi
+fi
+# who they are: titles, the Dock's icon, the Dock's menu
+titles="$(notch windows | tail -n +2 | cut -f2 | tr '\n' '|')"
+if grep -q "Deskbar" <<<"$titles" && [ -n "$(tr -d '|' <<<"$titles")" ]; then
+	pass "the Mac windows carry RenkuOS's titles ($titles)"
+else
+	fail "the Mac windows' titles: '$titles'"
+fi
+DOCK="$(notch dock)"
+read -r _ front_app icon_size _ <<<"$(head -1 <<<"$DOCK")"
+if [ "$front_app" != "-" ] && [ "$icon_size" != none ]; then
+	pass "the Dock shows the icon of the RenkuOS app in front ($front_app, $icon_size)"
+else
+	fail "the Dock's icon: $(head -1 <<<"$DOCK")"
+fi
+if grep -q "Tracker" <<<"$DOCK" && grep -q "Deskbar" <<<"$DOCK"; then
+	pass "the Dock menu lists RenkuOS's applications and windows ($(( $(wc -l <<<"$DOCK") - 1 )) items)"
+else
+	fail "the Dock menu: $(tail -n +2 <<<"$DOCK" | tr '\n' '|')"
+fi
+# a minimized window: in the Dock menu (marked), and back when chosen there
+if [ -n "$home_token" ]; then
+	home_title="$(guest_windows | awk -F'\t' -v t="$home_token" '{split($1, f, " ")} f[1] == t {print $4}')"
+	guest "hey Tracker set Minimize of Window '$home_title' to true" >/dev/null 2>&1 || true
+	sleep 4
+	item="$(notch dock | tail -n +2 | awk -v t="$home_token" '$1 == t && $2 == 1 {print NR - 1 " " $3; exit}')"
+	read -r index state <<<"$item"
+	if [ "${state:-}" = -1 ]; then
+		notch dockpick "$index" >/dev/null
+		sleep 4
+		if guest_windows | awk -v t="$home_token" '$1 == t && $2 == 1 {found = 1} END {exit !found}'; then
+			pass "a minimized window is in the Dock menu, and back in front when chosen there"
+		else
+			fail "the window chosen in the Dock menu did not come back: $(guest_windows | tr '\n' '|')"
+		fi
+	else
+		fail "the minimized window is not marked in the Dock menu ($(notch dock | tr '\n' '|'))"
 	fi
 fi
 if [ "$(notch seamless off)" = ok ] && [ "$(notch windows | head -1 | cut -d' ' -f2)" = 0 ]; then
