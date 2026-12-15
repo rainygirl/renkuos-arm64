@@ -68,7 +68,7 @@ index 57f444f5..426060c3 100644
  	renku_imagetranslators-1.0.0-1
 +	# The Korean input method -- published in RENKU Apps, staged from
 +	# arm64-patch/packages re-vendored to "Haiku Project", like rappmarket.
-+	koreanime-1.1.1-1
++	koreanime-1.2.0-1
  	# R Chromium -- published in RENKU Apps, re-vendored to "Haiku Project"
  	# at build time (see build-renku-arm64-iso.sh); only pulled onto the
  	# image when RENKU_LIVE_BUILD=1 (see DefaultBuildProfiles).
