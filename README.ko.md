@@ -468,7 +468,7 @@ Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 
 Chromium)는 RENKU Apps에 배포되어 있습니다. 고정한 버전이 아직 배포 중이면
 RENKU Apps가 배포하는 바로 그 파일을, 서명된 `SHA256SUMS`로 확인해서 이미지에
 넣습니다(`0071`, `tools/pkgman-packages.sh`). 더는 배포하지 않는 버전만
-`arm64-patch/packages`에서 가져옵니다. 빌드의 마지막 단계는 ISO에 든 패키지
+`arm64-patch/packages`에 배포된 그대로 보관한 것을 넣습니다. 빌드의 마지막 단계는 ISO에 든 패키지
 중 서명된 목록에 있는 것을 모두 확인하고, 하나라도 다르면 실패합니다
 (`RENKU_ALLOW_PACKAGE_MISMATCH=1`이면 그래도 끝까지 진행합니다). 같은 확인을
 어떤 ISO에든 돌릴 수 있습니다.

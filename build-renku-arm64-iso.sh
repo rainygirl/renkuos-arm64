@@ -303,8 +303,9 @@ log "Taking this port's own packages from RENKU Apps where it publishes them"
 # re-vendored for the local repository and so is not the file pkgman and
 # verify-repo.sh know under that name (release 2026.12.15.1 shipped such a
 # renku_imagetranslators). It is kept out of download/, so the local
-# repository has no copy of its own. Only a pinned version RENKU Apps no
-# longer publishes is staged from arm64-patch/packages as before.
+# repository has no copy of its own. A pinned version RENKU Apps no longer
+# publishes goes the same way from arm64-patch/packages, where it is kept as
+# published.
 PKGMAN_URL="${RENKU_PKGMAN_URL:-https://pkgman.rainygirl.com/arm64}"
 PKGMAN_CACHE="$WORK_DIR/pkgman-cache"
 PKGMAN_DIR="$GEN/renku-pkgman"
@@ -320,6 +321,7 @@ for f in "$PATCH_DIR"/packages/*.hpkg; do OWN_PACKAGES+=("$(basename "$f")"); do
 PKGMAN_PLAN="$(bash "$PKGMAN_TOOL" fetch "$PKGMAN_CACHE/SHA256SUMS" "$PKGMAN_CACHE" "${OWN_PACKAGES[@]}")" \
 	|| die "could not get the packages RENKU Apps publishes (see above)"
 PKGMAN_PUBLISHED=""
+PKGMAN_COMMITTED=""
 while IFS=$'\t' read -r how f; do
 	case "$how" in
 	pkgman)
@@ -327,9 +329,18 @@ while IFS=$'\t' read -r how f; do
 		rm -f "$GEN/download/$f"	# a re-vendored copy from an earlier build
 		PKGMAN_PUBLISHED="$PKGMAN_PUBLISHED $f" ;;
 	local)
-		[ ! -f "$PATCH_DIR/packages/$f" ] || cp -f "$PATCH_DIR/packages/$f" "$GEN/download/" ;;
+		# A version RENKU Apps published and has since replaced (rappmarket
+		# 1.2.1 was gone within hours of 1.2.2): the committed copy is that
+		# file, vendor RENKU, which the local repository refuses ("unexpected
+		# vendor"), so it goes on the image the same way
+		if [ -f "$PATCH_DIR/packages/$f" ]; then
+			cp -f "$PATCH_DIR/packages/$f" "$PKGMAN_DIR/"
+			rm -f "$GEN/download/$f"
+			PKGMAN_COMMITTED="$PKGMAN_COMMITTED $f"
+		fi ;;
 	esac
 done <<<"$PKGMAN_PLAN"
+echo "committed copies, no longer published at this version:${PKGMAN_COMMITTED:- none}"
 echo "as published in RENKU Apps:${PKGMAN_PUBLISHED:- none}"
 echo "(jam says \"not available!\" for these: the local repository has no copy, on purpose)"
 
@@ -349,7 +360,7 @@ log "Staging generic bootstrap packages HaikuPorts doesn't mirror after HAIKU_NO
 # stages later. Haiku's CDN hosts them under $PRISTINE_REPO_SHA256, the
 # repository file's own checksum from before patching (see above) -- that's
 # the checksum they were actually published under.
-python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" "$PATCH_DIR/packages" "$DEPS_MIRROR" "$EXTERNAL_LIST" "$PKGMAN_PUBLISHED" <<'PYEOF'
+python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" "$PATCH_DIR/packages" "$DEPS_MIRROR" "$EXTERNAL_LIST" "$PKGMAN_PUBLISHED $PKGMAN_COMMITTED" <<'PYEOF'
 import hashlib, re, subprocess, sys, urllib.request, urllib.error
 from pathlib import Path
 
