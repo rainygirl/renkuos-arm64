@@ -1,0 +1,841 @@
+From: RENKU arm64
+Subject: [PATCH] /Mac follows the Mac: changes there reach Tracker; reads ahead
+
+What changes in the Mac's folder (0064's /Mac) while RenkuOS shows it --
+a file saved there by a Mac application, one removed in the Finder --
+showed up in Tracker only once a window was opened anew: a FUSE file
+system has no way to tell the node monitor of changes it did not make.
+
+ - libuserlandfs_fuse gains fuse_haiku_notify_entry(what, dir, name), a
+   Haiku extension: an entry of a folder was created, removed or changed
+   behind the file system's back. FUSEVolume::NotifyEntryChanged() finds
+   the folder among the entries it knows -- one nobody looked into concerns
+   nobody -- and sends B_ENTRY_CREATED (looking the new entry up),
+   B_ENTRY_REMOVED (forgetting the entry, as Unlink() does) or
+   B_STAT_CHANGED, as for what is done through the volume. An entry it
+   knows already is not news (the volume made it itself).
+ - renku_macfs keeps one more connection to the Mac side, "EVENTS": it names
+   each folder it lists ("WATCH p"), and tools/mac-folder.pl looks at the
+   64 named last once a second and says what changed in them ("CREATED|
+   REMOVED|CHANGED p name"), which renku_macfs passes on -- after
+   forgetting what it kept about the entry. It is made again when it
+   breaks; a Mac side from before it answers ERR and nothing is heard.
+   (fuse_haiku_notify_entry is weak: an add-on built anew still loads with
+   a libuserlandfs_fuse from before it.)
+ - Up to four connections for requests instead of one, so a long read
+   does not hold up a folder's listing; and an answer may take 60 s at most
+   (SO_RCVTIMEO), so a Mac side gone without a word cannot keep a request
+   -- and an unmount waiting for it -- forever.
+ - Small reads one after the other, what most applications do, are
+   answered from 1 MB read at once and kept (8 blocks) while the file's
+   size and time stay as they were; writes and changes forget them. Reading
+   a 50 MB file 4 KB at a time took 3.1 s and takes 1.8 s.
+diff --git a/headers/private/userlandfs/fuse/fuse.h b/headers/private/userlandfs/fuse/fuse.h
+index affb46c7..e2794c2e 100644
+--- a/headers/private/userlandfs/fuse/fuse.h
++++ b/headers/private/userlandfs/fuse/fuse.h
+@@ -722,6 +722,23 @@ int fuse_loop_mt(struct fuse *f);
+  */
+ struct fuse_context *fuse_get_context(void);
+ 
++/**
++ * Haiku extension: an entry of a folder was created, removed or changed
++ * behind the file system's back (on the other end of a network, say). The
++ * volume tells those watching the folder -- Tracker's windows -- as it does
++ * for what is done through it. A folder the volume never looked into is
++ * nobody's concern: nothing happens.
++ *
++ * @param what FUSE_HAIKU_ENTRY_CREATED, _REMOVED or _CHANGED
++ * @param dir the folder's path, from the volume's root ("/" for it)
++ * @param name the entry's name in it
++ * @return 0, or a negative error
++ */
++#define FUSE_HAIKU_ENTRY_CREATED	1
++#define FUSE_HAIKU_ENTRY_REMOVED	2
++#define FUSE_HAIKU_ENTRY_CHANGED	3
++int fuse_haiku_notify_entry(int what, const char *dir, const char *name);
++
+ /**
+  * Get the current supplementary group IDs for the current request
+  *
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+index 7ca552fc..1be41048 100644
+--- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -15,8 +15,15 @@
+  *
+  * answered by "OK <TAB> ..." or "ERR <TAB> <errno name>". READ and LIST
+  * answer "OK <TAB> <bytes>" and that many bytes after the line; WRITE sends
+- * its bytes after its line. The connection is made again when it breaks (a
+- * session resumed from a save, or the Mac side restarted).
++ * its bytes after its line. Up to four connections, one request at a time
++ * on each, so a long read does not hold up a folder's listing; one made
++ * again when it breaks (a session resumed from a save, or the Mac side
++ * restarted). Reads ahead, 1 MB, while the file is as it was.
++ *
++ * One more connection hears of changes on the Mac: "EVENTS", then "WATCH
++ * <TAB> p" for each folder listed here, and the Mac says "CREATED|REMOVED|
++ * CHANGED <TAB> p <TAB> name" for what changed in them; the volume tells
++ * Tracker (fuse_haiku_notify_entry()), so its windows follow.
+  *
+  *	HELLO						OK <name of the folder>
+  *	STAT p						OK <type d|f> <size> <mtime> <mode>
+@@ -27,6 +34,7 @@
+  *	CREATE p mode, MKDIR p mode, UNLINK p, RMDIR p, RENAME from to,
+  *	TRUNCATE p size, UTIME p mtime, CHMOD p mode
+  *	STATFS						OK <block size> <blocks> <free blocks>
++ *	EVENTS						OK, then changes (above)
+  *
+  * mount -t userlandfs -p renku_macfs /Mac (renku-mac-folder, at login).
+  */
+@@ -53,6 +61,7 @@
+ #include <unistd.h>
+ 
+ #include <algorithm>
++#include <list>
+ #include <map>
+ #include <string>
+ #include <vector>
+@@ -64,6 +73,9 @@ using std::string;
+ static const char* kHost = "10.0.2.100";
+ static const int kPort = 2284;
+ static const time_t kCacheSeconds = 2;
++static const int kConnections = 4;
++static const size_t kReadAhead = 1024 * 1024;
++static const int kTimeout = 60;		// s an answer may take: no hang forever
+ 
+ 
+ /*!	An errno as a FUSE operation returns it. Haiku's userlandfs passes what
+@@ -79,12 +91,23 @@ fuse_error(int error)
+ }
+ 
+ 
+-static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
+-static int sSocket = -1;
+-static string sBuffered;		// read past the last answer's end
+ static string sFolderName = "Mac";
+ 
+ 
++/*!	One connection to the Mac side, used by one request at a time. */
++struct Connection {
++	int		socket;
++	string	buffered;		// read past the last answer's end
++
++	Connection() : socket(-1) {}
++};
++
++static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t sFreed = PTHREAD_COND_INITIALIZER;
++static Connection sConnections[kConnections];
++static bool sInUse[kConnections];
++
++
+ // #pragma mark - the connection
+ 
+ 
+@@ -139,14 +162,12 @@ split(const string& line)
+ }
+ 
+ 
+-static bool
+-connect_mac()
++static int
++open_connection(bool forEvents = false)
+ {
+-	if (sSocket >= 0)
+-		return true;
+ 	int fd = socket(AF_INET, SOCK_STREAM, 0);
+ 	if (fd < 0)
+-		return false;
++		return -1;
+ 	sockaddr_in address;
+ 	memset(&address, 0, sizeof(address));
+ 	address.sin_family = AF_INET;
+@@ -163,34 +184,50 @@ connect_mac()
+ 			|| getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0
+ 			|| error != 0) {
+ 			close(fd);
+-			return false;
++			return -1;
+ 		}
+ 	}
+ 	fcntl(fd, F_SETFL, flags);
+ 	int one = 1;
+ 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+-	sSocket = fd;
+-	sBuffered.clear();
+-	return true;
++	if (!forEvents) {
++		// a Mac side that went away without a word must not keep a request
++		// -- and an unmount waiting for it -- forever
++		timeval timeout = { kTimeout, 0 };
++		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
++		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
++	}
++	return fd;
++}
++
++
++static bool
++connect_mac(Connection& connection)
++{
++	if (connection.socket >= 0)
++		return true;
++	connection.socket = open_connection();
++	connection.buffered.clear();
++	return connection.socket >= 0;
+ }
+ 
+ 
+ static void
+-disconnect_mac()
++disconnect_mac(Connection& connection)
+ {
+-	if (sSocket >= 0)
+-		close(sSocket);
+-	sSocket = -1;
+-	sBuffered.clear();
++	if (connection.socket >= 0)
++		close(connection.socket);
++	connection.socket = -1;
++	connection.buffered.clear();
+ }
+ 
+ 
+ static bool
+-send_all(const void* data, size_t length)
++send_all(int socket, const void* data, size_t length)
+ {
+ 	const char* bytes = (const char*)data;
+ 	while (length > 0) {
+-		ssize_t sent = send(sSocket, bytes, length, 0);
++		ssize_t sent = send(socket, bytes, length, 0);
+ 		if (sent <= 0) {
+ 			if (sent < 0 && errno == EINTR)
+ 				continue;
+@@ -204,35 +241,35 @@ send_all(const void* data, size_t length)
+ 
+ 
+ static bool
+-receive_line(string& line)
++receive_line(int socket, string& buffered, string& line)
+ {
+ 	while (true) {
+-		size_t end = sBuffered.find('\n');
++		size_t end = buffered.find('\n');
+ 		if (end != string::npos) {
+-			line = sBuffered.substr(0, end);
+-			sBuffered.erase(0, end + 1);
++			line = buffered.substr(0, end);
++			buffered.erase(0, end + 1);
+ 			return true;
+ 		}
+ 		char chunk[16384];
+-		ssize_t got = recv(sSocket, chunk, sizeof(chunk), 0);
++		ssize_t got = recv(socket, chunk, sizeof(chunk), 0);
+ 		if (got <= 0) {
+ 			if (got < 0 && errno == EINTR)
+ 				continue;
+ 			return false;
+ 		}
+-		sBuffered.append(chunk, got);
++		buffered.append(chunk, got);
+ 	}
+ }
+ 
+ 
+ static bool
+-receive_bytes(char* buffer, size_t length)
++receive_bytes(Connection& connection, char* buffer, size_t length)
+ {
+-	size_t taken = std::min(length, sBuffered.size());
+-	memcpy(buffer, sBuffered.data(), taken);
+-	sBuffered.erase(0, taken);
++	size_t taken = std::min(length, connection.buffered.size());
++	memcpy(buffer, connection.buffered.data(), taken);
++	connection.buffered.erase(0, taken);
+ 	while (taken < length) {
+-		ssize_t got = recv(sSocket, buffer + taken, length - taken, 0);
++		ssize_t got = recv(connection.socket, buffer + taken, length - taken, 0);
+ 		if (got <= 0) {
+ 			if (got < 0 && errno == EINTR)
+ 				continue;
+@@ -244,6 +281,43 @@ receive_bytes(char* buffer, size_t length)
+ }
+ 
+ 
++/*!	A connection no other request uses: one already open if there is one. */
++static int
++take_connection()
++{
++	pthread_mutex_lock(&sLock);
++	while (true) {
++		int free = -1;
++		for (int i = 0; i < kConnections; i++) {
++			if (sInUse[i])
++				continue;
++			if (sConnections[i].socket >= 0) {
++				free = i;
++				break;
++			}
++			if (free < 0)
++				free = i;
++		}
++		if (free >= 0) {
++			sInUse[free] = true;
++			pthread_mutex_unlock(&sLock);
++			return free;
++		}
++		pthread_cond_wait(&sFreed, &sLock);
++	}
++}
++
++
++static void
++give_back_connection(int index)
++{
++	pthread_mutex_lock(&sLock);
++	sInUse[index] = false;
++	pthread_cond_signal(&sFreed);
++	pthread_mutex_unlock(&sLock);
++}
++
++
+ static int
+ error_from_name(const string& name)
+ {
+@@ -272,19 +346,20 @@ call(const string& line, std::vector<string>& fields, string* payload = NULL,
+ 	const void* data = NULL, size_t dataSize = 0, char* into = NULL,
+ 	size_t intoSize = 0, size_t* intoLength = NULL)
+ {
+-	pthread_mutex_lock(&sLock);
++	int index = take_connection();
++	Connection& connection = sConnections[index];
+ 	int result = fuse_error(EIO);
+ 	for (int attempt = 0; attempt < 2; attempt++) {
+-		if (!connect_mac()) {
++		if (!connect_mac(connection)) {
+ 			result = fuse_error(ENOTCONN);
+ 			break;
+ 		}
+ 		string request = line + "\n";
+ 		string answer;
+-		if (!send_all(request.data(), request.size())
+-			|| (dataSize > 0 && !send_all(data, dataSize))
+-			|| !receive_line(answer)) {
+-			disconnect_mac();
++		if (!send_all(connection.socket, request.data(), request.size())
++			|| (dataSize > 0 && !send_all(connection.socket, data, dataSize))
++			|| !receive_line(connection.socket, connection.buffered, answer)) {
++			disconnect_mac(connection);
+ 			continue;
+ 		}
+ 		fields = split(answer);
+@@ -298,26 +373,26 @@ call(const string& line, std::vector<string>& fields, string* payload = NULL,
+ 			bool ok;
+ 			if (into != NULL) {
+ 				if (length > intoSize) {
+-					disconnect_mac();
++					disconnect_mac(connection);
+ 					result = fuse_error(EIO);
+ 					break;
+ 				}
+-				ok = receive_bytes(into, length);
++				ok = receive_bytes(connection, into, length);
+ 				if (intoLength != NULL)
+ 					*intoLength = length;
+ 			} else {
+ 				payload->resize(length);
+-				ok = length == 0 || receive_bytes(&(*payload)[0], length);
++				ok = length == 0 || receive_bytes(connection, &(*payload)[0], length);
+ 			}
+ 			if (!ok) {
+-				disconnect_mac();
++				disconnect_mac(connection);
+ 				result = fuse_error(EIO);
+ 				continue;
+ 			}
+ 		}
+ 		break;
+ 	}
+-	pthread_mutex_unlock(&sLock);
++	give_back_connection(index);
+ 	return result;
+ }
+ 
+@@ -388,6 +463,175 @@ cache_forget_all()
+ }
+ 
+ 
++// #pragma mark - reading ahead
++
++
++/*!	The 1 MB of a file read last, kept for the reads after it as long as the
++	file's size and time stay as they were then. */
++struct ReadBlock {
++	string	path;
++	off_t	offset;
++	string	data;
++	off_t	fileSize;
++	time_t	fileTime;
++};
++
++static pthread_mutex_t sReadLock = PTHREAD_MUTEX_INITIALIZER;
++static std::list<ReadBlock> sReadBlocks;		// newest first, 8 at most
++
++
++static void
++forget_reads(const string& path)
++{
++	pthread_mutex_lock(&sReadLock);
++	for (std::list<ReadBlock>::iterator i = sReadBlocks.begin();
++			i != sReadBlocks.end();) {
++		if (path.empty() || i->path == path)
++			i = sReadBlocks.erase(i);
++		else
++			i++;
++	}
++	pthread_mutex_unlock(&sReadLock);
++}
++
++
++/*!	Copies what a kept block holds of [offset, offset + size) into
++	\a buffer; -1 when none holds it. */
++static int
++read_kept(const string& path, const struct stat& st, char* buffer, size_t size,
++	off_t offset)
++{
++	int result = -1;
++	pthread_mutex_lock(&sReadLock);
++	for (std::list<ReadBlock>::iterator i = sReadBlocks.begin();
++			i != sReadBlocks.end(); i++) {
++		if (i->path != path || i->fileSize != st.st_size
++			|| i->fileTime != st.st_mtime || offset < i->offset)
++			continue;
++		off_t end = i->offset + (off_t)i->data.size();
++		bool toEnd = end >= st.st_size;
++		if (offset + (off_t)size > end && !toEnd)
++			continue;
++		size_t length = offset >= end ? 0
++			: std::min(size, (size_t)(end - offset));
++		memcpy(buffer, i->data.data() + (offset - i->offset), length);
++		result = (int)length;
++		sReadBlocks.splice(sReadBlocks.begin(), sReadBlocks, i);
++		break;
++	}
++	pthread_mutex_unlock(&sReadLock);
++	return result;
++}
++
++
++static void
++keep_read(const string& path, const struct stat& st, off_t offset,
++	const string& data)
++{
++	pthread_mutex_lock(&sReadLock);
++	ReadBlock block;
++	block.path = path;
++	block.offset = offset;
++	block.data = data;
++	block.fileSize = st.st_size;
++	block.fileTime = st.st_mtime;
++	sReadBlocks.push_front(block);
++	if (sReadBlocks.size() > 8)
++		sReadBlocks.pop_back();
++	pthread_mutex_unlock(&sReadLock);
++}
++
++
++// #pragma mark - changes on the Mac
++
++
++// (weak: an add-on built anew still loads with a libuserlandfs_fuse from
++// before the call, only without telling Tracker)
++extern "C" int fuse_haiku_notify_entry(int what, const char* dir,
++	const char* name) __attribute__((weak));
++
++
++static pthread_mutex_t sEventLock = PTHREAD_MUTEX_INITIALIZER;
++static int sEventSocket = -1;
++static std::list<string> sWatched;		// newest last, 64 at most
++static volatile bool sQuitting = false;
++
++
++/*!	A folder that was just listed: the Mac says what changes in it. */
++static void
++watch_folder(const string& path)
++{
++	pthread_mutex_lock(&sEventLock);
++	sWatched.remove(path);
++	sWatched.push_back(path);
++	if (sWatched.size() > 64)
++		sWatched.pop_front();
++	if (sEventSocket >= 0) {
++		string request = string("WATCH\t") + escape(path) + "\n";
++		send_all(sEventSocket, request.data(), request.size());
++	}
++	pthread_mutex_unlock(&sEventLock);
++}
++
++
++static void*
++hear_changes(void*)
++{
++	while (!sQuitting) {
++		int fd = open_connection(true);
++		string buffered, line;
++		if (fd >= 0 && (!send_all(fd, "EVENTS\n", 7)
++				|| !receive_line(fd, buffered, line) || line != "OK")) {
++			// (a Mac side from before EVENTS answers ERR: nothing to hear)
++			close(fd);
++			fd = -1;
++			if (line.compare(0, 3, "ERR") == 0)
++				return NULL;
++		}
++		if (fd < 0) {
++			sleep(2);
++			continue;
++		}
++
++		pthread_mutex_lock(&sEventLock);
++		sEventSocket = fd;
++		string requests;
++		for (std::list<string>::iterator i = sWatched.begin();
++				i != sWatched.end(); i++)
++			requests += string("WATCH\t") + escape(*i) + "\n";
++		send_all(fd, requests.data(), requests.size());
++		pthread_mutex_unlock(&sEventLock);
++
++		while (receive_line(fd, buffered, line)) {
++			std::vector<string> fields = split(line);
++			if (fields.size() < 3)
++				continue;
++			int what = fields[0] == "CREATED" ? FUSE_HAIKU_ENTRY_CREATED
++				: fields[0] == "REMOVED" ? FUSE_HAIKU_ENTRY_REMOVED
++				: fields[0] == "CHANGED" ? FUSE_HAIKU_ENTRY_CHANGED : 0;
++			if (what == 0)
++				continue;
++			string dir = unescape(fields[1]);
++			string name = unescape(fields[2]);
++			string path = (dir == "/" ? string() : dir) + "/" + name;
++			cache_forget(path);
++			if (what != FUSE_HAIKU_ENTRY_CREATED)
++				forget_reads(path);
++			if (fuse_haiku_notify_entry != NULL)
++				fuse_haiku_notify_entry(what, dir.c_str(), name.c_str());
++		}
++
++		pthread_mutex_lock(&sEventLock);
++		sEventSocket = -1;
++		pthread_mutex_unlock(&sEventLock);
++		close(fd);
++		if (!sQuitting)
++			sleep(2);
++	}
++	return NULL;
++}
++
++
+ // #pragma mark - FUSE operations
+ 
+ 
+@@ -449,6 +693,7 @@ macfs_readdir(const char* path, void* buffer, fuse_fill_dir_t filler,
+ 		cache_put(base + name, &st);
+ 		filler(buffer, name.c_str(), &st, 0);
+ 	}
++	watch_folder(path);
+ 	return 0;
+ }
+ 
+@@ -469,19 +714,19 @@ macfs_open(const char* path, struct fuse_file_info* info)
+ 		std::vector<string> fields;
+ 		result = call(string("TRUNCATE\t") + escape(path) + "\t0", fields);
+ 		cache_forget(path);
++		forget_reads(path);
+ 	}
+ 	return result;
+ }
+ 
+ 
+ static int
+-macfs_read(const char* path, char* buffer, size_t size, off_t offset,
+-	struct fuse_file_info* info)
++read_from_mac(const char* path, char* buffer, size_t size, off_t offset)
+ {
+ 	char request[64];
+ 	size_t done = 0;
+ 	while (done < size) {
+-		size_t chunk = std::min(size - done, (size_t)(1024 * 1024));
++		size_t chunk = std::min(size - done, kReadAhead);
+ 		snprintf(request, sizeof(request), "\t%lld\t%zu",
+ 			(long long)(offset + done), chunk);
+ 		std::vector<string> fields;
+@@ -498,6 +743,32 @@ macfs_read(const char* path, char* buffer, size_t size, off_t offset,
+ }
+ 
+ 
++static int
++macfs_read(const char* path, char* buffer, size_t size, off_t offset,
++	struct fuse_file_info* info)
++{
++	// small reads one after the other -- what most applications do -- are
++	// answered from 1 MB read at once
++	struct stat st;
++	if (size >= kReadAhead || macfs_getattr(path, &st) != 0)
++		return read_from_mac(path, buffer, size, offset);
++	int kept = read_kept(path, st, buffer, size, offset);
++	if (kept >= 0)
++		return kept;
++
++	string block;
++	block.resize(kReadAhead);
++	int got = read_from_mac(path, &block[0], kReadAhead, offset);
++	if (got < 0)
++		return got;
++	block.resize(got);
++	keep_read(path, st, offset, block);
++	size_t length = std::min(size, (size_t)got);
++	memcpy(buffer, block.data(), length);
++	return (int)length;
++}
++
++
+ static int
+ macfs_write(const char* path, const char* buffer, size_t size, off_t offset,
+ 	struct fuse_file_info* info)
+@@ -508,6 +779,7 @@ macfs_write(const char* path, const char* buffer, size_t size, off_t offset,
+ 	int result = call(string("WRITE\t") + escape(path) + request, fields, NULL,
+ 		buffer, size);
+ 	cache_forget(path);
++	forget_reads(path);
+ 	if (result != 0)
+ 		return result;
+ 	return fields.size() > 1 ? atoi(fields[1].c_str()) : (int)size;
+@@ -520,8 +792,11 @@ simple(const string& line, const char* path, const char* other = NULL)
+ 	std::vector<string> fields;
+ 	int result = call(line, fields);
+ 	cache_forget(path);
+-	if (other != NULL)
++	forget_reads(path);
++	if (other != NULL) {
+ 		cache_forget(other);
++		forget_reads(other);
++	}
+ 	return result;
+ }
+ 
+@@ -565,6 +840,7 @@ macfs_rename(const char* from, const char* to)
+ 		from, to);
+ 	// what was below a folder moved with it
+ 	cache_forget_all();
++	forget_reads("");
+ 	return result;
+ }
+ 
+@@ -648,10 +924,25 @@ macfs_init(struct fuse_conn_info* connection)
+ {
+ 	// for the volume's name (FUSE_HAIKU_GET_DRIVE_INFO)
+ 	connection->want |= FUSE_CAP_HAIKU_FUSE_EXTENSIONS;
++
++	pthread_t thread;
++	if (pthread_create(&thread, NULL, hear_changes, NULL) == 0)
++		pthread_detach(thread);
+ 	return NULL;
+ }
+ 
+ 
++static void
++macfs_destroy(void* data)
++{
++	sQuitting = true;
++	pthread_mutex_lock(&sEventLock);
++	if (sEventSocket >= 0)
++		shutdown(sEventSocket, SHUT_RDWR);
++	pthread_mutex_unlock(&sEventLock);
++}
++
++
+ static int
+ macfs_ok(const char* path, struct fuse_file_info* info)
+ {
+@@ -681,6 +972,7 @@ main(int argc, char* argv[])
+ 	struct fuse_operations operations;
+ 	memset(&operations, 0, sizeof(operations));
+ 	operations.init = macfs_init;
++	operations.destroy = macfs_destroy;
+ 	operations.getattr = macfs_getattr;
+ 	operations.readdir = macfs_readdir;
+ 	operations.open = macfs_open;
+diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
+index f9bebcc2..24e3aa2c 100644
+--- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
++++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
+@@ -593,6 +593,11 @@ struct FUSEVolume::RWLockableWriteLocker
+ };
+ 
+ 
++// fuse_haiku_notify_entry()'s volume
++static pthread_mutex_t sNotifyLock = PTHREAD_MUTEX_INITIALIZER;
++static FUSEVolume* sNotifyVolume = NULL;
++
++
+ struct FUSEVolume::NodeLocker {
+ 	NodeLocker(FUSEVolume* volume, FUSENode* node, bool parent, bool writeLock)
+ 		:
+@@ -809,6 +814,13 @@ printf("FUSEVolume::Mount()\n");
+ 
+ 	*rootID = node->id;
+ 
++	// (fuse_haiku_notify_entry: a server serves one volume)
++	if (fOps == NULL) {
++		pthread_mutex_lock(&sNotifyLock);
++		sNotifyVolume = this;
++		pthread_mutex_unlock(&sNotifyLock);
++	}
++
+ 	return B_OK;
+ }
+ 
+@@ -817,12 +829,111 @@ status_t
+ FUSEVolume::Unmount()
+ {
+ printf("FUSEVolume::Unmount()\n");
++	pthread_mutex_lock(&sNotifyLock);
++	if (sNotifyVolume == this)
++		sNotifyVolume = NULL;
++	pthread_mutex_unlock(&sNotifyLock);
++
+ 	UserlandFS::KernelEmu::put_vnode(fID, fRootNode->id);
+ 	_FileSystem()->ExitClientFS(B_OK);
+ 	return B_OK;
+ }
+ 
+ 
++/*!	An entry of the folder \a dirPath changed behind the volume's back
++	(fuse_haiku_notify_entry()): tells the node monitor, as the volume does
++	for what is done through it, and forgets a removed entry. Only a folder
++	the volume has met is of concern: nobody watches another one.
++*/
++status_t
++FUSEVolume::NotifyEntryChanged(int what, const char* dirPath, const char* name)
++{
++	if (name == NULL || name[0] == '\0' || strcmp(name, ".") == 0
++		|| strcmp(name, "..") == 0)
++		RETURN_ERROR(B_BAD_VALUE);
++
++	// find the folder among the entries the volume knows
++	AutoLocker<Locker> locker(fLock);
++	FUSENode* dir = fRootNode;
++	char component[B_FILE_NAME_LENGTH];
++	const char* next = dirPath != NULL ? dirPath : "";
++	while (*next == '/')
++		next++;
++	while (*next != '\0') {
++		const char* end = strchr(next, '/');
++		size_t length = end != NULL ? (size_t)(end - next) : strlen(next);
++		if (length >= sizeof(component))
++			return B_NAME_TOO_LONG;
++		memcpy(component, next, length);
++		component[length] = '\0';
++		FUSEEntry* entry = fEntries.Lookup(FUSEEntryRef(dir->id, component));
++		if (entry == NULL || !S_ISDIR(entry->node->type))
++			return B_OK;
++		dir = entry->node;
++		next += length;
++		while (*next == '/')
++			next++;
++	}
++	dir->refCount++;
++		// kept while the volume is unlocked
++	locker.Unlock();
++
++	switch (what) {
++		case FUSE_HAIKU_ENTRY_CREATED:
++		{
++			NodeReadLocker nodeLocker(this, dir, false);
++			if (nodeLocker.Status() != B_OK)
++				break;
++			// one the volume knows was not news to anybody
++			locker.Lock();
++			bool known = fEntries.Lookup(FUSEEntryRef(dir->id, name)) != NULL;
++			locker.Unlock();
++			ino_t nodeID;
++			if (!known && _GetNodeID(dir, name, &nodeID)) {
++				UserlandFS::KernelEmu::notify_listener(B_ENTRY_CREATED, 0, fID,
++					0, dir->id, nodeID, NULL, name);
++			}
++			break;
++		}
++		case FUSE_HAIKU_ENTRY_REMOVED:
++		{
++			NodeWriteLocker nodeLocker(this, dir, false);
++			if (nodeLocker.Status() != B_OK)
++				break;
++			locker.Lock();
++			FUSEEntry* entry = fEntries.Lookup(FUSEEntryRef(dir->id, name));
++			if (entry == NULL) {
++				locker.Unlock();
++				break;
++			}
++			ino_t nodeID = entry->node->id;
++			_RemoveEntry(entry);
++			locker.Unlock();
++			UserlandFS::KernelEmu::notify_listener(B_ENTRY_REMOVED, 0, fID, 0,
++				dir->id, nodeID, NULL, name);
++			break;
++		}
++		case FUSE_HAIKU_ENTRY_CHANGED:
++		{
++			locker.Lock();
++			FUSEEntry* entry = fEntries.Lookup(FUSEEntryRef(dir->id, name));
++			ino_t nodeID = entry != NULL ? entry->node->id : -1;
++			locker.Unlock();
++			if (entry != NULL) {
++				UserlandFS::KernelEmu::notify_listener(B_STAT_CHANGED,
++					B_STAT_SIZE | B_STAT_MODIFICATION_TIME, fID, 0, 0, nodeID,
++					NULL, NULL);
++			}
++			break;
++		}
++	}
++
++	locker.Lock();
++	_PutNode(dir);
++	return B_OK;
++}
++
++
+ status_t
+ FUSEVolume::Sync()
+ {
+@@ -3654,3 +3765,17 @@ FUSEVolume::_InternalIO(FUSENode* node, FileCookie* cookie, const char* path,
+ 	length = fuseError;
+ 	return B_OK;
+ }
++
++
++// #pragma mark - Haiku extension
++
++
++int
++fuse_haiku_notify_entry(int what, const char* dir, const char* name)
++{
++	pthread_mutex_lock(&sNotifyLock);
++	status_t error = sNotifyVolume != NULL
++		? sNotifyVolume->NotifyEntryChanged(what, dir, name) : B_NO_INIT;
++	pthread_mutex_unlock(&sNotifyLock);
++	return error == B_OK ? 0 : error;
++}
+diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
+index b8122529..b8b6af11 100644
+--- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
++++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
+@@ -36,6 +36,8 @@ public:
+ 	virtual	status_t			Mount(const char* device, uint32 flags,
+ 									const char* parameters, ino_t* rootID);
+ 	virtual	status_t			Unmount();
++			status_t			NotifyEntryChanged(int what,
++									const char* dirPath, const char* name);
+ 	virtual	status_t			Sync();
+ 	virtual	status_t			ReadFSInfo(fs_info* info);
+ 

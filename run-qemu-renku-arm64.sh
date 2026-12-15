@@ -1368,10 +1368,14 @@ boot_watchdog() {
 panic_watchdog() {
 	local pid="$1"
 	trap '' HUP INT
+	# (Only the kernel's: an application that crashes -- "debug_server:
+	# Thread N of <app> entered the debugger" -- gets RenkuOS's own crash
+	# dialog and leaves the rest running; quitting QEMU for it threw the
+	# whole session away, unsaved.)
 	while alive "$pid"; do
 		if [ -f "$SERIAL" ] && tail -c 4096 "$SERIAL" 2>/dev/null \
-				| grep -qE 'PANIC:|^kdebug>|entered the debugger'; then
-			echo "PANIC: the guest crashed (kernel panic or a team's debug_server catching it) -- the serial log shows it, not QEMU hanging. Quitting cleanly instead of leaving an unresponsive window; if this was a kernel panic, the disk this VM boots from is likely corrupted (see AGENTS.md's \"Shut the guest down properly\" note) and may need reinstalling." >&2
+				| grep -v '^debug_server: ' | grep -qE 'PANIC:|^kdebug>|entered the debugger'; then
+			echo "PANIC: the guest's kernel crashed -- the serial log shows it, not QEMU hanging. Quitting cleanly instead of leaving an unresponsive window; the disk this VM boots from may be corrupted (see AGENTS.md's \"Shut the guest down properly\" note) and may need reinstalling." >&2
 			qmp quit
 			touch "$PANIC_MARKER"
 			return

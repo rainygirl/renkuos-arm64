@@ -17,6 +17,13 @@
 #   CREATE p mode | MKDIR p mode | UNLINK p | RMDIR p | RENAME p to |
 #   TRUNCATE p size | UTIME p mtime | CHMOD p mode    OK
 #   STATFS                   OK <block size> <blocks> <free blocks>
+#   EVENTS                   OK, and the connection is one for changes from
+#                            then on: the guest names folders it shows with
+#                            "WATCH p" (no answer), and gets a line
+#                            "CREATED|REMOVED|CHANGED <TAB> p <TAB> name" for
+#                            each entry of them that changed on the Mac; the
+#                            folders are looked at once a second, the 64
+#                            named last
 #
 # An error is "ERR <errno name>". Nothing outside the folder is reachable: no
 # "." or ".." in a path, and a symbolic link that leads out of the folder
@@ -28,6 +35,7 @@ use Cwd qw(realpath);
 use Errno;
 use Fcntl qw(O_WRONLY O_RDWR O_CREAT O_EXCL SEEK_SET);
 use POSIX ();
+use Time::HiRes ();
 use Unicode::Normalize qw(NFC);
 
 my $root = realpath($ARGV[0] // "") or exit 1;
@@ -286,6 +294,79 @@ my %requests = (
 		answer("OK\t1024\t$fields[1]\t$fields[3]");
 	},
 );
+
+# The listing of a folder, as LIST shows it: name -> "type size mtime".
+sub listing_of {
+	my ($path) = @_;
+	my %entries;
+	opendir(my $dir, $path) or return undef;
+	while (defined(my $entry = readdir $dir)) {
+		next unless shown($entry);
+		my $full = "$path/$entry";
+		next if -l $full && !inside(realpath($full));
+		my @fields = stat_fields($full) or next;
+		my $shownName = NFC(do { my $n = $entry; utf8::decode($n); $n });
+		utf8::encode($shownName);
+		$entries{$shownName} = join(" ", @fields[0 .. 2]);
+	}
+	closedir $dir;
+	return \%entries;
+}
+
+sub watch_changes {
+	answer("OK");
+	my (%listings, @order);
+	my $in = "";
+	vec($in, fileno(STDIN), 1) = 1;
+	my $scanned = Time::HiRes::time();
+	while (1) {
+		# (what came with EVENTS is already in $buffered)
+		my $wait = $scanned + 1 - Time::HiRes::time();
+		my $ready = index($buffered, "\n") >= 0 ? 1
+			: $wait <= 0 ? 0 : select(my $readable = $in, undef, undef, $wait);
+		if ($ready > 0) {
+			if (index($buffered, "\n") < 0) {
+				my $got = sysread(STDIN, my $chunk, 65536);
+				exit 0 unless $got;
+				$buffered .= $chunk;
+			}
+			while ((my $end = index($buffered, "\n")) >= 0) {
+				my $line = substr($buffered, 0, $end);
+				substr($buffered, 0, $end + 1) = "";
+				$line =~ s/\r$//;
+				my ($request, $guestPath) = split /\t/, $line, -1;
+				next unless ($request // "") eq "WATCH" && defined $guestPath;
+				my $path = mac_path($guestPath, 1) // next;
+				@order = grep { $_ ne $guestPath } @order;
+				push @order, $guestPath;
+				# (named again: what it held is what it is compared with)
+				$listings{$guestPath} //= [$path, listing_of($path) // {}];
+				delete $listings{shift @order} while @order > 64;
+			}
+			next;
+		}
+		$scanned = Time::HiRes::time();
+		for my $guestPath (@order) {
+			my ($path, $old) = @{$listings{$guestPath}};
+			my $new = listing_of($path) // {};
+			my $out = "";
+			for my $entry (keys %$new) {
+				my $kind = !exists $old->{$entry} ? "CREATED"
+					: $old->{$entry} ne $new->{$entry} ? "CHANGED" : next;
+				$out .= "$kind\t$guestPath\t" . escape($entry) . "\n";
+			}
+			for my $entry (keys %$old) {
+				$out .= "REMOVED\t$guestPath\t" . escape($entry) . "\n"
+					unless exists $new->{$entry};
+			}
+			$listings{$guestPath}[1] = $new;
+			next unless length $out;
+			chop $out;
+			answer($out);
+		}
+	}
+}
+$requests{EVENTS} = \&watch_changes;
 
 while (defined(my $line = read_line())) {
 	$line =~ s/\r$//;

@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0065
+### Beyond audio: 0005-0066
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -129,6 +129,7 @@ in the image rather than worked around in it:
 | `0063-virtio-gpu-damage-updates` | `virtio_gpu`'s update thread sent the whole screen to the host 50 times a second whether anything changed or not (at 2560x1664, 850 MB a second for an idle desktop). Two ioctls put it in damage mode: app_server's `AccelerantHWInterface` passes on each rectangle it changes in the front buffer (`HWInterface::_CopyToFront`), and only their union is sent, at most 50 times a second, with the whole screen every 2 s whatever happens. While a `BDirectWindow` or `BWindowScreen` draws to the screen itself the whole screen is sent as before. |
 | `0064-mac-folder-volume` | A folder of the Mac as the volume `/Mac`. Haiku has no virtio-9p or virtiofs driver, and its NFS clients would need an NFS server on the Mac, which macOS runs only as root; `renku_macfs`, a userlandfs FUSE add-on, speaks a small line protocol to 10.0.2.100:2284 instead, where the launcher's guestfwd starts `tools/mac-folder.pl`, confined to the folder, for each connection. `userland_fs` is added to the minimum arm64 image and repository; `renku-mac-folder`, a login job, mounts it. |
 | `0065-renku-clipboard` | RenkuOS's clipboard and the Mac's are one. QEMU's cocoa display has no clipboard support and Haiku no virtio-console, so `renku_clipboard`, a background app started at login, listens on port 2285 (peers 10.0.2.2 and 127.0.0.1 only), where the launcher forwards a port of the Mac's 127.0.0.1 and the qemu-notch dylib is the other end. Text, styled text (BTextView's text_run_array to and from RTF, through the RTF translator's own parser) and pictures (PNG, with an archived BBitmap as ShowImage puts them) go both ways; a change here is sent as it happens (B_CLIPBOARD_CHANGED). `--copy`/`--paste` are pbcopy/pbpaste. |
+| `0066-mac-folder-follows-mac` | What changes in the Mac's folder reaches Tracker at once. libuserlandfs_fuse gains `fuse_haiku_notify_entry()`, a Haiku extension through which a FUSE file system tells the node monitor of an entry created, removed or changed behind its back (`FUSEVolume::NotifyEntryChanged()`); `renku_macfs` hears of them on a connection of its own (`EVENTS`/`WATCH`, `tools/mac-folder.pl` looking at the folders it listed once a second). Also up to four request connections, a 60 s limit on an answer, and 1 MB read ahead for small reads. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

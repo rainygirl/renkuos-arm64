@@ -254,7 +254,8 @@ The other way round from the shared folder: a folder of the Mac is a volume
 of RenkuOS (`0064`), on its Desktop as **Mac** and at `/Mac` -- `~/RenkuOS`,
 made on the first start, or the folder `RENKU_MAC_FOLDER` names (the volume
 then takes its name). Files put there on either side show up on the other
-within a couple of seconds. Only RenkuOS reaches it, and only that folder:
+within a couple of seconds, in RenkuOS's open folder windows too, without
+opening them again (`0066`). Only RenkuOS reaches it, and only that folder:
 links in it that lead out of it are not followed. `RENKU_MAC_FOLDER=0`
 turns it off.
 
