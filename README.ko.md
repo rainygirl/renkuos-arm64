@@ -391,6 +391,19 @@ Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 
 그 사본을 씁니다. 매일 도는 워크플로(`.github/workflows/deps.yml`,
 `tools/build-deps.py`)는 원본도 사본도 없는 패키지가 생기면 실패합니다.
 
+이 포트의 자체 패키지(R AppMarket, 이미지 트랜슬레이터, 한국어 입력기, R
+Chromium)는 RENKU Apps에 배포되어 있습니다. 고정한 버전이 아직 배포 중이면
+RENKU Apps가 배포하는 바로 그 파일을, 서명된 `SHA256SUMS`로 확인해서 이미지에
+넣습니다(`0065`, `tools/pkgman-packages.sh`). 더는 배포하지 않는 버전만
+`arm64-patch/packages`에서 가져옵니다. 빌드의 마지막 단계는 ISO에 든 패키지
+중 서명된 목록에 있는 것을 모두 확인하고, 하나라도 다르면 실패합니다
+(`RENKU_ALLOW_PACKAGE_MISMATCH=1`이면 그래도 끝까지 진행합니다). 같은 확인을
+어떤 ISO에든 돌릴 수 있습니다.
+
+```sh
+tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # 맥에서는 haiku-builder 컨테이너 안에서
+```
+
 ## SSH
 
 `sshd`가 부팅 시 실행됩니다. 스크립트가 이미 호스트 포트를 연결해뒀습니다:

@@ -53,6 +53,11 @@
 #                        0041's post-install job to fetch. Default: 0 (the
 #                        USB install variant).
 #   JOBS                 Parallelism inside the container. Default: nproc.
+#   RENKU_ALLOW_PACKAGE_MISMATCH=1
+#                        Finish even if a package on the image that RENKU
+#                        Apps (pkgman.rainygirl.com/arm64) publishes is not
+#                        the file its signed SHA256SUMS lists. Default: the
+#                        build fails (see "Checking the image's packages").
 #
 # Requirements on the Mac:
 #   - Docker Desktop, with Settings > General > "Use Virtualization
@@ -82,6 +87,7 @@ HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-ba4356ca6dd0fb38fdee2cae164bd33be7b67a
 BUILDTOOLS_GIT_REF="${BUILDTOOLS_GIT_REF:-33d46bf5c300bd34cd07c596431e4545c754ac03}"
 SKIP_CROSS_TOOLS="${SKIP_CROSS_TOOLS:-0}"
 RENKU_LIVE_BUILD="${RENKU_LIVE_BUILD:-0}"
+RENKU_ALLOW_PACKAGE_MISMATCH="${RENKU_ALLOW_PACKAGE_MISMATCH:-0}"
 JOBS="${JOBS:-}"
 
 log() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -144,6 +150,7 @@ log "Copying arm64-patch/ into the container"
 # ---------------------------------------------------------------------------
 "$DOCKER" exec "$CONTAINER_NAME" rm -rf /root/arm64-patch
 "$DOCKER" cp "$SCRIPT_DIR/arm64-patch" "$CONTAINER_NAME:/root/arm64-patch"
+"$DOCKER" cp "$SCRIPT_DIR/tools/pkgman-packages.sh" "$CONTAINER_NAME:/root/pkgman-packages.sh"
 
 # ---------------------------------------------------------------------------
 log "Running the build inside the container (this is the slow part)"
@@ -154,10 +161,12 @@ BUILD_SHELL=("$DOCKER" exec -i
 	-e BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF"
 	-e SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS"
 	-e RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD"
+	-e RENKU_ALLOW_PACKAGE_MISMATCH="$RENKU_ALLOW_PACKAGE_MISMATCH"
 	-e JOBS="$JOBS"
 	-e WORK_DIR="$WORK_IN_CONTAINER"
 	-e OUTPUT_ISO="$ISO_IN_CONTAINER"
 	-e PATCH_DIR=/root/arm64-patch
+	-e PKGMAN_TOOL=/root/pkgman-packages.sh
 	"$CONTAINER_NAME" bash -s)
 else
 # ---------------------------------------------------------------------------
@@ -170,10 +179,12 @@ BUILD_SHELL=(env
 	BUILDTOOLS_GIT_REF="$BUILDTOOLS_GIT_REF"
 	SKIP_CROSS_TOOLS="$SKIP_CROSS_TOOLS"
 	RENKU_LIVE_BUILD="$RENKU_LIVE_BUILD"
+	RENKU_ALLOW_PACKAGE_MISMATCH="$RENKU_ALLOW_PACKAGE_MISMATCH"
 	JOBS="$JOBS"
 	WORK_DIR="${RENKU_WORK_DIR:-$HOME/renku-arm64-work}"
 	OUTPUT_ISO="$OUTPUT_ISO"
 	PATCH_DIR="$SCRIPT_DIR/arm64-patch"
+	PKGMAN_TOOL="$SCRIPT_DIR/tools/pkgman-packages.sh"
 	bash -s)
 fi
 "${BUILD_SHELL[@]}" <<'INSIDE_CONTAINER'
@@ -263,7 +274,6 @@ done
 
 GEN="$WORK_DIR/generated.arm64"
 mkdir -p "$GEN/download"
-cp -f "$PATCH_DIR"/packages/*.hpkg "$GEN/download/"
 
 # Every package below comes from someone else's server, which keeps only
 # what it publishes now. Each is listed in $EXTERNAL_LIST (name, SHA-256,
@@ -282,14 +292,54 @@ fetch_external() {  # <url> <file>: from its server, else from the copies
 	name="$(basename "$2")"
 	curl -fsSL --retry 5 -o "$2" "$DEPS_MIRROR/${name//\~/.}"	# GitHub's "~" -> "."
 }
-log "Staged $(ls "$PATCH_DIR"/packages/*.hpkg | wc -l | tr -d ' ') packages into download/"
+
+# ---------------------------------------------------------------------------
+log "Taking this port's own packages from RENKU Apps where it publishes them"
+# ---------------------------------------------------------------------------
+# arm64-patch/packages (and R Chromium, for the live image) are published in
+# RENKU Apps. One whose pinned version the signed SHA256SUMS lists goes on the
+# image as that very file, downloaded and checked by tools/pkgman-packages.sh,
+# through RENKU_PKGMAN_DIR (0065) -- not the committed copy, which is
+# re-vendored for the local repository and so is not the file pkgman and
+# verify-repo.sh know under that name (release 2026.12.15.1 shipped such a
+# renku_imagetranslators). It is kept out of download/, so the local
+# repository has no copy of its own. Only a pinned version RENKU Apps no
+# longer publishes is staged from arm64-patch/packages as before.
+PKGMAN_URL="${RENKU_PKGMAN_URL:-https://pkgman.rainygirl.com/arm64}"
+PKGMAN_CACHE="$WORK_DIR/pkgman-cache"
+PKGMAN_DIR="$GEN/renku-pkgman"
+rm -rf "$PKGMAN_DIR"
+mkdir -p "$PKGMAN_DIR"
+bash "$PKGMAN_TOOL" sums "$PKGMAN_CACHE" || die "no signed SHA256SUMS from $PKGMAN_URL"
+# the version 0042 puts in the repository list, so the two cannot differ
+RCHROMIUM_HPKG="$(grep -oE 'rchromium-[0-9][^[:space:]]*' haiku/build/jam/repositories/HaikuPorts/arm64 | head -1)-arm64.hpkg"
+[ "$RCHROMIUM_HPKG" != "-arm64.hpkg" ] || die "no rchromium version in the arm64 repository list (0042)"
+OWN_PACKAGES=()
+for f in "$PATCH_DIR"/packages/*.hpkg; do OWN_PACKAGES+=("$(basename "$f")"); done
+[ "$RENKU_LIVE_BUILD" = "1" ] && OWN_PACKAGES+=("$RCHROMIUM_HPKG")
+PKGMAN_PLAN="$(bash "$PKGMAN_TOOL" fetch "$PKGMAN_CACHE/SHA256SUMS" "$PKGMAN_CACHE" "${OWN_PACKAGES[@]}")" \
+	|| die "could not get the packages RENKU Apps publishes (see above)"
+PKGMAN_PUBLISHED=""
+while IFS=$'\t' read -r how f; do
+	case "$how" in
+	pkgman)
+		cp -f "$PKGMAN_CACHE/$f" "$PKGMAN_DIR/"
+		rm -f "$GEN/download/$f"	# a re-vendored copy from an earlier build
+		PKGMAN_PUBLISHED="$PKGMAN_PUBLISHED $f" ;;
+	local)
+		[ ! -f "$PATCH_DIR/packages/$f" ] || cp -f "$PATCH_DIR/packages/$f" "$GEN/download/" ;;
+	esac
+done <<<"$PKGMAN_PLAN"
+echo "as published in RENKU Apps:${PKGMAN_PUBLISHED:- none}"
+echo "(jam says \"not available!\" for these: the local repository has no copy, on purpose)"
 
 # ---------------------------------------------------------------------------
 log "Staging generic bootstrap packages HaikuPorts doesn't mirror after HAIKU_NO_DOWNLOADS"
 # ---------------------------------------------------------------------------
 # download/ needs every package the (now patched) repository file declares,
-# not just arm64-patch's own (those were just staged above). The rest --
-# plain upstream bootstrap packages like freetype, ncurses6, gcc -- are
+# not just arm64-patch's own (those were just staged above, or are in
+# RENKU_PKGMAN_DIR instead, and must not come back here). The rest -- plain
+# upstream bootstrap packages like freetype, ncurses6, gcc -- are
 # expected to already be sitting in download/ from some earlier build, since
 # nothing commits them to this repo (they're generic, not this port's own).
 # A fresh container or a fresh machine won't have them, and HAIKU_NO_DOWNLOADS=1
@@ -299,7 +349,7 @@ log "Staging generic bootstrap packages HaikuPorts doesn't mirror after HAIKU_NO
 # stages later. Haiku's CDN hosts them under $PRISTINE_REPO_SHA256, the
 # repository file's own checksum from before patching (see above) -- that's
 # the checksum they were actually published under.
-python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" "$PATCH_DIR/packages" "$DEPS_MIRROR" "$EXTERNAL_LIST" <<'PYEOF'
+python3 - "$GEN/download" "$PRISTINE_REPO_SHA256" "$PATCH_DIR/packages" "$DEPS_MIRROR" "$EXTERNAL_LIST" "$PKGMAN_PUBLISHED" <<'PYEOF'
 import hashlib, re, subprocess, sys, urllib.request, urllib.error
 from pathlib import Path
 
@@ -310,6 +360,8 @@ own_packages = {p.name for p in Path(sys.argv[3]).glob("*.hpkg")}
 # install build must not find the original (vendor RENKU) in download/.
 staged_elsewhere = {"rchromium"}
 mirror, external_list = sys.argv[4], Path(sys.argv[5])
+# on the image as published in RENKU Apps (RENKU_PKGMAN_DIR), not from here
+as_published = set(sys.argv[6].split())
 repo_file = Path("haiku/build/jam/repositories/HaikuPorts/arm64")
 # Comments stripped first, on the whole file -- some of them contain a ';'
 # of their own (prose, not jam syntax), and finding the rule's terminating
@@ -376,6 +428,8 @@ for entry, arch in wanted:
 	if name in staged_elsewhere:
 		continue
 	filename = f"{name}-{version}-{arch}.hpkg"
+	if filename in as_published:
+		continue
 	path = download_dir / filename
 	if path.exists() and is_hpkg(path):
 		continue
@@ -434,7 +488,8 @@ with open(external_list, "a") as out:
 		name, version = entry.split("-", 1)
 		filename = f"{name}-{version}-{arch}.hpkg"
 		path = download_dir / filename
-		if name in staged_elsewhere or filename in own_packages or not path.exists():
+		if (name in staged_elsewhere or filename in own_packages
+				or filename in as_published or not path.exists()):
 			continue
 		digest = hashlib.sha256(path.read_bytes()).hexdigest()
 		out.write(f"{filename}\t{digest}\t{base}/{filename}\t{path}\n")
@@ -481,7 +536,12 @@ else
 		--distro-compatibility compatible --use-gcc-pipe -j"$JOBS" )
 fi
 
-if [ "$RENKU_LIVE_BUILD" = "1" ]; then
+if [ "$RENKU_LIVE_BUILD" = "1" ] && [[ " $PKGMAN_PUBLISHED " == *" $RCHROMIUM_HPKG "* ]]; then
+	# published at the pinned version: on the image as is, through
+	# RENKU_PKGMAN_DIR (see above); no re-vendoring
+	rm -f "$GEN/download/$RCHROMIUM_HPKG"
+	external_package "$PKGMAN_DIR/$RCHROMIUM_HPKG" "$PKGMAN_URL/packages/$RCHROMIUM_HPKG"
+elif [ "$RENKU_LIVE_BUILD" = "1" ]; then
 # ---------------------------------------------------------------------------
 log "Staging R Chromium for the live image (0042)"
 # ---------------------------------------------------------------------------
@@ -500,9 +560,6 @@ log "Staging R Chromium for the live image (0042)"
 	PACKAGE_TOOL="$(find "$GEN/objects" -type f -name package -path '*tools/package/package' 2>/dev/null | head -1)"
 	[ -n "$PACKAGE_TOOL" ] || die "host package tool not found after building <build>package"
 
-	# the version 0042 puts in the repository list, so the two cannot differ
-	RCHROMIUM_HPKG="$(grep -oE 'rchromium-[0-9][^[:space:]]*' haiku/build/jam/repositories/HaikuPorts/arm64 | head -1)-arm64.hpkg"
-	[ "$RCHROMIUM_HPKG" != "-arm64.hpkg" ] || die "no rchromium version in the arm64 repository list (0042)"
 	RCHROMIUM_URL="https://pkgman.rainygirl.com/arm64/packages/$RCHROMIUM_HPKG"
 	mkdir -p "$WORK_DIR/external"
 	fetch_external "$RCHROMIUM_URL" "$WORK_DIR/external/$RCHROMIUM_HPKG" \
@@ -535,7 +592,7 @@ log "Building the ISO (jam @minimum-anyboot) -- this is the slow part"
 # "failed to open ISO file".
 export HAIKU_NO_DOWNLOADS=1
 ( cd "$GEN" && "$JAM" -q -j"$JOBS" haiku-boot-cd )
-( cd "$GEN" && "$JAM" -q -j"$JOBS" -sRENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" '@minimum-anyboot' )
+( cd "$GEN" && "$JAM" -q -j"$JOBS" -sRENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" -sRENKU_PKGMAN_DIR="$PKGMAN_DIR" '@minimum-anyboot' )
 
 SRC_ISO="$GEN/haiku-minimum-anyboot.iso"
 [ -f "$SRC_ISO" ] || die "expected ISO not found at $SRC_ISO"
@@ -569,9 +626,22 @@ if ! esp_loader_ok "$SRC_ISO"; then
 	log "EFI system partition is stale -- rebuilding it"
 	rm -f "$GEN/objects/haiku/arm64/release/efi/system/boot/esp.image" "$SRC_ISO"
 	( cd "$GEN" && "$JAM" -q -j"$JOBS" haiku-boot-cd )
-	( cd "$GEN" && "$JAM" -q -j"$JOBS" -sRENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" '@minimum-anyboot' )
+	( cd "$GEN" && "$JAM" -q -j"$JOBS" -sRENKU_LIVE_BUILD="$RENKU_LIVE_BUILD" -sRENKU_PKGMAN_DIR="$PKGMAN_DIR" '@minimum-anyboot' )
 	esp_loader_ok "$SRC_ISO" || die "BOOTAA64.EFI in the ISO does not match haiku_loader.efi"
 fi
+
+# ---------------------------------------------------------------------------
+log "Checking the image's packages against RENKU Apps' signed SHA256SUMS"
+# ---------------------------------------------------------------------------
+# Every package on the image whose file name the signed list has must be that
+# very file -- whichever way it got there. Fails the build otherwise, unless
+# RENKU_ALLOW_PACKAGE_MISMATCH=1.
+BFS_SHELL="$(find "$GEN/objects" -path '*/tools/bfs_shell/bfs_shell' -type f 2>/dev/null | head -1)"
+[ -n "$BFS_SHELL" ] || ( cd "$GEN" && "$JAM" -q '<build>bfs_shell' )
+BFS_SHELL="$(find "$GEN/objects" -path '*/tools/bfs_shell/bfs_shell' -type f 2>/dev/null | head -1)"
+bash "$PKGMAN_TOOL" check-iso "$SRC_ISO" "$BFS_SHELL" \
+	|| die "$SRC_ISO is not copied out: its packages do not match RENKU Apps (see above)"
+
 mkdir -p "$(dirname "$OUTPUT_ISO")"
 cp "$SRC_ISO" "$OUTPUT_ISO"
 log "Built: $OUTPUT_ISO ($(du -h "$OUTPUT_ISO" | cut -f1))"

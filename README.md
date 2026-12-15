@@ -422,6 +422,20 @@ ISO keeps a copy of each in this repository's `build-deps` prerelease, which
 the build falls back to, and a daily workflow (`.github/workflows/deps.yml`,
 `tools/build-deps.py`) fails if one is gone from its server with no copy.
 
+This port's own packages (R AppMarket, the image translators, the Korean
+input method, R Chromium) are published in RENKU Apps. One whose pinned
+version is still published there goes on the image as the file RENKU Apps
+publishes, checked against its signed `SHA256SUMS` (`0065`,
+`tools/pkgman-packages.sh`); only a version it no longer publishes comes
+from `arm64-patch/packages`. The build's last step checks every package
+on the ISO that the signed list names, and fails if one differs
+(`RENKU_ALLOW_PACKAGE_MISMATCH=1` lets it finish anyway). The same check
+runs on any ISO:
+
+```sh
+tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # on the Mac, in the haiku-builder container
+```
+
 ## SSH
 
 `sshd` starts at boot. The script already forwards a host port to it:

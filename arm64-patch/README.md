@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0064
+### Beyond audio: 0005-0065
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -128,6 +128,7 @@ in the image rather than worked around in it:
 | `0062-drop-into-folder-window` | Files dragged from the Mac onto QEMU's window went to the Desktop wherever they were dropped. `renku_drop` (a background app started at login) watches `~/config/cache/renku-drops`, where the launcher's dylib uploads what was dropped through `renku_webdavd` and then a request: where on the screen it was dropped. The window in front there (app_server's own window order) is looked up in Tracker by its frame, and the files are moved into the folder it shows -- the Desktop when it is no folder window. |
 | `0063-virtio-gpu-damage-updates` | `virtio_gpu`'s update thread sent the whole screen to the host 50 times a second whether anything changed or not (at 2560x1664, 850 MB a second for an idle desktop). Two ioctls put it in damage mode: app_server's `AccelerantHWInterface` passes on each rectangle it changes in the front buffer (`HWInterface::_CopyToFront`), and only their union is sent, at most 50 times a second, with the whole screen every 2 s whatever happens. While a `BDirectWindow` or `BWindowScreen` draws to the screen itself the whole screen is sent as before. |
 | `0064-mac-folder-volume` | A folder of the Mac as the volume `/Mac`. Haiku has no virtio-9p or virtiofs driver, and its NFS clients would need an NFS server on the Mac, which macOS runs only as root; `renku_macfs`, a userlandfs FUSE add-on, speaks a small line protocol to 10.0.2.100:2284 instead, where the launcher's guestfwd starts `tools/mac-folder.pl`, confined to the folder, for each connection. `userland_fs` is added to the minimum arm64 image and repository; `renku-mac-folder`, a login job, mounts it. |
+| `0065-pkgman-packages-as-published` | The packages of this port that RENKU Apps (pkgman.rainygirl.com/arm64) publishes at the pinned version go on the image as the very files it publishes: `AddPackageFilesToHaikuImage` on what `RENKU_PKGMAN_DIR` holds, where `build-renku-arm64-iso.sh` puts them after checking them against the signed `SHA256SUMS`. Through the local HaikuPorts repository they had to be re-vendored to "Haiku Project" (0020, 0042), which changes their SHA-256: release 2026.12.15.1's `renku_imagetranslators-1.0.0-1` was not the file of that name in RENKU Apps, and `verify-repo.sh` failed on it. The build's last step now checks every such package on the ISO and fails on a mismatch unless `RENKU_ALLOW_PACKAGE_MISMATCH=1`. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

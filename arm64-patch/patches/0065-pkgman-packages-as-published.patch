@@ -1,0 +1,50 @@
+Subject: [PATCH] minimum arm64: put RENKU Apps packages on the image as published
+
+The image's renku_imagetranslators-1.0.0-1-arm64.hpkg was not the file
+RENKU Apps (pkgman.rainygirl.com/arm64) publishes under that name: it
+was the copy committed in arm64-patch/packages, re-vendored to "Haiku
+Project" because this build's local HaikuPorts repository refuses any
+other vendor (package_repo, see 0020 and 0042). Same binaries, different
+.PackageInfo, so a different SHA-256 from the one the signed SHA256SUMS
+lists, and verify-repo.sh failed on every image built that way.
+
+This adds the packages build-renku-arm64-iso.sh downloads from RENKU Apps
+(those whose pinned version is published there), checked against the
+signed SHA256SUMS, as files: AddPackageFilesToHaikuImage on whatever
+RENKU_PKGMAN_DIR, a jam variable the script passes with -s, holds. They
+never enter the local repository, so their vendor does not matter and
+nothing re-packs them. The script also keeps them out of download/, so
+the AddHaikuImageSystemPackages lines of 0020, 0022, 0042 and 0055 find
+no copy of their own there ("not available!", as for any package with no
+file under HAIKU_NO_DOWNLOADS=1) and the package is not on the image
+twice. A pinned version RENKU Apps no longer publishes goes the old way.
+
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -326,6 +326,25 @@
+ 					renku_imagetranslators
+ 					;
+ 			}
++
++			# Packages published in RENKU Apps (pkgman.rainygirl.com/arm64),
++			# added as the very files that repository publishes, not through
++			# this build's local HaikuPorts repository: that one takes only
++			# vendor "Haiku Project", and a re-vendored copy differs, byte for
++			# byte, from what SHA256SUMS lists and verify-repo.sh checks.
++			# build-renku-arm64-iso.sh puts each one there whose pinned
++			# version is published, checked against the signed SHA256SUMS,
++			# in RENKU_PKGMAN_DIR, and leaves it out of download/ so the
++			# AddHaikuImageSystemPackages above find no copy of their own.
++			if $(TARGET_PACKAGING_ARCH) = arm64 && $(RENKU_PKGMAN_DIR) {
++				local renkuAppsPackages
++					= [ Glob $(RENKU_PKGMAN_DIR) : *.hpkg ] ;
++				renkuAppsPackages
++					= $(renkuAppsPackages:BSG=renku-apps-package) ;
++				SEARCH on $(renkuAppsPackages) = $(RENKU_PKGMAN_DIR) ;
++				AddPackageFilesToHaikuImage system packages
++					: $(renkuAppsPackages) ;
++			}
+ 		}
+ 
+ 		case "test-*" : {

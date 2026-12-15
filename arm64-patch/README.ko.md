@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0064
+### 오디오 너머: 0005-0065
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -125,6 +125,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0062-drop-into-folder-window` | 맥에서 QEMU 창으로 끌어다 놓은 파일은 어디에 놓든 바탕화면으로 갔습니다. `renku_drop`(로그인 때 시작하는 백그라운드 앱)이 `~/config/cache/renku-drops`를 지켜보고, 실행기의 dylib은 놓은 것을 `renku_webdavd`로 올린 뒤 화면의 어디에 놓았는지 요청을 남깁니다. 그 자리 맨 앞 창(app_server의 창 순서)을 Tracker에서 창 위치로 찾고, 그 창이 보여주는 폴더로 파일을 옮깁니다. 폴더 창이 아니면 바탕화면입니다. |
 | `0063-virtio-gpu-damage-updates` | `virtio_gpu`의 업데이트 스레드가 바뀐 것이 있든 없든 초당 50번 화면 전체를 호스트로 보냈습니다(2560x1664에서 가만히 있는 데스크톱에 초당 850 MB). ioctl 두 개로 damage 모드를 켭니다. app_server의 `AccelerantHWInterface`가 프런트 버퍼에서 바꾼 사각형(`HWInterface::_CopyToFront`)을 넘기고, 그 합집합만 초당 최대 50번 보내며, 무슨 일이 있어도 2초마다 화면 전체를 보냅니다. `BDirectWindow`나 `BWindowScreen`이 화면에 직접 그리는 동안은 예전처럼 화면 전체를 보냅니다. |
 | `0064-mac-folder-volume` | 맥의 폴더를 `/Mac` 볼륨으로. Haiku에는 virtio-9p나 virtiofs 드라이버가 없고, NFS 클라이언트는 맥에 NFS 서버가 필요한데 macOS는 그것을 root로만 띄웁니다. 대신 userlandfs FUSE 애드온 `renku_macfs`가 10.0.2.100:2284로 간단한 줄 단위 프로토콜을 쓰고, 실행기의 guestfwd가 연결마다 그 폴더에 갇힌 `tools/mac-folder.pl`을 띄웁니다. `userland_fs`를 arm64 minimum 이미지와 저장소에 넣고, 로그인 작업 `renku-mac-folder`가 마운트합니다. |
+| `0065-pkgman-packages-as-published` | 이 포트의 패키지 중 RENKU Apps(pkgman.rainygirl.com/arm64)가 고정한 버전으로 배포하는 것은 배포된 바로 그 파일로 이미지에 들어갑니다. `build-renku-arm64-iso.sh`가 서명된 `SHA256SUMS`로 확인한 뒤 `RENKU_PKGMAN_DIR`에 두고, 0065가 그것을 `AddPackageFilesToHaikuImage`로 넣습니다. 로컬 HaikuPorts 저장소를 거치면 vendor를 "Haiku Project"로 바꿔야 해서(0020, 0042) SHA-256이 달라집니다. 릴리스 2026.12.15.1의 `renku_imagetranslators-1.0.0-1`은 RENKU Apps의 같은 이름 파일이 아니었고 `verify-repo.sh`가 실패했습니다. 빌드의 마지막 단계가 ISO의 그런 패키지를 모두 확인하고, `RENKU_ALLOW_PACKAGE_MISMATCH=1`이 아니면 다를 때 실패합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
