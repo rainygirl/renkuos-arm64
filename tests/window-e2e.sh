@@ -1,0 +1,351 @@
+#!/bin/bash
+#
+# Boots a live ISO in QEMU's window on a Mac -- the window, the dylib
+# (tools/qemu-notch) and all -- and does what a person would do with it,
+# through the dylib's test socket (QEMU_NOTCH_TEST, see qemu-notch.m):
+#
+#   - the window at rest: what QEMU marks as changed in its view, a second
+#     of an idle desktop, stays a small part of the screen (0063's damage
+#     rectangles), and QEMU's CPU time is reported;
+#   - a file dropped on a folder window lands in that folder (0062);
+#   - seamless (0067): RenkuOS's windows become the Mac's, the Deskbar and a
+#     folder window among them; each shows what the guest's screen shows
+#     there (compared with a QMP screendump); a new RenkuOS window gets a
+#     Mac window; a click on a window behind another gives it the focus,
+#     and the Mac's key window follows; leaving seamless puts QEMU's window
+#     back;
+#   - closing the window saves the session, and the next start picks it up;
+#     the power button then shuts the guest down.
+#
+#   tests/window-e2e.sh path/to/renku-arm64-live.iso
+#
+# Opens windows on the screen: only where that is wanted (CI's macOS
+# runners): set E2E_WINDOWS=1. TCG where the Mac offers no hypervisor (CI).
+# Environment: BOOT_TIMEOUT (default 900), E2E_DIR, RENKU_*.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ISO="${1:?usage: tests/window-e2e.sh path/to/renku-arm64-live.iso}"
+ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"
+[ "$(uname -s)" = Darwin ] || { echo "skip  QEMU's window is the Mac's: macOS only"; exit 0; }
+[ "${E2E_WINDOWS:-0}" = 1 ] || { echo "this opens QEMU windows on the screen; E2E_WINDOWS=1 to run it" >&2; exit 2; }
+BOOT_TIMEOUT="${BOOT_TIMEOUT:-900}"
+E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
+mkdir -p "$E2E_DIR"
+SOCKS="$(mktemp -d /tmp/rwe.XXXXXX)"	# unix sockets want short paths
+
+free_port() {
+	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+SHARE_PORT="$(free_port)"
+SSH_PORT="$(free_port)"
+SEAM_PORT="$(free_port)"
+SHARE_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+
+export RENKU_ISO="$ISO"
+export RENKU_DISK="$E2E_DIR/vm.img"
+export RENKU_QMP="$SOCKS/qmp" RENKU_SERIAL="$E2E_DIR/serial.log"
+export RENKU_SHARE=0 RENKU_SHARE_PORT="$SHARE_PORT" RENKU_SSH_PORT="$SSH_PORT"
+export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_SEAMLESS_PORT="$SEAM_PORT"
+export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
+export RENKU_PRINTERS=0 RENKU_TO_MAC=0 RENKU_MAC_FOLDER=0 RENKU_UPDATE=0 RENKU_SNAPSHOT=0
+export RENKU_NOTIFY_CMD=/usr/bin/true RENKU_REPORT_DIR="$E2E_DIR/reports"
+export RENKU_CLIPBOARD_PASTEBOARD="renku-window-e2e-$$"
+export RENKU_NOTCH_TEST="$SOCKS/notch"
+if [ "$(sysctl -n kern.hv_support 2>/dev/null || echo 0)" != 1 ]; then
+	TCG=1
+	ARGS=(--live --window --tcg)
+else
+	TCG=0
+	ARGS=(--live --window)
+fi
+OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
+SHARE="http://127.0.0.1:$SHARE_PORT/$SHARE_KEY/RenkuOS"
+
+KEY="$E2E_DIR/id_ed25519"
+rm -f "$KEY" "$KEY.pub"
+ssh-keygen -q -t ed25519 -N '' -C renku-window-e2e -f "$KEY"
+guest() {
+	ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+		-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@"
+}
+desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
+
+FAILED=0
+fail() { echo "FAIL  $*"; FAILED=1; }
+pass() { echo "ok    $*"; }
+note() { echo "      $*"; }
+
+wait_for() {	# $1 = seconds, rest = command
+	local limit="$1" start
+	shift
+	start=$(date +%s)
+	while [ $(( $(date +%s) - start )) -lt "$limit" ]; do
+		"$@" >/dev/null 2>&1 && return 0
+		sleep 2
+	done
+	return 1
+}
+
+# One command to the dylib's test socket; prints the answer (all its lines).
+notch() {
+	python3 -I - "$RENKU_NOTCH_TEST" "$*" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(60)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+f = s.makefile("rb")
+first = f.readline().decode().rstrip("\n")
+print(first)
+# "windows" says how many lines follow
+parts = first.split()
+if sys.argv[2] == "windows" and len(parts) > 1 and parts[0] == "ok":
+    for _ in range(int(parts[1])):
+        print(f.readline().decode().rstrip("\n"))
+PY
+}
+
+qmp() {	# $1 = command, $2 = screendump file
+	python3 -I - "$RENKU_QMP" "$@" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+s.connect(sys.argv[1])
+f = s.makefile("rw")
+f.readline()
+def send(obj):
+    f.write(json.dumps(obj) + "\n"); f.flush()
+    while True:
+        reply = json.loads(f.readline())
+        if "return" in reply or "error" in reply:
+            return reply
+send({"execute": "qmp_capabilities"})
+args = {"filename": sys.argv[3]} if sys.argv[2] == "screendump" else {}
+sys.exit(0 if "return" in send({"execute": sys.argv[2], "arguments": args}) else 1)
+PY
+}
+
+# What renku_windows says, straight from it: one snapshot, as lines
+# "<token> <focus> <l> <t> <r> <b> ..." (the first line is the header).
+guest_windows() {
+	python3 -I - "$SEAM_PORT" <<'PY'
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+f = s.makefile("rb")
+header = f.readline().decode()
+print(header.rstrip())
+for _ in range(int(header.split()[1])):
+    print(f.readline().decode().rstrip())
+PY
+}
+
+LAUNCHER=""
+BOOT=0
+start_guest() {
+	BOOT=$((BOOT + 1))
+	LOG="$E2E_DIR/launcher-$BOOT.log"
+	"$DIR/run-qemu-renku-arm64.sh" "${ARGS[@]}" >"$LOG" 2>&1 &
+	LAUNCHER=$!
+	local start
+	start=$(date +%s)
+	while [ $(( $(date +%s) - start )) -lt "$BOOT_TIMEOUT" ]; do
+		kill -0 "$LAUNCHER" 2>/dev/null || { fail "boot $BOOT: the launcher exited"; return 1; }
+		if curl -fs -m 3 -X OPTIONS -D - -o /dev/null "http://127.0.0.1:$SHARE_PORT/" 2>/dev/null \
+				| grep -qi '^DAV:'; then
+			pass "boot $BOOT: up after $(( $(date +%s) - start ))s"
+			return 0
+		fi
+		sleep 3
+	done
+	fail "boot $BOOT: the guest did not come up within ${BOOT_TIMEOUT}s"
+	return 1
+}
+
+wait_launcher() {	# $1 = seconds
+	local i
+	for i in $(seq 1 "$1"); do kill -0 "$LAUNCHER" 2>/dev/null || break; sleep 1; done
+	! kill -0 "$LAUNCHER" 2>/dev/null
+}
+
+COMPLETED=0
+finish() {
+	if [ -n "$LAUNCHER" ] && kill -0 "$LAUNCHER" 2>/dev/null; then
+		kill -TERM "$LAUNCHER" 2>/dev/null || true
+		wait_launcher 120 || kill -KILL "$LAUNCHER" 2>/dev/null || true
+	fi
+	[ "$COMPLETED" = 1 ] || [ "$FAILED" = 1 ] || { echo "FAIL  the test stopped before its end"; FAILED=1; }
+	echo
+	for f in "$E2E_DIR"/launcher-*.log; do
+		[ -f "$f" ] || continue
+		echo "--- $f"
+		cat "$f"
+	done
+	echo "--- serial log, last 40 lines"
+	tail -n 40 "$RENKU_SERIAL" 2>/dev/null || true
+	rm -rf "$SOCKS"
+	echo
+	echo "logs and pictures: $E2E_DIR"
+	[ "$FAILED" = 0 ] && echo "window e2e test passed" || echo "window e2e test FAILED"
+	exit "$FAILED"
+}
+trap finish EXIT
+
+# --- first boot, in a window --------------------------------------------------
+rm -f "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.vmstate" "$OVERLAY.vmstate.info"
+start_guest || exit 1
+curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
+curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null \
+	|| { fail "the share does not take this run's key"; exit 1; }
+wait_for 120 guest true || { fail "no ssh login"; exit 1; }
+wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
+[ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
+	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
+sleep 20
+
+# The window at rest: an idle desktop changes little (0063)
+read -r _ calls0 area0 view < <(notch damage)
+read -r _ user0 system0 < <(notch cpu)
+sleep 30
+read -r _ calls1 area1 _ < <(notch damage)
+read -r _ user1 system1 < <(notch cpu)
+share="$(python3 -c "print(round(($area1 - $area0) / 30 / max($view, 1), 3))")"
+cpu="$(python3 -c "print(round(($user1 + $system1 - $user0 - $system0) / 30 * 100))")"
+note "idle: $(( (calls1 - calls0) / 30 )) updates a second, $share of the screen a second; QEMU ${cpu}% of a core ($( [ "$TCG" = 1 ] && echo TCG || echo hvf))"
+if python3 -c "import sys; sys.exit(0 if $share < 0.5 else 1)"; then
+	pass "an idle desktop repaints little of the window ($share of the screen a second)"
+else
+	fail "an idle desktop repaints $share of the screen a second"
+fi
+
+# A file dropped on a folder window lands in that folder (0062)
+guest 'open /boot/home' || true
+home=""
+for _ in $(seq 1 20); do
+	home="$(guest_windows 2>/dev/null | awk 'NR > 1 && $2 == 1' | head -1)"
+	[ -n "$home" ] && break
+	sleep 2
+done
+read -r screen_w screen_h < <(guest_windows | head -1 | awk '{print $3, $4}')
+if [ -n "$home" ]; then
+	read -r _ _ l t r b _ <<<"$home"
+	x="$(python3 -c "print(($l + $r) / 2 / $screen_w)")"
+	y="$(python3 -c "print(($t + $b) / 2 / $screen_h)")"
+	printf 'dropped\n' > "$E2E_DIR/e2e-window-drop.txt"
+	notch drop "$x" "$y" "$E2E_DIR/e2e-window-drop.txt" >/dev/null
+	if wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
+		pass "a file dropped on the home folder's window landed in it"
+	else
+		fail "a file dropped on the home folder's window is not in it ($(guest 'ls /boot/home/Desktop' 2>/dev/null | tr '\n' ' '))"
+	fi
+else
+	fail "no folder window opened (renku_windows: $(guest_windows 2>&1 | tr '\n' '|'))"
+fi
+
+# --- seamless -----------------------------------------------------------------
+if [ "$(notch seamless on)" = ok ]; then
+	pass "seamless on"
+else
+	fail "seamless did not start"
+fi
+sleep 5
+WINDOWS="$(notch windows)"
+count="$(head -1 <<<"$WINDOWS" | cut -d' ' -f2)"
+if [ "${count:-0}" -ge 2 ]; then
+	pass "RenkuOS's windows are the Mac's ($count of them)"
+else
+	fail "seamless shows ${count:-no} windows: $(tr '\n' '|' <<<"$WINDOWS")"
+fi
+
+# each shows what the guest's screen shows there
+qmp screendump "$E2E_DIR/seamless-screen.ppm" || true
+sleep 2
+matched=0
+while read -r token _ _ _ _ _ gx gy gw gh; do
+	[ -n "${gh:-}" ] || continue
+	notch picture "$token" "$E2E_DIR/window-$token.ppm" >/dev/null
+	diff="$(python3 -I - "$E2E_DIR/seamless-screen.ppm" "$E2E_DIR/window-$token.ppm" "$gx" "$gy" <<'PY'
+import sys
+def ppm(path):
+    data = open(path, "rb").read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos+1].isspace(): pos += 1
+        end = pos
+        while not data[end:end+1].isspace(): end += 1
+        fields.append(int(data[pos:end]) if fields else data[pos:end]); pos = end
+    return fields[1], fields[2], data[pos+1:]
+sw, sh, screen = ppm(sys.argv[1])
+ww, wh, window = ppm(sys.argv[2])
+gx, gy = int(float(sys.argv[3])), int(float(sys.argv[4]))
+total = count = 0
+for y in range(0, wh, 7):
+    for x in range(0, ww, 7):
+        if gx + x >= sw or gy + y >= sh: continue
+        a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
+        b = screen[((gy + y) * sw + gx + x) * 3:((gy + y) * sw + gx + x) * 3 + 3]
+        total += sum(abs(p - q) for p, q in zip(a, b)); count += 3
+print(round(total / max(count, 1), 1))
+PY
+)"
+	note "window $token (${gw}x${gh} at $gx,$gy): differs from the screen by $diff on average"
+	python3 -c "import sys; sys.exit(0 if $diff < 12 else 1)" && matched=$((matched + 1))
+done < <(tail -n +2 <<<"$WINDOWS")
+if [ "$matched" -ge 1 ] && [ "$matched" = "${count:-0}" ]; then
+	pass "each window shows what RenkuOS's screen has there"
+else
+	fail "$matched of ${count:-0} windows show what RenkuOS's screen has there"
+fi
+
+# a new RenkuOS window gets a Mac window; a click on the one behind it
+# gives that one the focus, and the Mac's key window follows
+home_token="$(awk 'NR > 1 && $2 == 1 {print $1; exit}' < <(guest_windows))"
+guest 'open /boot/system' || true
+sleep 6
+after="$(notch windows | head -1 | cut -d' ' -f2)"
+if [ "${after:-0}" -gt "${count:-0}" ]; then
+	pass "a new RenkuOS window got a Mac window ($after now)"
+else
+	fail "a new RenkuOS window got no Mac window (${after:-?}, before ${count:-?})"
+fi
+if [ -n "$home_token" ]; then
+	read -r _ _ hx hy _ <<<"$(guest_windows | awk -v t="$home_token" '$1 == t {print $1, $2, $3, $4}')"
+	notch click "$((hx + 12))" "$((hy - 8))" >/dev/null	# its tab, above its frame
+	sleep 4
+	focused="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
+	key="$(notch windows | awk 'NR > 1 && $6 == 1 {print $1; exit}')"
+	if [ "$focused" = "$home_token" ] && [ "$key" = "$home_token" ]; then
+		pass "a click on the window behind gave it the focus, and the Mac's key window followed"
+	else
+		fail "after the click: RenkuOS's focus ${focused:-none}, the Mac's key window ${key:-none}, wanted $home_token"
+	fi
+fi
+if [ "$(notch seamless off)" = ok ] && [ "$(notch windows | head -1 | cut -d' ' -f2)" = 0 ]; then
+	pass "leaving seamless puts QEMU's window back"
+else
+	fail "seamless did not end"
+fi
+
+# --- closing the window saves the session -------------------------------------
+notch close >/dev/null || true
+if wait_launcher 300 && grep -q '^suspend:  saved' "$LOG" && [ -f "$OVERLAY.vmstate" ]; then
+	pass "closing the window saved the session ($(grep '^suspend:  saved' "$LOG" | sed 's/.*saved (\([^)]*\)).*/\1/'))"
+else
+	fail "closing the window did not save the session: $(grep -E '^(suspend|shutdown):' "$LOG" | tail -2 | tr '\n' ' ')"
+fi
+LAUNCHER=""
+start_guest || exit 1
+if grep -q '^resume:   picking up' "$LOG" && wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
+	pass "the next start picked the session up"
+else
+	fail "the session was not picked up: $(grep '^resume:' "$LOG" | tr '\n' ' ')"
+fi
+qmp system_powerdown || true
+if wait_launcher 240 && grep -q '^shutdown: clean' "$LOG"; then
+	pass "the power button shut the guest down"
+else
+	fail "the guest did not shut down cleanly: $(grep -E '^shutdown:' "$LOG" | tail -1)"
+fi
+LAUNCHER=""
+COMPLETED=1

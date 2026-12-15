@@ -154,6 +154,18 @@ seconds after the launch. `RENKU_FW_WAIT=5000` brings the wait back, for the
 firmware's menu (Esc). `--status` shows the disks, the last clean copies and
 reports, and whether a QEMU runs, without starting one.
 
+## Seamless
+
+`--seamless`, or View > Seamless (Control-Command-S) at any time, turns each
+of RenkuOS's windows into a window of its own among the Mac's (`0067`): its
+yellow tab and border are RenkuOS's own, with nothing of the Mac's around
+them, and RenkuOS's desktop is gone. A RenkuOS window opening, moving or
+closing does the same on the Mac; clicking one gives it the focus in both,
+and the keys go to it. RenkuOS's screen is the Mac's (below the menu bar,
+beside the Dock), a pixel for a pixel, and the Deskbar is a window like
+the rest. Control-Command-S again brings QEMU's window back.
+`RENKU_SEAMLESS=0` leaves it out.
+
 ## Keyboard
 
 Command works as it does on the Mac: Cmd-C, Cmd-V, Cmd-Q and the rest reach
@@ -419,12 +431,17 @@ tests/desktop-e2e.sh some-live.iso
     # boot twice: the desktop on the screen (QMP screendump), HTTPS, WebPositive,
     # the screen following a new size, a RENKU_FORWARD port, the power button,
     # the home folder kept across a new overlay, an app installed again on it
+E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
+    # on a Mac, in QEMU's window: what an idle desktop repaints, a file dropped
+    # on a folder window, seamless (each window's picture, a new window, a
+    # click moving the focus), closing the window saving the session
 ```
 
 GitHub Actions runs all of them on every push (`.github/workflows/ci.yml`;
 the boot tests on an arm64 runner, against the latest release's live ISO),
 and builds both ISOs and runs the boot tests on the new live one when run
-by hand (`.github/workflows/build.yml`, Actions > Build ISO).
+by hand (`.github/workflows/build.yml`, Actions > Build ISO; the window test
+on a macOS runner).
 
 The build downloads packages it does not build -- HaikuPorts' bootstrap
 packages, RenkuPorts' WebKit, R Chromium -- from servers that keep only what

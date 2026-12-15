@@ -65,15 +65,18 @@
 //
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <pthread.h>
 #include <Hypervisor/Hypervisor.h>
 #include <sys/socket.h>
@@ -223,15 +226,21 @@ static void UpdateUIInfoLocked(NSView* self, SEL _cmd) {
 // and input see the real frames. The view (filling the screen) reads as the
 // proposed size; the screen reads the same, so QEMU's
 // width_mm = frame / screen * physical stays the panel's physical size.
+// (seamless, below, proposes the screen's visible part for QEMU's window)
+static NSWindow* gSeamHost;
+static NSSize gSeamSize;
+
 static BOOL Proposing(NSWindow* window) {
-    return gInUIInfo > 0 && gSize.width > 0 && IsOverlay(window);
+    return gInUIInfo > 0 && ((gSize.width > 0 && IsOverlay(window))
+        || (window != nil && window == gSeamHost && gSeamSize.width > 0));
 }
 
 static NSSize ProposedSize(NSWindow* window) {
+    NSSize size = window != nil && window == gSeamHost ? gSeamSize : gSize;
     if (!gPoints)
-        return gSize;
+        return size;
     CGFloat scale = window.backingScaleFactor > 0 ? window.backingScaleFactor : 1;
-    return NSMakeSize(gSize.width / scale, gSize.height / scale);
+    return NSMakeSize(size.width / scale, size.height / scale);
 }
 
 static NSRect ViewFrame(NSView* self, SEL _cmd) {
@@ -245,7 +254,32 @@ static NSRect ScreenFrameOverride(NSScreen* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gScreenFrame)(self, _cmd);
     if (gOverlay != nil && Proposing(gOverlay) && self == gOverlay.screen)
         frame.size = ProposedSize(gOverlay);
+    else if (gSeamHost != nil && Proposing(gSeamHost) && self == gSeamHost.screen)
+        frame.size = ProposedSize(gSeamHost);
     return frame;
+}
+
+// The size QEMU's view offers the guest, overridden while updateUIInfoLocked
+// runs (full screen over the notch, seamless). Once.
+static void InstallSizing(void) {
+    static BOOL installed;
+    if (installed)
+        return;
+    Class view = objc_getClass("QemuCocoaView");
+    Method update = view ? class_getInstanceMethod(view, @selector(updateUIInfoLocked)) : NULL;
+    if (update == NULL) {
+        fprintf(stderr, "qemu-notch: no -[QemuCocoaView updateUIInfoLocked]\n");
+        return;
+    }
+    installed = YES;
+    gUpdateUIInfoLocked = method_setImplementation(update, (IMP)UpdateUIInfoLocked);
+    // An override on QemuCocoaView alone, not on every NSView.
+    Method frame = class_getInstanceMethod([NSView class], @selector(frame));
+    gViewFrame = method_getImplementation(frame);
+    class_addMethod(view, @selector(frame), (IMP)ViewFrame, method_getTypeEncoding(frame));
+    gScreenFrame = method_setImplementation(
+        class_getInstanceMethod([NSScreen class], @selector(frame)),
+        (IMP)ScreenFrameOverride);
 }
 
 static void Refresh(NSView* view) {
@@ -481,6 +515,8 @@ static BOOL DropAt(NSArray<NSURL*>* files, double x, double y, BOOL* ok) {
     return YES;
 }
 
+static void DropFiles(NSArray<NSURL*>* files, double x, double y);
+
 static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info) {
     NSArray<NSURL*>* files = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
@@ -493,6 +529,12 @@ static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info
     double y = bounds.size.height > 0 ? point.y / bounds.size.height : -1;
     if (!self.isFlipped && y >= 0)
         y = 1 - y;
+    DropFiles(files, x, y);
+    return YES;
+}
+
+// Copies files to the guest, at (x, y), fractions of its screen.
+static void DropFiles(NSArray<NSURL*>* files, double x, double y) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = YES;
         if (!DropAt(files, x, y, &ok)) {
@@ -506,7 +548,6 @@ static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info
         if (!ok)
             dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); });
     });
-    return YES;
 }
 
 static void SetUpDropping(void) {
@@ -1008,6 +1049,853 @@ static void SetUpClipboard(void) {
     dispatch_resume(gClipTimer);
 }
 
+// --- seamless ---------------------------------------------------------------
+// Each of RenkuOS's windows a window of the Mac's own, next to the Mac's
+// windows, RenkuOS's tab and border included (QEMU_SEAMLESS_PORT; View >
+// Seamless, Control-Command-S; run-qemu-renku-arm64.sh --seamless).
+//
+// renku_windows in the guest (arm64-patch 0067) says, over a hostfwd to its
+// port 2286, where the current workspace's windows are, the frontmost first:
+// each one's frame and the rectangles of its tab and border, in the guest's
+// pixels. Here each becomes a borderless NSWindow of that shape, showing that
+// part of the guest's screen -- QEMU's own picture of it (QemuCocoaView's
+// pixman image, without a copy) -- and stacked as RenkuOS stacks them. QEMU's
+// window steps aside (ordered out), its view proposing the screen's visible
+// part (below the menu bar, beside the Dock) as the guest's size, so that a
+// pixel of RenkuOS is a pixel of the Mac and RenkuOS's (0,0) is the visible
+// part's top left corner.
+//
+// What is done to these windows goes to the guest as QEMU's own input
+// would, through QMP's input-send-event on a monitor of its own
+// (QEMU_SEAMLESS_QMP; the launcher's stays free): the pointer as absolute
+// coordinates, buttons, keys (Command as Alt and Option as the Windows key
+// with QEMU_SEAMLESS_SWAP_CMD=1, as swap-opt-cmd does), trackpad scrolling
+// through renku_scroll as in the window. RenkuOS moves, raises and focuses
+// its windows itself; the Mac's follow. Files dropped on one go where it
+// shows (renku_drop, as in the window). Leaving seamless puts QEMU's window
+// back. QEMU_SEAMLESS=1 enters it once renku_windows first answers.
+static int gSeamPort;
+static const char* gSeamQMPPath;
+static BOOL gSeamSwap;
+static BOOL gSeamWanted;                   // QEMU_SEAMLESS=1, until entered once
+static BOOL gSeamOn;                       // main thread
+static NSView* gSeamView;                  // QemuCocoaView
+static NSRect gSeamVisible;                // the screen's visible part, points
+static CGFloat gSeamHostAlpha;
+static NSWindowCollectionBehavior gSeamHostBehavior;
+static NSMutableDictionary<NSNumber*, NSWindow*>* gSeamWindows;
+static NSArray* gSeamLast;                 // the last snapshot's windows
+static int gSeamScreenW, gSeamScreenH;     // the guest's screen, pixels
+static dispatch_queue_t gSeamQueue;        // the connection to renku_windows
+static int gSeamFd = -1;                   // on gSeamQueue
+static CGRect gSeamDirty;                  // main thread, guest pixels
+static BOOL gSeamPaintPending;             // main thread
+static Ivar gPixmanIvar;
+static void* (*gPixmanData)(void*);
+static int (*gPixmanWidth)(void*), (*gPixmanHeight)(void*), (*gPixmanStride)(void*);
+static void* (*gPixmanRef)(void*);
+static int (*gPixmanUnref)(void*);
+static IMP gSetNeedsDisplayInRect;
+
+static void SeamApply(NSArray* windows, int screenW, int screenH);
+static void SeamEnter(void);
+static void SeamLeave(void);
+
+// QMP: one connection of its own, commands fire and forget; its answers are
+// read and dropped.
+static dispatch_queue_t gSeamQMPQueue;
+static int gSeamQMPFd = -1;                // on gSeamQMPQueue
+
+static void SeamQMPSend(NSString* command) {
+    if (gSeamQMPPath == NULL)
+        return;
+    dispatch_async(gSeamQMPQueue, ^{
+        if (gSeamQMPFd < 0) {
+            int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+            struct sockaddr_un address = {.sun_family = AF_UNIX};
+            strlcpy(address.sun_path, gSeamQMPPath, sizeof(address.sun_path));
+            int one = 1;
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+            if (fd < 0 || connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+                if (fd >= 0)
+                    close(fd);
+                return;
+            }
+            const char* hello = "{\"execute\":\"qmp_capabilities\"}\n";
+            send(fd, hello, strlen(hello), 0);
+            gSeamQMPFd = fd;
+            [NSThread detachNewThreadWithBlock:^{
+                char buffer[4096];
+                while (read(fd, buffer, sizeof(buffer)) > 0)
+                    ;
+            }];
+        }
+        const char* text = command.UTF8String;
+        size_t length = strlen(text);
+        if (send(gSeamQMPFd, text, length, 0) != (ssize_t)length
+            || send(gSeamQMPFd, "\n", 1, 0) != 1) {
+            shutdown(gSeamQMPFd, SHUT_RDWR);
+            close(gSeamQMPFd);
+            gSeamQMPFd = -1;
+        }
+    });
+}
+
+static void SeamSendEvents(NSString* events) {
+    SeamQMPSend([NSString stringWithFormat:
+        @"{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[%@]}}", events]);
+}
+
+// --- where things are
+
+// A point of the Mac's screen in the guest's pixels.
+static NSPoint SeamToGuest(NSPoint screen) {
+    double fx = gSeamScreenW > 0 ? gSeamVisible.size.width / gSeamScreenW : 1;
+    double fy = gSeamScreenH > 0 ? gSeamVisible.size.height / gSeamScreenH : 1;
+    return NSMakePoint((screen.x - gSeamVisible.origin.x) / fx,
+        (NSMaxY(gSeamVisible) - screen.y) / fy);
+}
+
+// A rectangle of the guest's pixels (left, top, right + 1, bottom + 1) on
+// the Mac's screen.
+static NSRect SeamToMac(CGRect guest) {
+    double fx = gSeamScreenW > 0 ? gSeamVisible.size.width / gSeamScreenW : 1;
+    double fy = gSeamScreenH > 0 ? gSeamVisible.size.height / gSeamScreenH : 1;
+    return NSMakeRect(gSeamVisible.origin.x + guest.origin.x * fx,
+        NSMaxY(gSeamVisible) - CGRectGetMaxY(guest) * fy,
+        guest.size.width * fx, guest.size.height * fy);
+}
+
+static NSString* SeamPointerEvents(NSEvent* event) {
+    NSPoint screen = event.window != nil
+        ? [event.window convertPointToScreen:event.locationInWindow] : NSEvent.mouseLocation;
+    NSPoint guest = SeamToGuest(screen);
+    long x = gSeamScreenW > 1 ? lround(guest.x * 0x7fff / (gSeamScreenW - 1)) : 0;
+    long y = gSeamScreenH > 1 ? lround(guest.y * 0x7fff / (gSeamScreenH - 1)) : 0;
+    x = MAX(0, MIN(0x7fff, x));
+    y = MAX(0, MIN(0x7fff, y));
+    return [NSString stringWithFormat:
+        @"{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":%ld}},"
+        @"{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":%ld}}", x, y];
+}
+
+// --- keys: the Mac's virtual key codes as QEMU's qcodes
+static const char* SeamQcode(unsigned short key) {
+    static const char* const map[128] = {
+        [0x00] = "a", [0x01] = "s", [0x02] = "d", [0x03] = "f", [0x04] = "h",
+        [0x05] = "g", [0x06] = "z", [0x07] = "x", [0x08] = "c", [0x09] = "v",
+        [0x0A] = "less", [0x0B] = "b", [0x0C] = "q", [0x0D] = "w", [0x0E] = "e",
+        [0x0F] = "r", [0x10] = "y", [0x11] = "t", [0x12] = "1", [0x13] = "2",
+        [0x14] = "3", [0x15] = "4", [0x16] = "6", [0x17] = "5", [0x18] = "equal",
+        [0x19] = "9", [0x1A] = "7", [0x1B] = "minus", [0x1C] = "8", [0x1D] = "0",
+        [0x1E] = "bracket_right", [0x1F] = "o", [0x20] = "u",
+        [0x21] = "bracket_left", [0x22] = "i", [0x23] = "p", [0x24] = "ret",
+        [0x25] = "l", [0x26] = "j", [0x27] = "apostrophe", [0x28] = "k",
+        [0x29] = "semicolon", [0x2A] = "backslash", [0x2B] = "comma",
+        [0x2C] = "slash", [0x2D] = "n", [0x2E] = "m", [0x2F] = "dot",
+        [0x30] = "tab", [0x31] = "spc", [0x32] = "grave_accent",
+        [0x33] = "backspace", [0x35] = "esc", [0x39] = "caps_lock",
+        [0x40] = "f17", [0x41] = "kp_decimal", [0x43] = "kp_multiply",
+        [0x45] = "kp_add", [0x47] = "num_lock", [0x4B] = "kp_divide",
+        [0x4C] = "kp_enter", [0x4E] = "kp_subtract", [0x4F] = "f18",
+        [0x50] = "f19", [0x51] = "kp_equals", [0x52] = "kp_0", [0x53] = "kp_1",
+        [0x54] = "kp_2", [0x55] = "kp_3", [0x56] = "kp_4", [0x57] = "kp_5",
+        [0x58] = "kp_6", [0x59] = "kp_7", [0x5A] = "f20", [0x5B] = "kp_8",
+        [0x5C] = "kp_9", [0x5D] = "yen", [0x5E] = "ro", [0x5F] = "kp_comma",
+        [0x60] = "f5", [0x61] = "f6", [0x62] = "f7", [0x63] = "f3", [0x64] = "f8",
+        [0x65] = "f9", [0x66] = "lang2", [0x67] = "f11", [0x68] = "lang1",
+        [0x69] = "f13", [0x6A] = "f16", [0x6B] = "f14", [0x6D] = "f10",
+        [0x6E] = "menu", [0x6F] = "f12", [0x71] = "f15", [0x72] = "insert",
+        [0x73] = "home", [0x74] = "pgup", [0x75] = "delete", [0x76] = "f4",
+        [0x77] = "end", [0x78] = "f2", [0x79] = "pgdn", [0x7A] = "f1",
+        [0x7B] = "left", [0x7C] = "right", [0x7D] = "down", [0x7E] = "up",
+    };
+    switch (key) {
+        // Command and Option, as QEMU's swap-opt-cmd has them or not
+        case 0x37: return gSeamSwap ? "alt" : "meta_l";
+        case 0x36: return gSeamSwap ? "alt_r" : "meta_r";
+        case 0x3A: return gSeamSwap ? "meta_l" : "alt";
+        case 0x3D: return gSeamSwap ? "meta_r" : "alt_r";
+        case 0x38: return "shift";
+        case 0x3C: return "shift_r";
+        case 0x3B: return "ctrl";
+        case 0x3E: return "ctrl_r";
+    }
+    return key < 128 ? map[key] : NULL;
+}
+
+static void SeamKey(unsigned short key, BOOL down) {
+    const char* qcode = SeamQcode(key);
+    if (qcode == NULL)
+        return;
+    SeamSendEvents([NSString stringWithFormat:
+        @"{\"type\":\"key\",\"data\":{\"down\":%s,\"key\":{\"type\":\"qcode\",\"data\":\"%s\"}}}",
+        down ? "true" : "false", qcode]);
+}
+
+// --- the windows
+
+@interface QNSeamWindow : NSWindow
+@property int32_t token;
+@property CGRect guestBounds;            // tab and border included
+@end
+@implementation QNSeamWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
+@interface QNSeamView : NSView
+@end
+@implementation QNSeamView {
+    NSUInteger _modifiers;
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)updateTrackingAreas {
+    for (NSTrackingArea* area in self.trackingAreas)
+        [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+        options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+    [super updateTrackingAreas];
+}
+- (void)pointer:(NSEvent*)event button:(const char*)button down:(BOOL)down {
+    NSString* events = SeamPointerEvents(event);
+    if (button != NULL)
+        events = [events stringByAppendingFormat:
+            @",{\"type\":\"btn\",\"data\":{\"down\":%s,\"button\":\"%s\"}}",
+            down ? "true" : "false", button];
+    SeamSendEvents(events);
+}
+- (void)mouseMoved:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)rightMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)otherMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseDown:(NSEvent*)event { [self pointer:event button:"left" down:YES]; }
+- (void)mouseUp:(NSEvent*)event { [self pointer:event button:"left" down:NO]; }
+- (void)rightMouseDown:(NSEvent*)event { [self pointer:event button:"right" down:YES]; }
+- (void)rightMouseUp:(NSEvent*)event { [self pointer:event button:"right" down:NO]; }
+- (void)otherMouseDown:(NSEvent*)event { [self pointer:event button:"middle" down:YES]; }
+- (void)otherMouseUp:(NSEvent*)event { [self pointer:event button:"middle" down:NO]; }
+- (void)scrollWheel:(NSEvent*)event {
+    // the pointer first: the guest scrolls what is under it
+    SeamSendEvents(SeamPointerEvents(event));
+    if (event.hasPreciseScrollingDeltas && atomic_load(&gScrollReady)) {
+        double dx = -event.scrollingDeltaX / gScrollPoints;
+        double dy = -event.scrollingDeltaY / gScrollPoints;
+        if (dx != 0 || dy != 0)
+            ScrollSend(dx == 0 ? 0 : dx, dy == 0 ? 0 : dy);
+        return;
+    }
+    double dy = event.scrollingDeltaY;
+    if (dy == 0)
+        return;
+    const char* button = dy > 0 ? "wheel-up" : "wheel-down";
+    SeamSendEvents([NSString stringWithFormat:
+        @"{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"%s\"}},"
+        @"{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"%s\"}}", button, button]);
+}
+- (void)keyDown:(NSEvent*)event {
+    if (!event.isARepeat)       // RenkuOS repeats a held key itself
+        SeamKey(event.keyCode, YES);
+}
+- (void)keyUp:(NSEvent*)event { SeamKey(event.keyCode, NO); }
+- (BOOL)performKeyEquivalent:(NSEvent*)event {
+    if (event.type != NSEventTypeKeyDown || self.window != NSApp.keyWindow)
+        return NO;
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    // Control-Command-S leaves seamless; every other Command combination
+    // is RenkuOS's, not QEMU's menu's
+    if (flags == (NSEventModifierFlagControl | NSEventModifierFlagCommand) && event.keyCode == 0x01) {
+        dispatch_async(dispatch_get_main_queue(), ^{ SeamLeave(); });
+        return YES;
+    }
+    [self keyDown:event];
+    return YES;
+}
+- (void)flagsChanged:(NSEvent*)event {
+    unsigned short key = event.keyCode;
+    if (key == 0x39) {          // Caps Lock: a press each time it changes
+        SeamKey(key, YES);
+        SeamKey(key, NO);
+        return;
+    }
+    // which side's key is down: the device-dependent bits
+    static const struct { unsigned short key; NSUInteger bit; } sides[] = {
+        { 0x38, 0x02 }, { 0x3C, 0x04 }, { 0x3B, 0x01 }, { 0x3E, 0x2000 },
+        { 0x3A, 0x20 }, { 0x3D, 0x40 }, { 0x37, 0x08 }, { 0x36, 0x10 },
+    };
+    NSUInteger now = event.modifierFlags;
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); i++) {
+        if (sides[i].key != key)
+            continue;
+        BOOL down = (now & sides[i].bit) != 0;
+        if (down != ((_modifiers & sides[i].bit) != 0))
+            SeamKey(key, down);
+    }
+    _modifiers = now;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    return DraggingEntered(self, _cmd, info);
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    return DraggingEntered(self, _cmd, info);
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSArray<NSURL*>* files = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (files.count == 0 || gSeamScreenW <= 0 || gSeamScreenH <= 0)
+        return NO;
+    NSPoint guest = SeamToGuest([self.window convertPointToScreen:info.draggingLocation]);
+    DropFiles(files, guest.x / gSeamScreenW, guest.y / gSeamScreenH);
+    return YES;
+}
+@end
+
+// The guest's screen as QEMU has it: its pixman image, referenced.
+static void* SeamImage(void) {
+    if (gSeamView == nil || gPixmanIvar == NULL || gPixmanRef == NULL)
+        return NULL;
+    void* image = *(void**)((char*)(__bridge void*)gSeamView + ivar_getOffset(gPixmanIvar));
+    return image != NULL ? gPixmanRef(image) : NULL;
+}
+
+static void SeamReleaseImage(void* info, const void* data, size_t size) {
+    gPixmanUnref(info);
+}
+
+// Shows what the guest's screen has where the window is.
+static void SeamPaintWindow(QNSeamWindow* window, void* image) {
+    int width = gPixmanWidth(image), height = gPixmanHeight(image);
+    int stride = gPixmanStride(image);
+    // the guest's pixels to the image's (the same, unless it is resizing)
+    double sx = gSeamScreenW > 0 ? (double)width / gSeamScreenW : 1;
+    double sy = gSeamScreenH > 0 ? (double)height / gSeamScreenH : 1;
+    CGRect bounds = window.guestBounds;
+    CGRect crop = CGRectIntersection(CGRectIntegral(CGRectMake(bounds.origin.x * sx,
+        bounds.origin.y * sy, bounds.size.width * sx, bounds.size.height * sy)),
+        CGRectMake(0, 0, width, height));
+    if (CGRectIsEmpty(crop))
+        return;
+    size_t x = crop.origin.x, y = crop.origin.y, w = crop.size.width, h = crop.size.height;
+    char* data = (char*)gPixmanData(image) + y * stride + x * 4;
+    CGDataProviderRef provider = CGDataProviderCreateWithData(gPixmanRef(image), data,
+        (h - 1) * stride + w * 4, SeamReleaseImage);
+    static CGColorSpaceRef space;
+    if (space == NULL)
+        space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef picture = CGImageCreate(w, h, 8, 32, stride, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, NO,
+        kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    if (picture == NULL)
+        return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    window.contentView.layer.contents = (__bridge id)picture;
+    [CATransaction commit];
+    CGImageRelease(picture);
+}
+
+static void SeamPaint(void) {
+    gSeamPaintPending = NO;
+    CGRect dirty = gSeamDirty;
+    gSeamDirty = CGRectNull;
+    if (!gSeamOn || CGRectIsNull(dirty))
+        return;
+    void* image = SeamImage();
+    if (image == NULL)
+        return;
+    for (QNSeamWindow* window in gSeamWindows.allValues) {
+        if (CGRectIntersectsRect(window.guestBounds, dirty))
+            SeamPaintWindow(window, image);
+    }
+    gPixmanUnref(image);
+}
+
+static void SeamInvalidate(CGRect guest) {
+    gSeamDirty = CGRectUnion(gSeamDirty, guest);
+    if (gSeamPaintPending)
+        return;
+    gSeamPaintPending = YES;
+    // at most 60 times a second
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60),
+        dispatch_get_main_queue(), ^{ SeamPaint(); });
+}
+
+// QEMU marks what changed in its view; while seamless, the windows over it
+// are painted again. (The view's rectangle, in either orientation: a little
+// more than changed is painted rather than less.)
+static unsigned long gDamageCalls;         // main thread; for the test hook
+static double gDamageArea;
+
+static void SetNeedsDisplayInRect(NSView* self, SEL _cmd, NSRect rect) {
+    ((void (*)(id, SEL, NSRect))gSetNeedsDisplayInRect)(self, _cmd, rect);
+    gDamageCalls++;
+    gDamageArea += rect.size.width * rect.size.height;
+    if (!gSeamOn || self != gSeamView)
+        return;
+    NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, @selector(frame));
+    if (frame.size.width <= 0 || frame.size.height <= 0 || gSeamScreenW <= 0) {
+        SeamInvalidate(CGRectInfinite);
+        return;
+    }
+    double fx = gSeamScreenW / frame.size.width, fy = gSeamScreenH / frame.size.height;
+    CGRect down = CGRectMake(rect.origin.x * fx, rect.origin.y * fy,
+        rect.size.width * fx, rect.size.height * fy);
+    CGRect up = down;
+    up.origin.y = gSeamScreenH - CGRectGetMaxY(down);
+    SeamInvalidate(CGRectInset(CGRectUnion(down, up), -2, -2));
+}
+
+static QNSeamWindow* SeamWindowFor(int32_t token) {
+    QNSeamWindow* window = (QNSeamWindow*)gSeamWindows[@(token)];
+    if (window != nil)
+        return window;
+    window = [[QNSeamWindow alloc] initWithContentRect:NSMakeRect(0, 0, 10, 10)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.token = token;
+    window.releasedWhenClosed = NO;
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+    window.hasShadow = YES;
+    window.acceptsMouseMovedEvents = YES;
+    window.collectionBehavior = NSWindowCollectionBehaviorManaged
+        | NSWindowCollectionBehaviorParticipatesInCycle;
+    QNSeamView* view = [[QNSeamView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    view.wantsLayer = YES;
+    view.layer.contentsGravity = kCAGravityResize;
+    view.layer.magnificationFilter = kCAFilterNearest;
+    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    window.contentView = view;
+    gSeamWindows[@(token)] = window;
+    return window;
+}
+
+// What renku_windows said: the windows, the frontmost first, each
+// @[token, focus, frame (CGRect, guest pixels), @[decorator rects]].
+static void SeamApply(NSArray* windows, int screenW, int screenH) {
+    gSeamScreenW = screenW;
+    gSeamScreenH = screenH;
+    if (gSeamWanted && !gSeamOn) {
+        gSeamWanted = NO;
+        gSeamLast = nil;
+        SeamEnter();
+    }
+    gSeamLast = windows;
+    if (!gSeamOn)
+        return;
+
+    NSMutableSet<NSNumber*>* seen = [NSMutableSet set];
+    QNSeamWindow* above = nil;
+    QNSeamWindow* focus = nil;
+    BOOL active = NSApp.isActive;
+    for (NSArray* entry in windows) {
+        int32_t token = [entry[0] intValue];
+        CGRect frame = [entry[2] rectValue];
+        CGRect bounds = frame;
+        for (NSValue* rect in entry[3])
+            bounds = CGRectUnion(bounds, rect.rectValue);
+        QNSeamWindow* window = SeamWindowFor(token);
+        [seen addObject:@(token)];
+        BOOL moved = !CGRectEqualToRect(window.guestBounds, bounds);
+        window.guestBounds = bounds;
+        if (moved) {
+            NSRect mac = SeamToMac(bounds);
+            [window setFrame:mac display:NO];
+            // the window's shape: its frame and its tab and border, nothing
+            // around the tab
+            CAShapeLayer* mask = [CAShapeLayer layer];
+            CGMutablePathRef path = CGPathCreateMutable();
+            double fx = mac.size.width / bounds.size.width;
+            double fy = mac.size.height / bounds.size.height;
+            NSMutableArray* parts = [NSMutableArray arrayWithObject:[NSValue valueWithRect:frame]];
+            [parts addObjectsFromArray:entry[3]];
+            for (NSValue* part in parts) {
+                CGRect r = part.rectValue;
+                // (the layer's origin is its bottom left)
+                CGPathAddRect(path, NULL, CGRectMake((r.origin.x - bounds.origin.x) * fx,
+                    (CGRectGetMaxY(bounds) - CGRectGetMaxY(r)) * fy,
+                    r.size.width * fx, r.size.height * fy));
+            }
+            mask.path = path;
+            CGPathRelease(path);
+            window.contentView.layer.mask = mask;
+            [window invalidateShadow];
+        }
+        if ([entry[1] boolValue])
+            focus = window;
+        // stacked as RenkuOS stacks them; the frontmost in front of the
+        // Mac's other windows only while QEMU is the active app (or when it
+        // is new)
+        if (above != nil)
+            [window orderWindow:NSWindowBelow relativeTo:above.windowNumber];
+        else if (active || !window.isVisible)
+            [window orderFront:nil];
+        above = window;
+    }
+    for (NSNumber* token in gSeamWindows.allKeys) {
+        if (![seen containsObject:token]) {
+            [gSeamWindows[token] orderOut:nil];
+            [gSeamWindows removeObjectForKey:token];
+        }
+    }
+    if (focus != nil && active && !focus.isKeyWindow)
+        [focus makeKeyWindow];
+    SeamInvalidate(CGRectInfinite);
+}
+
+// --- renku_windows' connection
+static void SeamRead(int fd) {             // a thread of its own
+    FILE* in = fdopen(dup(fd), "r");
+    char* line = NULL;
+    size_t capacity = 0;
+    while (in != NULL && getline(&line, &capacity, in) > 0) {
+        int count, screenW, screenH;
+        if (sscanf(line, "windows %d %d %d", &count, &screenW, &screenH) != 3)
+            continue;
+        NSMutableArray* windows = [NSMutableArray array];
+        for (int i = 0; i < count && getline(&line, &capacity, in) > 0; i++) {
+            char* next = line;
+            long token = strtol(next, &next, 10);
+            long focus = strtol(next, &next, 10);
+            long l = strtol(next, &next, 10), t = strtol(next, &next, 10);
+            long r = strtol(next, &next, 10), b = strtol(next, &next, 10);
+            long parts = strtol(next, &next, 10);
+            NSMutableArray* rects = [NSMutableArray array];
+            for (long j = 0; j < parts && j < 64; j++) {
+                long rl = strtol(next, &next, 10), rt = strtol(next, &next, 10);
+                long rr = strtol(next, &next, 10), rb = strtol(next, &next, 10);
+                if (rr >= rl && rb >= rt)
+                    [rects addObject:[NSValue valueWithRect:NSMakeRect(rl, rt, rr - rl + 1, rb - rt + 1)]];
+            }
+            if (r < l || b < t)
+                continue;
+            [windows addObject:@[@(token), @(focus != 0),
+                [NSValue valueWithRect:NSMakeRect(l, t, r - l + 1, b - t + 1)], rects]];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ SeamApply(windows, screenW, screenH); });
+    }
+    free(line);
+    if (in != NULL)
+        fclose(in);
+    dispatch_async(gSeamQueue, ^{
+        if (gSeamFd == fd) {
+            close(gSeamFd);
+            gSeamFd = -1;
+        }
+    });
+}
+
+static void SeamConnect(void) {            // on gSeamQueue
+    if (gSeamFd >= 0)
+        return;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET,
+        .sin_port = htons(gSeamPort), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+        close(fd);
+        return;
+    }
+    // (QEMU takes the connection before the guest does; renku_windows says
+    // where the windows are at once: a close first is none there)
+    struct pollfd p = { fd, POLLIN, 0 };
+    char peek;
+    if (poll(&p, 1, 1000) != 1 || recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) <= 0) {
+        close(fd);
+        return;
+    }
+    gSeamFd = fd;
+    [NSThread detachNewThreadWithBlock:^{ SeamRead(fd); }];
+}
+
+// --- in and out
+
+static NSWindow* SeamQemuWindow(void) {
+    for (NSWindow* window in NSApp.windows) {
+        if ([window.contentView isKindOfClass:objc_getClass("QemuCocoaView")])
+            return window;
+    }
+    return nil;
+}
+
+static void SeamEnter(void) {
+    if (gSeamOn || gOverlay != nil)
+        return;
+    NSWindow* host = SeamQemuWindow();
+    if (host == nil || (host.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        NSBeep();
+        return;
+    }
+    NSScreen* screen = host.screen ?: NSScreen.mainScreen;
+    gSeamHost = host;
+    gSeamView = host.contentView;
+    gSeamVisible = screen.visibleFrame;
+    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1;
+    gSeamSize = NSMakeSize(round(gSeamVisible.size.width * scale),
+        round(gSeamVisible.size.height * scale));
+    gSeamWindows = gSeamWindows ?: [NSMutableDictionary dictionary];
+    gSeamDirty = CGRectNull;
+    gSeamOn = YES;
+    // QEMU's window stays on the screen (QEMU reads the display's size and
+    // dpi through it), unseen and out of the way
+    gSeamHostAlpha = host.alphaValue;
+    gSeamHostBehavior = host.collectionBehavior;
+    host.alphaValue = 0;
+    host.ignoresMouseEvents = YES;
+    host.collectionBehavior = NSWindowCollectionBehaviorTransient
+        | NSWindowCollectionBehaviorIgnoresCycle;
+    [host orderBack:nil];
+    Refresh(gSeamView);
+    fprintf(stderr, "qemu-notch: seamless, RenkuOS's screen %.0fx%.0f\n",
+        gSeamSize.width, gSeamSize.height);
+    if (gSeamLast != nil)
+        SeamApply(gSeamLast, gSeamScreenW, gSeamScreenH);
+}
+
+static void SeamLeave(void) {
+    if (!gSeamOn)
+        return;
+    gSeamOn = NO;
+    for (NSWindow* window in gSeamWindows.allValues)
+        [window orderOut:nil];
+    [gSeamWindows removeAllObjects];
+    NSWindow* host = gSeamHost;
+    gSeamHost = nil;
+    host.alphaValue = gSeamHostAlpha;
+    host.ignoresMouseEvents = NO;
+    host.collectionBehavior = gSeamHostBehavior;
+    [host makeKeyAndOrderFront:nil];
+    Refresh(gSeamView);
+    fprintf(stderr, "qemu-notch: seamless left\n");
+}
+
+static void SeamToggle(void) {
+    gSeamOn ? SeamLeave() : SeamEnter();
+}
+
+@interface QNSeamMenuTarget : NSObject
+@end
+@implementation QNSeamMenuTarget
+- (void)toggleSeamless:(id)sender { SeamToggle(); }
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+    item.state = gSeamOn ? NSControlStateValueOn : NSControlStateValueOff;
+    return gSeamFd >= 0 || gSeamOn;
+}
+@end
+
+static void SetUpSeamless(void) {
+    const char* port = getenv("QEMU_SEAMLESS_PORT");
+    if (port == NULL || atoi(port) <= 0)
+        return;
+    Class view = objc_getClass("QemuCocoaView");
+    gPixmanIvar = view != Nil ? class_getInstanceVariable(view, "pixman_image") : NULL;
+    gPixmanData = dlsym(RTLD_DEFAULT, "pixman_image_get_data");
+    gPixmanWidth = dlsym(RTLD_DEFAULT, "pixman_image_get_width");
+    gPixmanHeight = dlsym(RTLD_DEFAULT, "pixman_image_get_height");
+    gPixmanStride = dlsym(RTLD_DEFAULT, "pixman_image_get_stride");
+    gPixmanRef = dlsym(RTLD_DEFAULT, "pixman_image_ref");
+    gPixmanUnref = dlsym(RTLD_DEFAULT, "pixman_image_unref");
+    Method needs = view != Nil
+        ? class_getInstanceMethod(view, @selector(setNeedsDisplayInRect:)) : NULL;
+    if (gPixmanIvar == NULL || gPixmanData == NULL || gPixmanUnref == NULL || needs == NULL) {
+        fprintf(stderr, "qemu-notch: no QemuCocoaView pixman_image, no seamless\n");
+        return;
+    }
+    // (QemuCocoaView's own, not NSView's for every view)
+    class_addMethod(view, @selector(setNeedsDisplayInRect:), method_getImplementation(needs),
+        method_getTypeEncoding(needs));
+    needs = class_getInstanceMethod(view, @selector(setNeedsDisplayInRect:));
+    gSetNeedsDisplayInRect = method_setImplementation(needs, (IMP)SetNeedsDisplayInRect);
+    InstallSizing();
+
+    gSeamPort = atoi(port);
+    gSeamQMPPath = getenv("QEMU_SEAMLESS_QMP");
+    const char* swap = getenv("QEMU_SEAMLESS_SWAP_CMD");
+    gSeamSwap = swap != NULL && strcmp(swap, "1") == 0;
+    const char* start = getenv("QEMU_SEAMLESS");
+    gSeamWanted = start != NULL && strcmp(start, "1") == 0;
+    gSeamQueue = dispatch_queue_create("qemu-notch seamless", DISPATCH_QUEUE_SERIAL);
+    gSeamQMPQueue = dispatch_queue_create("qemu-notch seamless qmp", DISPATCH_QUEUE_SERIAL);
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gSeamQueue);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+        2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+    dispatch_source_set_event_handler(timer, ^{ SeamConnect(); });
+    dispatch_resume(timer);
+
+    static QNSeamMenuTarget* target;
+    target = [QNSeamMenuTarget new];
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification
+        object:nil queue:nil usingBlock:^(NSNotification* note) {
+            NSMenu* menu = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
+            if (menu == nil)
+                return;
+            [menu addItem:[NSMenuItem separatorItem]];
+            NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Seamless"
+                action:@selector(toggleSeamless:) keyEquivalent:@"s"];
+            item.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+            item.target = target;
+            [menu addItem:item];
+        }];
+    // the screen's visible part changes with the Dock or the display
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
+        object:nil queue:nil usingBlock:^(NSNotification* note) {
+            if (gSeamOn) {
+                SeamLeave();
+                SeamEnter();
+            }
+        }];
+}
+
+// --- test hook -------------------------------------------------------------
+// QEMU_NOTCH_TEST=<unix socket>: tests/window-e2e.sh drives what a person
+// would do with the window, a command a line, each answered with a line
+// ("ok ..." or "no ..."):
+//
+//   close                    the window's close button
+//   drop <x> <y> <file>      files dropped where, fractions of the screen
+//   seamless on|off          View > Seamless
+//   windows                  "ok <n> <visible x y w h> <guest w h>", then
+//                            per seamless window "<token> <x> <y> <w> <h>
+//                            <key 0|1> <gx> <gy> <gw> <gh>": the Mac's
+//                            points (bottom left origin), then the guest's
+//                            pixels (top left)
+//   picture <token> <ppm>    what that window shows, as a PPM (P6) file
+//   damage                   "ok <calls> <area> <view area>": what QEMU
+//                            marked as changed in its view so far, points
+//   click <x> <y>            a click at a point of the guest's screen, as a
+//                            seamless window passes it on
+//   cpu                      "ok <user s> <system s>" QEMU has used
+static NSString* TestCommand(NSString* line) {
+    NSArray<NSString*>* words = [line componentsSeparatedByString:@" "];
+    NSString* command = words.firstObject;
+    if ([command isEqual:@"close"]) {
+        NSWindow* window = SeamQemuWindow();
+        if (window == nil)
+            return @"no window";
+        [window performClose:nil];
+        return @"ok";
+    }
+    if ([command isEqual:@"drop"] && words.count >= 4) {
+        NSString* path = [[words subarrayWithRange:NSMakeRange(3, words.count - 3)]
+            componentsJoinedByString:@" "];
+        DropFiles(@[[NSURL fileURLWithPath:path]], words[1].doubleValue, words[2].doubleValue);
+        return @"ok";
+    }
+    if ([command isEqual:@"seamless"] && words.count >= 2) {
+        if ([words[1] isEqual:@"on"])
+            SeamEnter();
+        else
+            SeamLeave();
+        return gSeamOn == [words[1] isEqual:@"on"] ? @"ok" : @"no";
+    }
+    if ([command isEqual:@"windows"]) {
+        NSMutableString* out = [NSMutableString stringWithFormat:@"ok %lu %.0f %.0f %.0f %.0f %d %d",
+            (unsigned long)gSeamWindows.count, gSeamVisible.origin.x, gSeamVisible.origin.y,
+            gSeamVisible.size.width, gSeamVisible.size.height, gSeamScreenW, gSeamScreenH];
+        for (QNSeamWindow* window in gSeamWindows.allValues) {
+            NSRect frame = window.frame;
+            CGRect guest = window.guestBounds;
+            [out appendFormat:@"\n%d %.1f %.1f %.1f %.1f %d %.0f %.0f %.0f %.0f", window.token,
+                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+                window.isKeyWindow ? 1 : 0, guest.origin.x, guest.origin.y,
+                guest.size.width, guest.size.height];
+        }
+        return out;
+    }
+    if ([command isEqual:@"picture"] && words.count >= 3) {
+        QNSeamWindow* window = (QNSeamWindow*)gSeamWindows[@(words[1].intValue)];
+        CGImageRef picture = (__bridge CGImageRef)window.contentView.layer.contents;
+        if (picture == NULL)
+            return @"no picture";
+        size_t w = CGImageGetWidth(picture), h = CGImageGetHeight(picture);
+        NSMutableData* rgba = [NSMutableData dataWithLength:w * h * 4];
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(rgba.mutableBytes, w, h, 8, w * 4, space,
+            kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (context == NULL)
+            return @"no context";
+        CGContextDrawImage(context, CGRectMake(0, 0, w, h), picture);
+        CGContextRelease(context);
+        NSMutableData* ppm = [[[NSString stringWithFormat:@"P6\n%zu %zu\n255\n", w, h]
+            dataUsingEncoding:NSASCIIStringEncoding] mutableCopy];
+        const uint8_t* pixel = rgba.bytes;
+        for (size_t i = 0; i < w * h; i++)
+            [ppm appendBytes:pixel + i * 4 length:3];
+        return [ppm writeToFile:words[2] atomically:YES]
+            ? [NSString stringWithFormat:@"ok %zux%zu", w, h] : @"no";
+    }
+    if ([command isEqual:@"click"] && words.count >= 3 && gSeamScreenW > 1) {
+        long x = lround(words[1].doubleValue * 0x7fff / (gSeamScreenW - 1));
+        long y = lround(words[2].doubleValue * 0x7fff / (gSeamScreenH - 1));
+        NSString* at = [NSString stringWithFormat:
+            @"{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":%ld}},"
+            @"{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":%ld}}", x, y];
+        SeamSendEvents(at);
+        SeamSendEvents([at stringByAppendingString:
+            @",{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}"]);
+        SeamSendEvents([at stringByAppendingString:
+            @",{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}"]);
+        return @"ok";
+    }
+    if ([command isEqual:@"damage"]) {
+        NSView* view = SeamQemuWindow().contentView;
+        NSRect frame = view != nil && gViewFrame != NULL
+            ? ((NSRect (*)(id, SEL))gViewFrame)(view, @selector(frame)) : NSZeroRect;
+        return [NSString stringWithFormat:@"ok %lu %.0f %.0f", gDamageCalls, gDamageArea,
+            frame.size.width * frame.size.height];
+    }
+    if ([command isEqual:@"cpu"]) {
+        struct rusage usage;
+        getrusage(RUSAGE_SELF, &usage);
+        return [NSString stringWithFormat:@"ok %.3f %.3f",
+            usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6,
+            usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6];
+    }
+    return @"no such command";
+}
+
+static void SetUpTestHook(void) {
+    const char* path = getenv("QEMU_NOTCH_TEST");
+    if (path == NULL || *path == '\0')
+        return;
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strlcpy(address.sun_path, path, sizeof(address.sun_path));
+    unlink(path);
+    if (listener < 0 || bind(listener, (struct sockaddr*)&address, sizeof(address)) != 0
+        || listen(listener, 4) != 0) {
+        fprintf(stderr, "qemu-notch: no test socket at %s\n", path);
+        return;
+    }
+    [NSThread detachNewThreadWithBlock:^{
+        while (true) {
+            int fd = accept(listener, NULL, NULL);
+            if (fd < 0)
+                continue;
+            FILE* in = fdopen(fd, "r+");
+            char* line = NULL;
+            size_t capacity = 0;
+            while (getline(&line, &capacity, in) > 0) {
+                NSString* text = [[NSString stringWithUTF8String:line]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                __block NSString* answer;
+                dispatch_sync(dispatch_get_main_queue(), ^{ answer = TestCommand(text); });
+                fprintf(in, "%s\n", answer.UTF8String);
+                fflush(in);
+            }
+            free(line);
+            fclose(in);
+        }
+    }];
+}
+
 __attribute__((constructor)) static void Init(void) {
     // Without a window (--headless) the dylib is loaded for RenkuMadvise,
     // which works through __interpose whatever Init does, and the clipboard.
@@ -1031,6 +1919,8 @@ __attribute__((constructor)) static void Init(void) {
 
     SetUpDropping();
     SetUpScrolling();
+    SetUpSeamless();
+    SetUpTestHook();
 
     const char* disable = getenv("QEMU_NOTCH_DISABLE");
     if (disable != NULL && strcmp(disable, "1") == 0)
@@ -1051,20 +1941,7 @@ __attribute__((constructor)) static void Init(void) {
     const char* points = getenv("QEMU_NOTCH_POINTS");
     gPoints = points != NULL && strcmp(points, "1") == 0;
 
-    Class view = objc_getClass("QemuCocoaView");
-    Method update = view ? class_getInstanceMethod(view, @selector(updateUIInfoLocked)) : NULL;
-    if (update != NULL) {
-        gUpdateUIInfoLocked = method_setImplementation(update, (IMP)UpdateUIInfoLocked);
-        // An override on QemuCocoaView alone, not on every NSView.
-        Method frame = class_getInstanceMethod([NSView class], @selector(frame));
-        gViewFrame = method_getImplementation(frame);
-        class_addMethod(view, @selector(frame), (IMP)ViewFrame, method_getTypeEncoding(frame));
-        gScreenFrame = method_setImplementation(
-            class_getInstanceMethod([NSScreen class], @selector(frame)),
-            (IMP)ScreenFrameOverride);
-    } else {
-        fprintf(stderr, "qemu-notch: no -[QemuCocoaView updateUIInfoLocked]\n");
-    }
+    InstallSizing();
 
     NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
     if (getenv("QEMU_NOTCH_QMP") != NULL) {

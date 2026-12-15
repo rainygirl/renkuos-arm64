@@ -146,6 +146,17 @@ Cmd-Tab과 스와이프로 다른 앱 전환 가능)에 들어가고, dylib가 �
 `--status`는 QEMU를 띄우지 않고 디스크, 마지막 깨끗한 사본과 보고서, QEMU 실행
 여부를 보여 줍니다.
 
+## 심리스
+
+`--seamless`로 시작하거나 아무 때나 View > Seamless(Control-Command-S)를 고르면
+RenkuOS의 창 하나하나가 맥의 창 사이에 놓인 독립된 창이 됩니다(`0067`). 노란
+탭과 테두리는 RenkuOS의 것 그대로이고 그 둘레에 맥의 것은 아무것도 없으며,
+RenkuOS의 바탕화면은 사라집니다. RenkuOS에서 창이 열리고 움직이고 닫히면 맥에서도
+그렇게 되고, 창을 누르면 양쪽 모두에서 그 창이 초점을 받아 키 입력이 그리로
+갑니다. RenkuOS의 화면은 메뉴 막대 아래, Dock 옆의 맥 화면과 픽셀 단위로 같고,
+Deskbar도 다른 창과 똑같이 하나의 창입니다. Control-Command-S를 한 번 더 누르면
+QEMU 창으로 돌아옵니다. `RENKU_SEAMLESS=0`이면 이 기능을 뺍니다.
+
 ## 키보드
 
 Command 키가 맥에서처럼 동작합니다. Cmd-C, Cmd-V, Cmd-Q 등이 RenkuOS의
@@ -388,12 +399,16 @@ tests/desktop-e2e.sh some-live.iso
     # 두 번 부팅: 화면의 데스크톱(QMP screendump), HTTPS, WebPositive, 새 크기를
     # 따라가는 화면, RENKU_FORWARD 포트, 전원 버튼, 새 overlay에서도 남는 홈 폴더,
     # 새 overlay에 다시 설치되는 앱
+E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
+    # 맥에서 QEMU 창으로: 가만히 있는 데스크톱이 다시 그리는 양, 폴더 창에 놓은
+    # 파일, 심리스(창마다의 그림, 새 창, 클릭으로 옮겨 가는 초점), 창을 닫으면
+    # 저장되는 세션
 ```
 
 GitHub Actions가 push마다 모두 돌립니다(`.github/workflows/ci.yml`, 부팅
 테스트는 arm64 러너에서 최신 릴리스의 live ISO로). 수동 실행하면 두 ISO를
 빌드하고 새 live ISO로 부팅 테스트를 돌립니다(`.github/workflows/build.yml`,
-Actions > Build ISO).
+Actions > Build ISO, 창 테스트는 macOS 러너에서).
 
 빌드는 직접 만들지 않는 패키지(HaikuPorts의 부트스트랩 패키지, RenkuPorts의
 WebKit, R Chromium)를 내려받는데, 그 서버들은 지금 배포하는 것만 남깁니다(R

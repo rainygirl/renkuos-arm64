@@ -71,14 +71,14 @@ index eb902039..65179ac7 100644
  SubInclude HAIKU_TOP src bin sonyctl ;
 diff --git a/src/bin/renku_clipboard/Jamfile b/src/bin/renku_clipboard/Jamfile
 new file mode 100644
-index 00000000..abd8fee2
+index 00000000..48c6a8fd
 --- /dev/null
 +++ b/src/bin/renku_clipboard/Jamfile
 @@ -0,0 +1,17 @@
 +SubDir HAIKU_TOP src bin renku_clipboard ;
 +
-+# The RTF translator's own parser and converters, built in: RenkuOS's
-+# minimum image carries no RTF translator.
++# The RTF translator's own parser and converters, built in: the clipboard
++# does not depend on which translators an image carries.
 +SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src add-ons translators rtf ] ;
 +SubDirHdrs [ FDirName $(HAIKU_TOP) src add-ons translators rtf ] ;
 +UsePrivateHeaders shared ;
@@ -94,10 +94,10 @@ index 00000000..abd8fee2
 +;
 diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
 new file mode 100644
-index 00000000..c4644975
+index 00000000..b6bdeb2b
 --- /dev/null
 +++ b/src/bin/renku_clipboard/renku_clipboard.cpp
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,622 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -678,14 +678,15 @@ index 00000000..c4644975
 +static int
 +command_line(const char* command)
 +{
-+	// (an application of its own: the one that serves is single-launch)
-+	BApplication app("application/x-vnd.Renku-clipboard-cli");
-+	if (!be_clipboard->Lock())
++	// (no BApplication: the one that serves is single-launch, and its
++	// signature is in this file's resources)
++	BClipboard clipboard("system");
++	if (!clipboard.Lock())
 +		return 1;
 +	if (strcmp(command, "--paste") == 0) {
 +		const void* text;
 +		ssize_t size;
-+		if (be_clipboard->Data()->FindData("text/plain", B_MIME_TYPE, &text,
++		if (clipboard.Data()->FindData("text/plain", B_MIME_TYPE, &text,
 +				&size) == B_OK)
 +			fwrite(text, 1, size, stdout);
 +	} else {
@@ -694,12 +695,12 @@ index 00000000..c4644975
 +		ssize_t got;
 +		while ((got = read(STDIN_FILENO, buffer, sizeof(buffer))) > 0)
 +			text.append(buffer, got);
-+		be_clipboard->Clear();
-+		be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, text.data(),
++		clipboard.Clear();
++		clipboard.Data()->AddData("text/plain", B_MIME_TYPE, text.data(),
 +			text.size());
-+		be_clipboard->Commit();
++		clipboard.Commit();
 +	}
-+	be_clipboard->Unlock();
++	clipboard.Unlock();
 +	return 0;
 +}
 +

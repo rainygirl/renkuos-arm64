@@ -1,0 +1,540 @@
+From: RENKU arm64
+Subject: [PATCH] renku_windows: where RenkuOS's windows are, for seamless mode
+
+In seamless mode (run-qemu-renku-arm64.sh --seamless, View > Seamless in
+QEMU's menu) the Mac shows each of RenkuOS's windows as a window of its
+own -- RenkuOS's yellow tab and border included, nothing around them --
+cut out of the guest's screen. For that it needs to know where they are,
+their decorator's shape included, which nothing told an application.
+
+ - app_server: AS_GET_WINDOW_SHAPE ('RSws', a fixed code as RenkuOS's
+   others, so that an app_server without it answers B_ERROR):
+   Desktop::WriteWindowShape() answers a window's frame, its decorator's
+   footprint (the tab and border rectangles) and whether it is shown,
+   has the focus or is the desktop's own; libbe's
+   BPrivate::get_window_shape() asks for it.
+ - renku_windows (src/bin/renku_windows), a background application started
+   at login: listens on TCP port 2286 (peers 10.0.2.2 and 127.0.0.1 only;
+   QEMU's user network forwards a port of the Mac's to it) and tells each
+   connection (the newest four, so that a test can look while the Mac
+   does) what the current workspace shows, whenever it changes (looked at
+   20 times a second, only while someone listens):
+   "windows <count> <screen width> <screen height>", then a line a window,
+   the frontmost first, the desktop's own left out: token, focus, frame and
+   the decorator's rectangles, in pixels. Input comes back as any other
+   (QMP input-send-event from the Mac); nothing else is needed here.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 9d5e14a5..bb80658f 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	renice
+ 	renku_clipboard
+ 	renku_drop
++	renku_windows
+ 	renku_grow_boot
+ 	renku_resize
+ 	renku_apps
+diff --git a/data/launch/user b/data/launch/user
+index c4f2c679..01821b4b 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -28,6 +28,11 @@ target desktop {
+ 		no_safemode
+ 	}
+ 
++	job x-vnd.Renku-windows {
++		launch /bin/renku_windows
++		no_safemode
++	}
++
+ 	job x-vnd.Renku-drop {
+ 		launch /bin/renku_drop
+ 		no_safemode
+diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
+index e00462a1..91aa3161 100644
+--- a/headers/private/app/ServerProtocol.h
++++ b/headers/private/app/ServerProtocol.h
+@@ -421,6 +421,12 @@ enum {
+ 	AS_BEGIN_WINDOW_DRAG		= 'RSwd',
+ };
+ 
++// RenkuOS: where a window is on screen, its tab and border included, see
++// BPrivate::get_window_shape(). Takes the window's server token (int32).
++enum {
++	AS_GET_WINDOW_SHAPE			= 'RSws',
++};
++
+ // bitmap allocation flags
+ enum {
+ 	kAllocator			= 0x1,
+diff --git a/headers/private/interface/WindowInfo.h b/headers/private/interface/WindowInfo.h
+index afade908..b9e07500 100644
+--- a/headers/private/interface/WindowInfo.h
++++ b/headers/private/interface/WindowInfo.h
+@@ -13,6 +13,8 @@
+ 
+ 
+ class BBitmap;
++class BRegion;
++class BRect;
+ 
+ struct window_info {
+ 	team_id		team;
+@@ -79,6 +81,17 @@ enum {
+ 	WINDOW_PREVIEW_DECORATOR	= 0x02
+ };
+ 
++// RenkuOS: where a window is on the screen: its frame (the contents), the
++// parts of its tab and border (none for a window without), and WINDOW_SHAPE_*.
++enum {
++	WINDOW_SHAPE_VISIBLE		= 0x01,		// shown, not minimized
++	WINDOW_SHAPE_FOCUS			= 0x02,		// the window with the focus
++	WINDOW_SHAPE_DESKTOP		= 0x04		// the desktop's own window
++};
++
++status_t get_window_shape(int32 windowToken, BRect* _frame,
++	BRegion* _decorator, uint32* _flags);
++
+ status_t get_window_preview(int32 windowToken, BBitmap* bitmap,
+ 	uint32 flags = 0, BRect* _used = NULL);
+ // RenkuOS: while this application wants it, hidden windows and windows on
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index 65179ac7..0cf0a572 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -303,6 +303,7 @@ SubInclude HAIKU_TOP src bin power ;
+ SubInclude HAIKU_TOP src bin query ;
+ SubInclude HAIKU_TOP src bin rc ;
+ SubInclude HAIKU_TOP src bin renku_clipboard ;
++SubInclude HAIKU_TOP src bin renku_windows ;
+ SubInclude HAIKU_TOP src bin screen_blanker ;
+ SubInclude HAIKU_TOP src bin screenmode ;
+ SubInclude HAIKU_TOP src bin sonyctl ;
+diff --git a/src/bin/renku_windows/Jamfile b/src/bin/renku_windows/Jamfile
+new file mode 100644
+index 00000000..e56015bc
+--- /dev/null
++++ b/src/bin/renku_windows/Jamfile
+@@ -0,0 +1,9 @@
++SubDir HAIKU_TOP src bin renku_windows ;
++
++UsePrivateHeaders interface ;
++
++Application renku_windows :
++	renku_windows.cpp
++	: be $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
++	: renku_windows.rdef
++;
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+new file mode 100644
+index 00000000..3cfe78a4
+--- /dev/null
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -0,0 +1,248 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * renku_windows: where RenkuOS's windows are, for the Mac.
++ *
++ * In seamless mode the Mac shows each of RenkuOS's windows -- its yellow tab
++ * and its border included -- as a window of its own, next to the Mac's,
++ * cut out of the guest's screen (run-qemu-renku-arm64.sh --seamless, the
++ * qemu-notch dylib's "Seamless"). It needs to know where they are: this
++ * listens on TCP port 2286 (QEMU's user network forwards a port of the
++ * Mac's 127.0.0.1 to it; peers 10.0.2.2 and 127.0.0.1 only) and, to each
++ * connection (the newest four; a test may look while the Mac does), says
++ * what the current workspace shows whenever that changes (looked at 20
++ * times a second while someone listens):
++ *
++ *	windows <count> <screen width> <screen height>
++ *	<token> <flags> <left> <top> <right> <bottom> <n> <l t r b> * n
++ *	...
++ *
++ * one line a window, the frontmost first, the desktop's own left out; the
++ * frame is the contents (BRect's inclusive coordinates, in pixels), the n
++ * rectangles its tab and border; flags 1: it has the focus. Nothing comes
++ * the other way: the Mac's clicks and keys reach RenkuOS as any other.
++ */
++
++
++#include <Application.h>
++#include <Region.h>
++#include <Screen.h>
++
++#include <WindowInfo.h>
++
++#include <arpa/inet.h>
++#include <errno.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <unistd.h>
++
++#include <string>
++
++
++static const int kPort = 2286;
++static const bigtime_t kInterval = 50000;
++static const int kListeners = 4;
++
++
++static bool
++send_all(int socket, const std::string& text)
++{
++	const char* bytes = text.data();
++	size_t length = text.size();
++	while (length > 0) {
++		ssize_t sent = send(socket, bytes, length, 0);
++		if (sent <= 0) {
++			if (sent < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		bytes += sent;
++		length -= sent;
++	}
++	return true;
++}
++
++
++/*!	What the current workspace shows, as it is sent. */
++static std::string
++describe_windows()
++{
++	BRect screen = BScreen().Frame();
++	int32* tokens = NULL;
++	int32 count = 0;
++	if (BPrivate::get_window_order(current_workspace(), &tokens, &count)
++			!= B_OK)
++		count = 0;
++
++	std::string lines;
++	int32 shown = 0;
++	for (int32 i = 0; i < count; i++) {
++		BRect frame;
++		BRegion decorator;
++		uint32 flags;
++		if (BPrivate::get_window_shape(tokens[i], &frame, &decorator, &flags)
++				!= B_OK
++			|| (flags & BPrivate::WINDOW_SHAPE_VISIBLE) == 0
++			|| (flags & BPrivate::WINDOW_SHAPE_DESKTOP) != 0
++			|| !frame.IsValid())
++			continue;
++		char line[256];
++		snprintf(line, sizeof(line), "%" B_PRId32 " %d %d %d %d %d %" B_PRId32,
++			tokens[i], (flags & BPrivate::WINDOW_SHAPE_FOCUS) != 0 ? 1 : 0,
++			(int)frame.left, (int)frame.top, (int)frame.right,
++			(int)frame.bottom, decorator.CountRects());
++		lines += line;
++		for (int32 j = 0; j < decorator.CountRects(); j++) {
++			clipping_rect rect = decorator.RectAtInt(j);
++			snprintf(line, sizeof(line), " %d %d %d %d", (int)rect.left,
++				(int)rect.top, (int)rect.right, (int)rect.bottom);
++			lines += line;
++		}
++		lines += "\n";
++		shown++;
++	}
++	free(tokens);
++
++	char header[96];
++	snprintf(header, sizeof(header), "windows %" B_PRId32 " %d %d\n", shown,
++		(int)screen.Width() + 1, (int)screen.Height() + 1);
++	return header + lines;
++}
++
++
++class WindowsApp : public BApplication {
++public:
++	WindowsApp()
++		:
++		BApplication("application/x-vnd.Renku-windows")
++	{
++		pthread_mutex_init(&fLock, NULL);
++		for (int i = 0; i < kListeners; i++)
++			fSockets[i] = -1;
++	}
++
++	virtual void ReadyToRun()
++	{
++		resume_thread(spawn_thread(_Listen, "renku windows listener",
++			B_NORMAL_PRIORITY, this));
++		resume_thread(spawn_thread(_Watch, "renku windows watcher",
++			B_NORMAL_PRIORITY, this));
++	}
++
++private:
++	static status_t _Listen(void* data)
++	{
++		WindowsApp* app = (WindowsApp*)data;
++		int listener = -1;
++		while (listener < 0) {
++			listener = socket(AF_INET, SOCK_STREAM, 0);
++			int one = 1;
++			setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++			sockaddr_in address;
++			memset(&address, 0, sizeof(address));
++			address.sin_family = AF_INET;
++			address.sin_port = htons(kPort);
++			address.sin_addr.s_addr = htonl(INADDR_ANY);
++			if (listener < 0
++				|| bind(listener, (sockaddr*)&address, sizeof(address)) != 0
++				|| listen(listener, 2) != 0) {
++				// (the network stack may not be up yet)
++				if (listener >= 0)
++					close(listener);
++				listener = -1;
++				snooze(2000000);
++			}
++		}
++		while (true) {
++			sockaddr_in peer;
++			socklen_t length = sizeof(peer);
++			int socket = accept(listener, (sockaddr*)&peer, &length);
++			if (socket < 0) {
++				if (errno != EINTR)
++					snooze(100000);
++				continue;
++			}
++			uint32 from = ntohl(peer.sin_addr.s_addr);
++			if (from != 0x0a000202 && from != 0x7f000001) {
++				close(socket);
++				continue;
++			}
++			int one = 1;
++			setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++			struct timeval timeout = { 2, 0 };	// a peer that reads nothing
++			setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &timeout,
++				sizeof(timeout));
++			// a free place, or the oldest connection's
++			pthread_mutex_lock(&app->fLock);
++			int slot = 0;
++			for (int i = 0; i < kListeners; i++) {
++				if (app->fSockets[i] < 0) {
++					slot = i;
++					break;
++				}
++				if (app->fSince[i] < app->fSince[slot])
++					slot = i;
++			}
++			if (app->fSockets[slot] >= 0) {
++				shutdown(app->fSockets[slot], SHUT_RDWR);
++				close(app->fSockets[slot]);
++			}
++			app->fSockets[slot] = socket;
++			app->fSince[slot] = system_time();
++			app->fSent[slot].clear();
++			pthread_mutex_unlock(&app->fLock);
++		}
++		return B_OK;
++	}
++
++	static status_t _Watch(void* data)
++	{
++		WindowsApp* app = (WindowsApp*)data;
++		while (true) {
++			snooze(kInterval);
++			pthread_mutex_lock(&app->fLock);
++			bool listening = false;
++			for (int i = 0; i < kListeners; i++)
++				listening |= app->fSockets[i] >= 0;
++			pthread_mutex_unlock(&app->fLock);
++			if (!listening)
++				continue;
++
++			std::string now = describe_windows();
++			pthread_mutex_lock(&app->fLock);
++			for (int i = 0; i < kListeners; i++) {
++				if (app->fSockets[i] < 0 || now == app->fSent[i])
++					continue;
++				if (send_all(app->fSockets[i], now))
++					app->fSent[i] = now;
++				else {
++					close(app->fSockets[i]);
++					app->fSockets[i] = -1;
++				}
++			}
++			pthread_mutex_unlock(&app->fLock);
++		}
++		return B_OK;
++	}
++
++	pthread_mutex_t		fLock;
++	int					fSockets[kListeners];
++	bigtime_t			fSince[kListeners];
++	std::string			fSent[kListeners];
++};
++
++
++int
++main()
++{
++	WindowsApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/bin/renku_windows/renku_windows.rdef b/src/bin/renku_windows/renku_windows.rdef
+new file mode 100644
+index 00000000..1c3ff9f4
+--- /dev/null
++++ b/src/bin/renku_windows/renku_windows.rdef
+@@ -0,0 +1,3 @@
++resource app_signature "application/x-vnd.Renku-windows";
++
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
+diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
+index 98b434be..9dea03be 100644
+--- a/src/kits/interface/InterfaceDefs.cpp
++++ b/src/kits/interface/InterfaceDefs.cpp
+@@ -54,6 +54,7 @@
+ #include <truncate_string.h>
+ #include <utf8_functions.h>
+ #include <WidthBuffer.h>
++#include <Region.h>
+ #include <WindowInfo.h>
+ 
+ 
+@@ -1936,6 +1937,49 @@ get_window_preview(int32 windowToken, BBitmap* bitmap, uint32 flags,
+ 	return code;
+ }
+ 
++/*!	RenkuOS: where the window \a windowToken (a server token) is on the
++	screen: \a _frame its contents, \a _decorator its tab and border (empty
++	for a window without), \a _flags WINDOW_SHAPE_*. Any may be NULL.
++*/
++status_t
++get_window_shape(int32 windowToken, BRect* _frame, BRegion* _decorator,
++	uint32* _flags)
++{
++	BPrivate::AppServerLink link;
++	link.StartMessage(AS_GET_WINDOW_SHAPE);
++	link.Attach<int32>(windowToken);
++
++	int32 code;
++	status_t status = link.FlushWithReply(code);
++	if (status != B_OK)
++		return status;
++	if (code != B_OK)
++		return code;
++
++	uint32 flags;
++	BRect frame;
++	int32 count;
++	link.Read<uint32>(&flags);
++	link.Read<BRect>(&frame);
++	if (link.Read<int32>(&count) != B_OK)
++		return B_ERROR;
++	if (_decorator != NULL)
++		_decorator->MakeEmpty();
++	for (int32 i = 0; i < count; i++) {
++		BRect rect;
++		if (link.Read<BRect>(&rect) != B_OK)
++			return B_ERROR;
++		if (_decorator != NULL)
++			_decorator->Include(rect);
++	}
++	if (_frame != NULL)
++		*_frame = frame;
++	if (_flags != NULL)
++		*_flags = flags;
++	return B_OK;
++}
++
++
+ /*!	RenkuOS: with \a keep, windows keep their last picture when they are
+ 	hidden or leave the current workspace, so that get_window_preview() can
+ 	still show it, until this application takes it back or quits. Windows
+diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
+index 8319c6f4..d2d4b39b 100644
+--- a/src/servers/app/Desktop.cpp
++++ b/src/servers/app/Desktop.cpp
+@@ -2847,6 +2847,45 @@ Desktop::WriteWindowInfo(int32 serverToken, BPrivate::LinkSender& sender)
+ }
+ 
+ 
++/*!	RenkuOS: see BPrivate::get_window_shape(). */
++void
++Desktop::WriteWindowShape(int32 serverToken, BPrivate::LinkSender& sender)
++{
++	AutoWriteLocker locker(fWindowLock);
++	PthreadMutexLocker tokenLocker(BPrivate::gDefaultTokens.GetLock());
++
++	::ServerWindow* serverWindow;
++	if (BPrivate::gDefaultTokens.GetToken(serverToken, B_SERVER_TOKEN,
++			(void**)&serverWindow) != B_OK || serverWindow->Window() == NULL) {
++		sender.StartMessage(B_ENTRY_NOT_FOUND);
++		sender.Flush();
++		return;
++	}
++	::Window* window = serverWindow->Window();
++
++	uint32 flags = 0;
++	if (!window->IsHidden() && !window->IsMinimized() && window->IsVisible())
++		flags |= BPrivate::WINDOW_SHAPE_VISIBLE;
++	if (window == FocusWindow())
++		flags |= BPrivate::WINDOW_SHAPE_FOCUS;
++	if (window->Feel() == kDesktopWindowFeel)
++		flags |= BPrivate::WINDOW_SHAPE_DESKTOP;
++
++	BRegion decorator;
++	if (::Decorator* decor = window->Decorator())
++		decorator = decor->GetFootprint();
++
++	int32 count = std::min(decorator.CountRects(), (int32)64);
++	sender.StartMessage(B_OK);
++	sender.Attach<uint32>(flags);
++	sender.Attach<BRect>(window->Frame());
++	sender.Attach<int32>(count);
++	for (int32 i = 0; i < count; i++)
++		sender.Attach<BRect>(decorator.RectAt(i));
++	sender.Flush();
++}
++
++
+ void
+ Desktop::WriteWindowOrder(int32 workspace, BPrivate::LinkSender& sender)
+ {
+diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
+index 33f68c85..ad9af588 100644
+--- a/src/servers/app/Desktop.h
++++ b/src/servers/app/Desktop.h
+@@ -271,6 +271,8 @@ public:
+ 
+ 			void				WriteWindowList(team_id team,
+ 									BPrivate::LinkSender& sender);
++			void				WriteWindowShape(int32 serverToken,
++									BPrivate::LinkSender& sender);
+ 			void				WriteWindowInfo(int32 serverToken,
+ 									BPrivate::LinkSender& sender);
+ 			void				WriteApplicationOrder(int32 workspace,
+diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
+index 82ad5f7b..63d86f27 100644
+--- a/src/servers/app/ServerApp.cpp
++++ b/src/servers/app/ServerApp.cpp
+@@ -3663,6 +3663,19 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			break;
+ 		}
+ 
++		case AS_GET_WINDOW_SHAPE:
++		{
++			// RenkuOS: see BPrivate::get_window_shape().
++			int32 serverToken;
++			if (link.Read<int32>(&serverToken) == B_OK)
++				fDesktop->WriteWindowShape(serverToken, fLink.Sender());
++			else {
++				fLink.StartMessage(B_BAD_VALUE);
++				fLink.Flush();
++			}
++			break;
++		}
++
+ 		case AS_BEGIN_WINDOW_DRAG:
+ 		{
+ 			// RenkuOS: the program drags one of its windows by a title bar

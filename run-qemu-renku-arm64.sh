@@ -23,6 +23,8 @@
 #   ./run-qemu-renku-arm64.sh --window       start in a window instead of full
 #                                       screen (Cmd-F toggles either way);
 #                                       --fullscreen is accepted, the default
+#   ./run-qemu-renku-arm64.sh --seamless     each of RenkuOS's windows a window
+#                                       of the Mac's (see "Seamless" below)
 #   ./run-qemu-renku-arm64.sh --restore      put back the copy of the disk taken
 #                                       after the last clean shutdown, then
 #                                       boot (see "Clean copies" below)
@@ -108,6 +110,18 @@
 #   Air) and its real size, and R Retina picks the UI scale from that;
 #   RENKU_RES=WxH overrides the resolution, RENKU_GUEST_SCALE multiplies it,
 #   RENKU_NOTCH=0 leaves QEMU's own full screen alone.
+#
+# Seamless (--seamless, or View > Seamless / Control-Command-S any time):
+#   each of RenkuOS's windows -- its yellow tab and border included, nothing
+#   of the Mac's around it -- a window of its own among the Mac's, RenkuOS's
+#   desktop gone. renku_windows in the guest (arm64-patch 0067, port 2286,
+#   forwarded from a port of 127.0.0.1 picked here) says where its windows
+#   are; the dylib cuts each out of QEMU's picture of the screen and passes
+#   clicks and keys back through a QMP monitor of its own ($RUN_DIR/
+#   seamless.qmp). RenkuOS's screen is the Mac's, below the menu bar and
+#   beside the Dock, a pixel for a pixel. Starts in a window (not full
+#   screen) and turns seamless once RenkuOS's desktop is up.
+#   RENKU_SEAMLESS=0 leaves it out altogether.
 #
 # Clipboard (on by default, arm64-patch 0065):
 #   RenkuOS's clipboard and the Mac's are one: text, styled text (RTF both
@@ -287,7 +301,7 @@ DISK="${RENKU_DISK:-$DIR/renku-arm64-vm.img}"
 ISO="${RENKU_ISO:-$DIR/renku-arm64.iso}"
 HDA_CODEC="hda-output"
 
-INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; FULLSCREEN=1
+INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; FULLSCREEN=1; SEAMLESS=0
 RESTORE=0; REPORT=0; STATUS=0
 for a in "$@"; do
 	case "$a" in
@@ -299,6 +313,7 @@ for a in "$@"; do
 		--clipboard) ;;	# (on by default now: RENKU_CLIPBOARD)
 		--fullscreen) FULLSCREEN=1 ;;
 		--window)    FULLSCREEN=0 ;;
+		--seamless)  FULLSCREEN=0; SEAMLESS=1 ;;
 		--restore)   RESTORE=1 ;;
 		--report)    REPORT=1 ;;
 		--status)    STATUS=1 ;;
@@ -757,6 +772,16 @@ if [ "$HEADLESS" = "0" ] && [ "${RENKU_SCROLL:-1}" = "1" ]; then
 	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
 fi
+# Seamless (arm64-patch 0067; see "Seamless" above): renku_windows' port
+# 2286, through a port of the Mac's own, and a QMP monitor for the dylib.
+SEAM_FWD=""
+SEAM_PORT=""
+SEAM_QMP=""
+if [ "$OS" = "Darwin" ] && [ "$HEADLESS" = "0" ] && [ "${RENKU_SEAMLESS:-1}" = "1" ]; then
+	SEAM_PORT="${RENKU_SEAMLESS_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
+	[ -n "$SEAM_PORT" ] && SEAM_FWD=",hostfwd=tcp:127.0.0.1:$SEAM_PORT-:2286"
+	SEAM_QMP="$RUN_DIR/seamless.qmp"
+fi
 # The clipboard (arm64-patch 0065; see "Clipboard" above): renku_clipboard's
 # port 2285, through a port of the Mac's own picked here, for the dylib.
 CLIP_FWD=""
@@ -765,7 +790,7 @@ if [ "$OS" = "Darwin" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
 	CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
@@ -1032,6 +1057,15 @@ else
 		[ -z "${RENKU_SCROLL_POINTS:-}" ] || ENV_ARGS+=(QEMU_SCROLL_POINTS="$RENKU_SCROLL_POINTS")
 	fi
 fi
+if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$SEAM_PORT" ]; then
+	ENV_ARGS+=(QEMU_SEAMLESS_PORT="$SEAM_PORT" QEMU_SEAMLESS_QMP="$SEAM_QMP")
+	case "${COCOA:-}" in *swap-opt-cmd=on*) ENV_ARGS+=(QEMU_SEAMLESS_SWAP_CMD=1) ;; esac
+	[ "$SEAMLESS" = "1" ] && ENV_ARGS+=(QEMU_SEAMLESS=1)
+fi
+# (tests/window-e2e.sh: what a person would do with the window, over a socket)
+if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "${RENKU_NOTCH_TEST:-}" ]; then
+	ENV_ARGS+=(QEMU_NOTCH_TEST="$RENKU_NOTCH_TEST")
+fi
 if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$CLIP_PORT" ]; then
 	ENV_ARGS+=(QEMU_CLIPBOARD_PORT="$CLIP_PORT")
 	[ -z "${RENKU_CLIPBOARD_PASTEBOARD:-}" ] || ENV_ARGS+=(QEMU_CLIPBOARD_PASTEBOARD="$RENKU_CLIPBOARD_PASTEBOARD")
@@ -1106,6 +1140,9 @@ qemu_args_for() {
 		-audiodev "$AUDIO",id=snd0 -device intel-hda -device "$HDA_CODEC",audiodev=snd0 \
 		-qmp unix:"$QMP",server,nowait \
 		-qmp unix:"$EVENTS",server,nowait
+	if [ -n "$SEAM_QMP" ]; then
+		printf '%s\n' -qmp unix:"$SEAM_QMP",server,nowait
+	fi
 	printf '%s\n' "${DISPLAY_ARGS[@]}"
 	if [ -n "${HOLD_ARGS+set}" ] && [ "${#HOLD_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${HOLD_ARGS[@]}"
