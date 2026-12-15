@@ -427,10 +427,12 @@ else
 	fail "the session was not picked up: $(grep '^resume:' "$LOG" | tr '\n' ' ')"
 fi
 qmp system_powerdown || true
-if wait_launcher 240 && grep -q '^snapshot: ' "$LOG" && [ ! -f "$OVERLAY.vmstate" ]; then
+# (RENKU_SNAPSHOT=0 here: no clean copy to look for) gone, and no session
+# left to pick up, which only a shutdown from inside removes
+if wait_launcher 240 && [ ! -f "$OVERLAY.vmstate" ]; then
 	pass "the power button shut the guest down"
 else
-	fail "the guest did not shut down cleanly: $(grep -E '^(shutdown|snapshot):' "$LOG" | tail -2 | tr '\n' ' ')"
+	fail "the guest did not shut down cleanly: launcher $(kill -0 "$LAUNCHER" 2>/dev/null && echo running || echo gone), session $([ -f "$OVERLAY.vmstate" ] && echo left || echo none); $(grep -E '^shutdown:' "$LOG" | tail -1)"
 fi
 LAUNCHER=""
 COMPLETED=1
