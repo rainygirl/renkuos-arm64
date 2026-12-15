@@ -195,9 +195,17 @@ trap finish EXIT
 # --- first boot, in a window --------------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.vmstate" "$OVERLAY.vmstate.info"
 start_guest || exit 1
-curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
-curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null \
-	|| { fail "the share does not take this run's key"; exit 1; }
+# (under TCG the share can answer before it has this run's key, or before
+# the home volume is there: try for a while)
+put_key() {
+	curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
+	curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null
+}
+if ! wait_for 120 put_key; then
+	fail "the share does not take this run's key (HTTP $(curl -s -m 10 -o /dev/null -w '%{http_code}' \
+		-T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys"))"
+	exit 1
+fi
 wait_for 120 guest true || { fail "no ssh login"; exit 1; }
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
