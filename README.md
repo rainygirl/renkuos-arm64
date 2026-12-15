@@ -77,6 +77,15 @@ Both are attached to the
 as `renku-arm64-current.iso` and `renku-arm64-live-current.iso`; MacRenkuOS
 fetches the latter by that name, so a release must keep it.
 
+Both are built on RenkuOS/Source `ba4356ca6d`, whose kernel unlocks the
+cache that `madvise(MADV_FREE)` used to leave locked, so a `munmap()` after
+it no longer panics with "double lock". The RENKU Apps packages on them are
+the very files RENKU Apps publishes (`0071`; `tools/pkgman-packages.sh
+check-iso` checks an ISO): R AppMarket 1.2.1-1, the Korean input method
+(koreanime) 1.2.0-1, the image translators 1.0.0-1 and, on the live image,
+R Chromium 154.0.8036.0-35. Everything else from RENKU Apps is installed
+with R AppMarket or `pkgman`.
+
 ## Building the ISO
 
 ```sh
@@ -493,6 +502,20 @@ they publish now (R Chromium's revisions are replaced within hours). Build
 ISO keeps a copy of each in this repository's `build-deps` prerelease, which
 the build falls back to, and a daily workflow (`.github/workflows/deps.yml`,
 `tools/build-deps.py`) fails if one is gone from its server with no copy.
+
+This port's own packages (R AppMarket, the image translators, the Korean
+input method, R Chromium) are published in RENKU Apps. One whose pinned
+version is still published there goes on the image as the file RENKU Apps
+publishes, checked against its signed `SHA256SUMS` (`0071`,
+`tools/pkgman-packages.sh`); only a version it no longer publishes comes
+from `arm64-patch/packages`. The build's last step checks every package
+on the ISO that the signed list names, and fails if one differs
+(`RENKU_ALLOW_PACKAGE_MISMATCH=1` lets it finish anyway). The same check
+runs on any ISO:
+
+```sh
+tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # on the Mac, in the haiku-builder container
+```
 
 ## SSH
 

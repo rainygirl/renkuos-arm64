@@ -75,6 +75,15 @@ arm64 포팅 자체를 패치하는 건 없습니다. 이 디렉터리가 더하
 올라갑니다. MacRenkuOS는 뒤의 것을 이 이름으로 받아가므로 릴리스마다 이
 이름을 유지해야 합니다.
 
+두 ISO 모두 RenkuOS/Source `ba4356ca6d` 위에서 빌드합니다. 이 커널은
+`madvise(MADV_FREE)`가 잠근 채 두던 캐시를 풀어 주므로, 그 뒤의 `munmap()`이
+더 이상 "double lock" 패닉을 내지 않습니다. 이미지에 들어가는 RENKU Apps
+패키지는 RENKU Apps가 배포하는 바로 그 파일입니다(`0071`; ISO는
+`tools/pkgman-packages.sh check-iso`로 확인합니다): R AppMarket 1.2.1-1,
+한글 입력기(koreanime) 1.2.0-1, 이미지 트랜슬레이터 1.0.0-1, 그리고 라이브
+이미지에는 R Chromium 154.0.8036.0-35. RENKU Apps의 나머지 앱은 R AppMarket이나
+`pkgman`으로 설치합니다.
+
 ## ISO 빌드
 
 ```sh
@@ -454,6 +463,19 @@ Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 
 사본을 이 저장소의 `build-deps` 프리릴리스에 보관하고, 원본이 사라지면 빌드가
 그 사본을 씁니다. 매일 도는 워크플로(`.github/workflows/deps.yml`,
 `tools/build-deps.py`)는 원본도 사본도 없는 패키지가 생기면 실패합니다.
+
+이 포트의 자체 패키지(R AppMarket, 이미지 트랜슬레이터, 한국어 입력기, R
+Chromium)는 RENKU Apps에 배포되어 있습니다. 고정한 버전이 아직 배포 중이면
+RENKU Apps가 배포하는 바로 그 파일을, 서명된 `SHA256SUMS`로 확인해서 이미지에
+넣습니다(`0071`, `tools/pkgman-packages.sh`). 더는 배포하지 않는 버전만
+`arm64-patch/packages`에서 가져옵니다. 빌드의 마지막 단계는 ISO에 든 패키지
+중 서명된 목록에 있는 것을 모두 확인하고, 하나라도 다르면 실패합니다
+(`RENKU_ALLOW_PACKAGE_MISMATCH=1`이면 그래도 끝까지 진행합니다). 같은 확인을
+어떤 ISO에든 돌릴 수 있습니다.
+
+```sh
+tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # 맥에서는 haiku-builder 컨테이너 안에서
+```
 
 ## SSH
 
