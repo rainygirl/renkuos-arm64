@@ -1,0 +1,457 @@
+From: RENKU arm64
+Subject: [PATCH] renku_drop: files dropped from the Mac land in the folder window under them
+
+The launcher's qemu-notch dylib copies files and folders dragged from the
+Finder onto QEMU's window into RenkuOS through renku_webdavd's share -- onto
+the Desktop, wherever on the screen they were dropped: into an open folder
+window, they still had to be moved there by hand.
+
+src/bin/renku_drop (MIT), started with the desktop (data/launch/user): it
+watches ~/config/cache/renku-drops/ (leaving .ready there to say it runs).
+The dylib, seeing .ready, uploads what was dropped into <id>/ there and
+then puts a request beside it -- "renku-drop 1", where it was dropped as
+fractions of the screen, the names, "end" -- as <id>.part, moved to
+<id>.drop so it is never read half written. renku_drop finds the window in
+front at that point in app_server's own order on the current workspace
+(BPrivate::get_window_order, get_window_info); if it is Tracker's, the
+Tracker window with that frame tells its folder (scripting: Path of Poses
+of Window n), else, or with no window there, the Desktop is the folder.
+What was dropped is moved there, a name already taken getting " 2", " 3"
+...; across volumes it is copied with its attributes (cp -a) and removed;
+where it cannot go (a read-only folder), the Desktop. A guest without it
+leaves no .ready, and the dylib copies onto the Desktop as before.
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 29582711..02063022 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -87,6 +87,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	reindex
+ 	release
+ 	renice
++	renku_drop
+ 	renku_grow_boot
+ 	renku_resize
+ 	renku_apps
+diff --git a/data/launch/user b/data/launch/user
+index e09bec75..1d68d3b3 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -19,6 +19,13 @@ target desktop {
+ 
+ 	# The screen follows the size of the QEMU window (see
+ 	# src/bin/renku_resize.cpp); quits on anything but virtio-gpu.
++	# Files dropped from the Mac go into the folder window they were
++	# dropped on (see src/bin/renku_drop.cpp)
++	job x-vnd.Renku-drop {
++		launch /bin/renku_drop
++		no_safemode
++	}
++
+ 	job x-vnd.Renku-resize {
+ 		launch /bin/renku_resize
+ 		no_safemode
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index 6a3f04be..eb902039 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -21,6 +21,7 @@ AddResources mimeset : mimeset.rdef ;
+ AddResources mountvolume : mountvolume.rdef ;
+ AddResources renku_apps : renku_apps.rdef ;
+ AddResources renku_resize : renku_resize.rdef ;
++AddResources renku_drop : renku_drop.rdef ;
+ AddResources notify : notify.rdef ;
+ AddResources setmime : setmime.rdef ;
+ AddResources urlwrapper : urlwrapper.rdef ;
+@@ -183,6 +184,12 @@ StdBinCommands
+ 	renku_resize.cpp
+ 	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
+ 
++# moves files dropped from the Mac into the folder window they were dropped
++# on (app_server's window order: private interface, as above)
++StdBinCommands
++	renku_drop.cpp
++	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++
+ # puts back the apps installed before a new live image (needs the home volume)
+ # and tells about updates to them
+ StdBinCommands
+diff --git a/src/bin/renku_drop.cpp b/src/bin/renku_drop.cpp
+new file mode 100644
+index 00000000..173c8e9a
+--- /dev/null
++++ b/src/bin/renku_drop.cpp
+@@ -0,0 +1,365 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * renku_drop: files dragged from the Mac onto QEMU's window land in the
++ * folder window they were dropped on.
++ *
++ * The Mac side (run-qemu-renku-arm64.sh's notch dylib) uploads what was
++ * dropped through renku_webdavd into ~/config/cache/renku-drops/<id>/ and
++ * then moves a request, <id>.drop, next to it:
++ *
++ *	renku-drop 1
++ *	<x> <y>		where it was dropped, as fractions of the screen
++ *	<name>		each thing dropped, in <id>/
++ *	...
++ *	end
++ *
++ * This takes each request: the window in front at that point -- in
++ * app_server's own order, on the current workspace -- is looked up in
++ * Tracker by its frame, and what was dropped is moved into the folder it
++ * shows (the Desktop when it is no Tracker window, or nothing is there). A
++ * name already taken gets " 2", " 3" and so on. Across volumes it is
++ * copied (cp -a), then removed. ~/config/cache/renku-drops/.ready says to
++ * the Mac side that it runs; without it, drops land on the Desktop as
++ * before.
++ */
++
++
++#include <Application.h>
++#include <Directory.h>
++#include <Entry.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Messenger.h>
++#include <NodeMonitor.h>
++#include <Path.h>
++#include <Roster.h>
++#include <Screen.h>
++#include <String.h>
++
++#include <WindowInfo.h>
++
++#include <errno.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include <vector>
++
++
++static const char* kSignature = "application/x-vnd.Renku-drop";
++static const char* kTrackerSignature = "application/x-vnd.Be-TRAK";
++static const uint32 kMsgRetry = 'rtry';
++
++
++class DropApp : public BApplication {
++public:
++								DropApp();
++
++	virtual	void				ReadyToRun();
++	virtual	void				MessageReceived(BMessage* message);
++
++private:
++			void				_Scan();
++			bool				_Take(const BEntry& request);
++			bool				_FolderAt(BPoint point, BPath& folder);
++			bool				_TrackerFolderWithFrame(const BMessenger& tracker,
++									BRect frame, BPath& folder);
++			status_t			_MoveInto(const BPath& from, const BPath& folder);
++
++			BPath				fDrops;
++			int32				fRetries;
++};
++
++
++DropApp::DropApp()
++	:
++	BApplication(kSignature),
++	fRetries(0)
++{
++}
++
++
++void
++DropApp::ReadyToRun()
++{
++	BPath path;
++	if (find_directory(B_USER_CACHE_DIRECTORY, &path, true) != B_OK
++		|| path.Append("renku-drops") != B_OK
++		|| create_directory(path.Path(), 0700) != B_OK) {
++		Quit();
++		return;
++	}
++	fDrops = path;
++
++	// what a request left from before (an earlier session) is taken too
++	BEntry entry(fDrops.Path());
++	node_ref nodeRef;
++	if (entry.GetNodeRef(&nodeRef) != B_OK
++		|| watch_node(&nodeRef, B_WATCH_DIRECTORY, this) != B_OK) {
++		Quit();
++		return;
++	}
++
++	BPath ready(fDrops);
++	ready.Append(".ready");
++	BFile(ready.Path(), B_CREATE_FILE | B_WRITE_ONLY);
++
++	_Scan();
++}
++
++
++void
++DropApp::MessageReceived(BMessage* message)
++{
++	switch (message->what) {
++		case B_NODE_MONITOR:
++			_Scan();
++			break;
++		case kMsgRetry:
++			_Scan();
++			break;
++		default:
++			BApplication::MessageReceived(message);
++	}
++}
++
++
++void
++DropApp::_Scan()
++{
++	BDirectory dir(fDrops.Path());
++	BEntry entry;
++	bool pending = false;
++	while (dir.GetNextEntry(&entry) == B_OK) {
++		char name[B_FILE_NAME_LENGTH];
++		entry.GetName(name);
++		size_t length = strlen(name);
++		if (length < 6 || strcmp(name + length - 5, ".drop") != 0)
++			continue;
++		if (!_Take(entry))
++			pending = true;
++	}
++	// a request that could not be read whole is looked at again, a few times
++	if (pending && fRetries++ < 20) {
++		BMessage retry(kMsgRetry);
++		snooze(250000);
++		PostMessage(&retry);
++	} else if (!pending)
++		fRetries = 0;
++}
++
++
++bool
++DropApp::_Take(const BEntry& request)
++{
++	BPath requestPath;
++	request.GetPath(&requestPath);
++	FILE* file = fopen(requestPath.Path(), "r");
++	if (file == NULL)
++		return true;
++
++	std::vector<BString> lines;
++	char line[B_PATH_NAME_LENGTH + 16];
++	while (fgets(line, sizeof(line), file) != NULL) {
++		size_t length = strlen(line);
++		while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
++			line[--length] = '\0';
++		lines.push_back(line);
++	}
++	fclose(file);
++
++	if (lines.size() < 3 || lines.back() != "end")
++		return false;	// not written whole yet
++	if (lines[0] != "renku-drop 1") {
++		unlink(requestPath.Path());
++		return true;
++	}
++
++	float x = 0, y = 0;
++	if (sscanf(lines[1].String(), "%f %f", &x, &y) != 2)
++		x = y = -1;
++
++	BPath staging(requestPath);
++	{
++		BString name(requestPath.Leaf());
++		name.Truncate(name.Length() - 5);
++		staging.GetParent(&staging);
++		staging.Append(name.String());
++	}
++
++	BPath folder;
++	BRect screen = BScreen().Frame();
++	if (x < 0 || x > 1 || y < 0 || y > 1
++		|| !_FolderAt(BPoint(screen.left + x * screen.Width(),
++				screen.top + y * screen.Height()), folder)) {
++		find_directory(B_DESKTOP_DIRECTORY, &folder, true);
++	}
++
++	for (size_t i = 2; i + 1 < lines.size(); i++) {
++		const BString& name = lines[i];
++		if (name.IsEmpty() || name.FindFirst('/') >= 0 || name == "." || name == "..")
++			continue;
++		BPath from(staging);
++		from.Append(name.String());
++		if (_MoveInto(from, folder) != B_OK) {
++			// the Desktop, then, rather than nowhere
++			BPath desktop;
++			find_directory(B_DESKTOP_DIRECTORY, &desktop, true);
++			_MoveInto(from, desktop);
++		}
++	}
++
++	unlink(requestPath.Path());
++	BString remove("rm -rf '");
++	remove << staging.Path() << "'";
++	if (strchr(staging.Path(), '\'') == NULL)
++		system(remove.String());
++	return true;
++}
++
++
++// The folder shown by the window in front at point, if it is Tracker's.
++bool
++DropApp::_FolderAt(BPoint point, BPath& folder)
++{
++	BMessenger tracker(kTrackerSignature);
++	if (!tracker.IsValid())
++		return false;
++	app_info trackerInfo;
++	if (be_roster->GetAppInfo(kTrackerSignature, &trackerInfo) != B_OK)
++		return false;
++
++	int32* tokens;
++	int32 count;
++	if (BPrivate::get_window_order(current_workspace(), &tokens, &count) != B_OK)
++		return false;
++
++	bool found = false;
++	for (int32 i = 0; i < count; i++) {
++		client_window_info* info = get_window_info(tokens[i]);
++		if (info == NULL)
++			continue;
++		BRect frame(info->window_left, info->window_top, info->window_right,
++			info->window_bottom);
++		bool visible = !info->is_mini && info->show_hide_level <= 0;
++		bool tracker = info->team == trackerInfo.team;
++		free(info);
++		if (!visible || !frame.Contains(point))
++			continue;
++		// the window in front there: a folder if it is Tracker's
++		found = tracker && _TrackerFolderWithFrame(BMessenger(kTrackerSignature),
++			frame, folder);
++		break;
++	}
++	free(tokens);
++	return found;
++}
++
++
++bool
++DropApp::_TrackerFolderWithFrame(const BMessenger& tracker, BRect frame,
++	BPath& folder)
++{
++	BMessage count(B_COUNT_PROPERTIES);
++	count.AddSpecifier("Window");
++	BMessage reply;
++	int32 windows;
++	if (tracker.SendMessage(&count, &reply, 1000000, 1000000) != B_OK
++		|| reply.FindInt32("result", &windows) != B_OK)
++		return false;
++
++	for (int32 i = 0; i < windows; i++) {
++		BMessage get(B_GET_PROPERTY);
++		get.AddSpecifier("Frame");
++		get.AddSpecifier("Window", i);
++		BRect windowFrame;
++		if (tracker.SendMessage(&get, &reply, 1000000, 1000000) != B_OK
++			|| reply.FindRect("result", &windowFrame) != B_OK)
++			continue;
++		if (fabs(windowFrame.left - frame.left) > 1
++			|| fabs(windowFrame.top - frame.top) > 1
++			|| fabs(windowFrame.right - frame.right) > 1
++			|| fabs(windowFrame.bottom - frame.bottom) > 1)
++			continue;
++
++		BMessage path(B_GET_PROPERTY);
++		path.AddSpecifier("Path");
++		path.AddSpecifier("Poses");
++		path.AddSpecifier("Window", i);
++		entry_ref ref;
++		if (tracker.SendMessage(&path, &reply, 1000000, 1000000) != B_OK
++			|| reply.FindRef("result", &ref) != B_OK)
++			return false;
++		BEntry entry(&ref, true);
++		if (!entry.IsDirectory() || entry.GetPath(&folder) != B_OK)
++			return false;
++		return true;
++	}
++	return false;
++}
++
++
++// Moves from into folder, under a name nothing there has yet.
++status_t
++DropApp::_MoveInto(const BPath& from, const BPath& folder)
++{
++	BEntry source(from.Path());
++	if (!source.Exists())
++		return B_ENTRY_NOT_FOUND;
++
++	BString name(from.Leaf());
++	BString stem(name), extension;
++	int32 dot = name.FindLast('.');
++	BEntry sourceEntry(from.Path());
++	if (dot > 0 && !sourceEntry.IsDirectory()) {
++		name.CopyInto(stem, 0, dot);
++		name.CopyInto(extension, dot, name.Length() - dot);
++	}
++	BPath target(folder);
++	target.Append(name.String());
++	for (int32 n = 2; BEntry(target.Path()).Exists(); n++) {
++		BString another(stem);
++		another << " " << n << extension;
++		target = folder;
++		target.Append(another.String());
++	}
++
++	BDirectory directory(folder.Path());
++	if (directory.InitCheck() != B_OK)
++		return directory.InitCheck();
++	status_t status = source.MoveTo(&directory, target.Leaf());
++	if (status != B_CROSS_DEVICE_LINK)
++		return status;
++
++	// another volume: copied, with its attributes, then removed
++	pid_t child = fork();
++	if (child < 0)
++		return errno;
++	if (child == 0) {
++		execl("/bin/cp", "cp", "-a", from.Path(), target.Path(), (char*)NULL);
++		_exit(127);
++	}
++	int result;
++	if (waitpid(child, &result, 0) < 0 || !WIFEXITED(result)
++		|| WEXITSTATUS(result) != 0)
++		return B_ERROR;
++	BString remove("rm -rf '");
++	remove << from.Path() << "'";
++	if (strchr(from.Path(), '\'') == NULL)
++		system(remove.String());
++	return B_OK;
++}
++
++
++int
++main()
++{
++	DropApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/bin/renku_drop.rdef b/src/bin/renku_drop.rdef
+new file mode 100644
+index 00000000..9d053757
+--- /dev/null
++++ b/src/bin/renku_drop.rdef
+@@ -0,0 +1,3 @@
++resource app_signature "application/x-vnd.Renku-drop";
++
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;

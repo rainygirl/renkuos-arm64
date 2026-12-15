@@ -975,11 +975,14 @@ else
 	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ "$RESUME" = "1" ]; then
 		ENV_ARGS+=(QEMU_SUSPEND_MARK="$RUN_DIR/suspend-asked")
 	fi
-	# Files dragged from the Finder onto the window are copied to RenkuOS's
-	# Desktop through the share (renku_webdavd), not the Mac's mount of it,
+	# Files dragged from the Finder onto the window are copied into the
+	# RenkuOS folder window they were dropped on (renku_drop, arm64-patch
+	# 0062), the Desktop when there is none or with an image from before
+	# it, through the share (renku_webdavd), not the Mac's mount of it,
 	# which the copy does not need. RENKU_DROP=0 turns it off.
 	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ "${RENKU_DROP:-1}" = "1" ]; then
-		ENV_ARGS+=(QEMU_DROP_URL="$SHARE_BASE/$SHARE_KEY/RenkuOS/Desktop/")
+		ENV_ARGS+=(QEMU_DROP_URL="$SHARE_BASE/$SHARE_KEY/RenkuOS/Desktop/"
+		           QEMU_DROP_STAGING_URL="$SHARE_BASE/$SHARE_KEY/RenkuOS/config/cache/renku-drops/")
 	fi
 	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$SCROLL_PORT" ]; then
 		ENV_ARGS+=(QEMU_SCROLL_PORT="$SCROLL_PORT")

@@ -55,7 +55,13 @@
 // (run-qemu-renku-arm64.sh gives the guest's Desktop through renku_webdavd's
 // share, so they appear on RenkuOS's desktop) -- PUT for files, MKCOL for
 // folders, a name already taken getting " 2", " 3", ... before its
-// extension. A failure beeps and is logged.
+// extension. A failure beeps and is logged. With QEMU_DROP_STAGING_URL as
+// well (~/config/cache/renku-drops/ in the guest) and renku_drop running
+// there (arm64-patch 0062; it leaves .ready in that folder), what is dropped
+// is uploaded into <id>/ there instead, and a request, <id>.drop (put as
+// <id>.part and moved: never seen half written), names it and where on the
+// screen it was dropped, as fractions of the view; renku_drop moves it into
+// the folder window under that point (see src/bin/renku_drop.cpp).
 //
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
@@ -343,6 +349,7 @@ static id<NSObject> gNoNap;
 
 // ---------------------------------------------------------------- dropping
 static NSURL* gDropURL;
+static NSURL* gDropStagingURL;
 static NSURLSession* gDropSession;
 
 static NSInteger DropStatus(NSMutableURLRequest* request, NSURL* file) {
@@ -382,7 +389,7 @@ static NSURL* DropTarget(NSURL* folder, NSString* name, BOOL directory) {
     return nil;
 }
 
-static BOOL DropOne(NSURL* source, NSURL* folder) {
+static BOOL DropOne(NSURL* source, NSURL* folder, NSString** placed) {
     NSNumber* isDirectory = nil, *isLink = nil;
     [source getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
     [source getResourceValue:&isLink forKey:NSURLIsSymbolicLinkKey error:nil];
@@ -391,6 +398,8 @@ static BOOL DropOne(NSURL* source, NSURL* folder) {
     NSURL* target = DropTarget(folder, source.lastPathComponent, isDirectory.boolValue);
     if (target == nil)
         return NO;
+    if (placed != NULL)
+        *placed = target.lastPathComponent;
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:target];
     if (!isDirectory.boolValue) {
         request.HTTPMethod = @"PUT";
@@ -406,7 +415,7 @@ static BOOL DropOne(NSURL* source, NSURL* folder) {
         contentsOfDirectoryAtURL:source includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
                          options:0 error:nil];
     for (NSURL* child in children)
-        ok = DropOne(child, target) && ok;
+        ok = DropOne(child, target, NULL) && ok;
     return ok;
 }
 
@@ -416,18 +425,82 @@ static NSDragOperation DraggingEntered(NSView* self, SEL _cmd, id<NSDraggingInfo
         ? NSDragOperationCopy : NSDragOperationNone;
 }
 
+static BOOL StatusOK(NSInteger status) {
+    return status >= 200 && status < 300;
+}
+
+// Into the guest's staging folder, then a request to renku_drop; NO when
+// the guest has no renku_drop (an image from before it), nothing uploaded.
+static BOOL DropAt(NSArray<NSURL*>* files, double x, double y, BOOL* ok) {
+    if (gDropStagingURL == nil)
+        return NO;
+    NSMutableURLRequest* ready = [NSMutableURLRequest
+        requestWithURL:[gDropStagingURL URLByAppendingPathComponent:@".ready"]];
+    ready.HTTPMethod = @"HEAD";
+    if (!StatusOK(DropStatus(ready, nil)))
+        return NO;
+
+    NSString* name = [NSUUID UUID].UUIDString;
+    NSURL* folder = [gDropStagingURL URLByAppendingPathComponent:name isDirectory:YES];
+    NSMutableURLRequest* mkcol = [NSMutableURLRequest requestWithURL:folder];
+    mkcol.HTTPMethod = @"MKCOL";
+    if (!StatusOK(DropStatus(mkcol, nil)))
+        return NO;
+    NSMutableString* request = [NSMutableString stringWithFormat:@"renku-drop 1\n%.4f %.4f\n", x, y];
+    *ok = YES;
+    for (NSURL* file in files) {
+        NSString* placed = nil;
+        BOOL one = DropOne(file, folder, &placed);
+        fprintf(stderr, "qemu-notch: dropped %s: %s\n", file.lastPathComponent.UTF8String,
+            one ? "copied to the guest" : "failed");
+        *ok = one && *ok;
+        if (placed != nil && ![placed containsString:@"\n"])
+            [request appendFormat:@"%@\n", placed];
+    }
+    [request appendString:@"end\n"];
+
+    NSString* temp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [name stringByAppendingString:@".drop"]];
+    [request writeToFile:temp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSURL* part = [gDropStagingURL URLByAppendingPathComponent:[name stringByAppendingString:@".part"]];
+    NSMutableURLRequest* put = [NSMutableURLRequest requestWithURL:part];
+    put.HTTPMethod = @"PUT";
+    BOOL sent = StatusOK(DropStatus(put, [NSURL fileURLWithPath:temp]));
+    [[NSFileManager defaultManager] removeItemAtPath:temp error:nil];
+    if (sent) {
+        NSMutableURLRequest* move = [NSMutableURLRequest requestWithURL:part];
+        move.HTTPMethod = @"MOVE";
+        [move setValue:[gDropStagingURL URLByAppendingPathComponent:
+                [name stringByAppendingString:@".drop"]].absoluteString
+            forHTTPHeaderField:@"Destination"];
+        sent = StatusOK(DropStatus(move, nil));
+    }
+    if (!sent)
+        *ok = NO;
+    return YES;
+}
+
 static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info) {
     NSArray<NSURL*>* files = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
     if (files.count == 0)
         return NO;
+    // where, as fractions of the view, which shows the guest's whole screen
+    NSPoint point = [self convertPoint:info.draggingLocation fromView:nil];
+    NSRect bounds = self.bounds;
+    double x = bounds.size.width > 0 ? point.x / bounds.size.width : -1;
+    double y = bounds.size.height > 0 ? point.y / bounds.size.height : -1;
+    if (!self.isFlipped && y >= 0)
+        y = 1 - y;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = YES;
-        for (NSURL* file in files) {
-            BOOL one = DropOne(file, gDropURL);
-            fprintf(stderr, "qemu-notch: dropped %s: %s\n", file.lastPathComponent.UTF8String,
-                one ? "copied to the guest" : "failed");
-            ok = one && ok;
+        if (!DropAt(files, x, y, &ok)) {
+            for (NSURL* file in files) {
+                BOOL one = DropOne(file, gDropURL, NULL);
+                fprintf(stderr, "qemu-notch: dropped %s: %s\n", file.lastPathComponent.UTF8String,
+                    one ? "copied to the guest" : "failed");
+                ok = one && ok;
+            }
         }
         if (!ok)
             dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); });
@@ -440,6 +513,9 @@ static void SetUpDropping(void) {
     if (url == NULL || *url == '\0')
         return;
     gDropURL = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    const char* staging = getenv("QEMU_DROP_STAGING_URL");
+    if (staging != NULL && *staging != '\0')
+        gDropStagingURL = [NSURL URLWithString:[NSString stringWithUTF8String:staging]];
     Class view = objc_getClass("QemuCocoaView");
     if (gDropURL == nil || view == Nil)
         return;
