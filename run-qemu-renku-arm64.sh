@@ -69,7 +69,14 @@
 #     reads without asking. RENKU_MIC=1 asks for it: macOS shows its
 #     dialog for the Terminal once, this launch goes on without it, and the
 #     next one has it once allowed.
-#     RENKU_MIC=0 never gives the guest one.
+#     RENKU_MIC=0 never gives the guest one. With a backend that is not
+#     CoreAudio (none, or wav: RENKU_AUDIO=wav,path=/tmp/out.wav records what
+#     the guest plays), RENKU_MIC=1 gives the guest an input without asking
+#     macOS anything; none and wav feed it silence.
+#   - RENKU_AUDIO_DEVICE=virtio gives the guest a virtio-sound device
+#     (virtio-sound-pci, arm64-patch's virtio_sound driver) instead of the
+#     emulated Intel HDA: an output stream, and an input stream whenever HDA
+#     would have been hda-duplex. HDA stays the default.
 #
 # Bridged networking (--bridged):
 #   The default NIC is QEMU usermode NAT (hostfwd tcp:127.0.0.1:2222-:22) --
@@ -109,7 +116,10 @@
 #   is offered the Mac's main display resolution (2560x1664 on a 13" MacBook
 #   Air) and its real size, and R Retina picks the UI scale from that;
 #   RENKU_RES=WxH overrides the resolution, RENKU_GUEST_SCALE multiplies it,
-#   RENKU_NOTCH=0 leaves QEMU's own full screen alone.
+#   RENKU_NOTCH=0 leaves QEMU's own full screen alone. Full screen on another
+#   display (a monitor plugged in or out, the lid closed) proposes that
+#   display's own resolution and size, and RenkuOS's UI scale follows its
+#   pixel density (renku_resize, arm64-patch 0068) -- unless RENKU_RES is set.
 #
 # Seamless (--seamless, or View > Seamless / Control-Command-S any time):
 #   each of RenkuOS's windows -- its yellow tab and border included, nothing
@@ -1025,6 +1035,10 @@ else
 	fi
 	if [ "${RENKU_NOTCH:-1}" = "1" ]; then
 		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_SIZE="$GUEST_FULL" QEMU_GRACEFUL_QMP="$QMP")
+		# full screen on another display proposes that one's resolution, as
+		# long as it is the launcher's own choice (no RENKU_RES)
+		[ -f "$NOTCH" ] && [ -z "${RENKU_RES:-}" ] \
+			&& ENV_ARGS+=(QEMU_NOTCH_FOLLOW=1 QEMU_NOTCH_GUEST_SCALE="$GUEST_SCALE")
 		# QEMU 11 sizes the guest as the view's points times the backing scale
 		# (it used the points alone before), so the dylib proposes points there.
 		QEMU_MAJOR="$(qemu-system-aarch64 --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -1)"
@@ -1106,7 +1120,21 @@ if [ "$OS" = "Darwin" ] && [ "$AUDIO" = "coreaudio" ] && [ "${RENKU_MIC:-auto}" 
 	elif [ "${RENKU_MIC:-auto}" = "1" ]; then
 		echo "audio:    no microphone: macOS says $mic for the Terminal (System Settings > Privacy & Security > Microphone)" >&2
 	fi
+elif [ "$AUDIO" != "coreaudio" ] && [ "${RENKU_MIC:-auto}" = "1" ]; then
+	HDA_CODEC="hda-duplex"
 fi
+
+# The sound device (see "RENKU_AUDIO_DEVICE" above). virtio-sound has one
+# output stream, and an input stream only where HDA would get line-in.
+case "${RENKU_AUDIO_DEVICE:-hda}" in
+	virtio)
+		VSND_STREAMS=1
+		[ "$HDA_CODEC" = "hda-duplex" ] && VSND_STREAMS=2
+		SOUND_ARGS=(-device virtio-sound-pci,audiodev=snd0,streams="$VSND_STREAMS",disable-legacy=on)
+		echo "audio:    virtio-sound, $VSND_STREAMS stream(s)" ;;
+	*)
+		SOUND_ARGS=(-device intel-hda -device "$HDA_CODEC",audiodev=snd0) ;;
+esac
 
 
 # The firmware waited 5 s for a key before starting the boot loader --
@@ -1138,8 +1166,8 @@ qemu_args_for() {
 	if [ "${#USB_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${USB_ARGS[@]}"
 	fi
+	printf '%s\n' -audiodev "$AUDIO",id=snd0 "${SOUND_ARGS[@]}"
 	printf '%s\n' \
-		-audiodev "$AUDIO",id=snd0 -device intel-hda -device "$HDA_CODEC",audiodev=snd0 \
 		-qmp unix:"$QMP",server,nowait \
 		-qmp unix:"$EVENTS",server,nowait
 	if [ -n "$SEAM_QMP" ]; then

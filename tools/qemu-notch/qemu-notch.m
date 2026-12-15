@@ -28,6 +28,15 @@
 // size at host_scale 1 (UI scale Automatic), and app_server picks the UI
 // scale from the EDID's pixel density.
 //
+// Another display: with QEMU_NOTCH_FOLLOW=1 (the launcher's own choice of
+// resolution, no RENKU_RES), full screen that lands on another display than
+// the one it started on -- an external monitor plugged in or out, the lid
+// closed -- proposes that display's own resolution (its native mode: the
+// panel's pixels, times QEMU_NOTCH_GUEST_SCALE) and size; renku_resize in the
+// guest (0050) takes the new size and, at a new pixel density, the UI scale
+// with it. Back on the first display, the launcher's size again. In a window
+// QEMU passes a new display's size on by itself.
+//
 // app_server picks that scale once, when it starts, and the guest reaches it
 // in a few seconds - sooner than a QEMU started from a background shell gets
 // into full screen, if it does at all (macOS ignores the full-screen request
@@ -202,6 +211,70 @@ static NSRect ScreenFrame(NSWindow* window) {
 
 // QEMU's resizeWindow runs on every guest mode change and sizes the window to
 // the guest; the overlay stays the size of the screen and the view scales.
+// ---------------------------------------------------------------- displays
+static BOOL gFollowDisplay;
+static int gGuestScale = 1;
+static CGDirectDisplayID gFirstDisplay;    // full screen's, when it was entered
+static NSSize gFirstSize;                  // what was proposed there
+
+static CGDirectDisplayID DisplayOf(NSScreen* screen) {
+    return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+// A display's own resolution: its native mode, or its largest
+static NSSize NativePixels(NSScreen* screen) {
+    NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
+    if (number == nil)
+        return NSZeroSize;
+    CGDirectDisplayID display = number.unsignedIntValue;
+    NSDictionary* options = @{ (__bridge NSString*)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+    NSSize native = NSZeroSize, largest = NSZeroSize;
+    for (CFIndex i = 0; modes != NULL && i < CFArrayGetCount(modes); i++) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        NSSize size = NSMakeSize(CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
+        if ((CGDisplayModeGetIOFlags(mode) & kDisplayModeNativeFlag) != 0
+            && size.width * size.height > native.width * native.height)
+            native = size;
+        if (size.width * size.height > largest.width * largest.height)
+            largest = size;
+    }
+    if (modes != NULL)
+        CFRelease(modes);
+    return native.width > 0 ? native : largest;
+}
+
+static void Refresh(NSView* view);
+
+// Full screen on another display, or the display changed: its resolution
+static void FollowDisplay(void) {
+    if (!gFollowDisplay || gOverlay == nil)
+        return;
+    NSScreen* screen = gOverlay.fullScreenWindow.screen ?: gOverlay.screen;
+    if (screen == nil)
+        return;
+    if (gFirstDisplay == 0) {
+        gFirstDisplay = DisplayOf(screen);
+        gFirstSize = gSize;
+    }
+    NSSize size = gFirstSize;
+    if (DisplayOf(screen) != gFirstDisplay) {
+        NSSize native = NativePixels(screen);
+        if (native.width < 640 || native.height < 400)
+            return;
+        size = NSMakeSize(native.width * gGuestScale, native.height * gGuestScale);
+    }
+    if (!NSEqualRects(gOverlay.frame, screen.frame))
+        [gOverlay setFrame:screen.frame display:YES];
+    if (NSEqualSizes(size, gSize))
+        return;
+    fprintf(stderr, "qemu-notch: %s display; full screen proposes %.0fx%.0f pixels\n",
+        DisplayOf(screen) == gFirstDisplay ? "back on the first" : "on another",
+        size.width, size.height);
+    gSize = size;
+    Refresh(gView);
+}
+
 static void SetContentSize(NSWindow* self, SEL _cmd, NSSize size) {
     if (IsOverlay(self)) {
         [self setFrame:ScreenFrame(self) display:YES];
@@ -316,6 +389,10 @@ static void EnterOverlay(NSWindow* full) {
     [overlay makeKeyAndOrderFront:nil];
     [overlay makeFirstResponder:view];
     Refresh(view);
+    if (gFirstDisplay == 0) {
+        gFirstDisplay = DisplayOf(full.screen ?: overlay.screen);
+        gFirstSize = gSize;
+    }
     // the guest's first look at the display is the panel's size
     StartGuest();
 }
@@ -1940,6 +2017,11 @@ __attribute__((constructor)) static void Init(void) {
         gSize = NSMakeSize(w, h);
     const char* points = getenv("QEMU_NOTCH_POINTS");
     gPoints = points != NULL && strcmp(points, "1") == 0;
+    const char* follow = getenv("QEMU_NOTCH_FOLLOW");
+    gFollowDisplay = gSize.width > 0 && follow != NULL && strcmp(follow, "1") == 0;
+    const char* guestScale = getenv("QEMU_NOTCH_GUEST_SCALE");
+    if (guestScale != NULL && atoi(guestScale) >= 1 && atoi(guestScale) <= 4)
+        gGuestScale = atoi(guestScale);
 
     InstallSizing();
 
@@ -1976,6 +2058,20 @@ __attribute__((constructor)) static void Init(void) {
     [center addObserverForName:NSWindowDidResizeNotification object:nil queue:nil
                     usingBlock:^(NSNotification* note) {
                         if (IsOverlay(note.object)) Refresh(gView);
+                    }];
+    // another display (see "Another display" at the top)
+    [center addObserverForName:NSWindowDidChangeScreenNotification object:nil queue:nil
+                    usingBlock:^(NSNotification* note) {
+                        if (gOverlay != nil && (note.object == gOverlay
+                                || note.object == gOverlay.fullScreenWindow))
+                            FollowDisplay();
+                    }];
+    [center addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification* note) {
+                        // after macOS has moved the windows
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
+                            dispatch_get_main_queue(), ^{ FollowDisplay(); });
                     }];
     // QEMU releases held keys and the mouse grab when its window loses focus.
     [center addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil

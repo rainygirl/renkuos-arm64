@@ -183,6 +183,15 @@ diagnose() {
 	echo "      share: $(curl -s -m 30 -o /dev/null -w '%{http_code} in %{time_total}s' -X OPTIONS \
 		"http://127.0.0.1:$SHARE_PORT/" 2>&1)"
 	echo "      ssh port: $(nc -z -w 5 127.0.0.1 "$SSH_PORT" >/dev/null 2>&1 && echo open || echo closed)"
+	# the share without this run's key answers only if the guest got no keys
+	echo "      share without the key: $(curl -s -m 30 -o /dev/null -w '%{http_code}' -X PROPFIND \
+		-H 'Depth: 0' "http://127.0.0.1:$SHARE_PORT/RenkuOS/" 2>&1), with it: $(curl -s -m 30 \
+		-o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 0' "$SHARE/" 2>&1)"
+	local keys
+	for keys in "${TMPDIR:-/tmp}"/renku-arm64.*/keys /tmp/renku-arm64.*/keys; do
+		[ -f "$keys" ] && echo "      keys file: $keys ($(wc -l < "$keys") lines)"
+	done
+	echo "      $(qemu-system-aarch64 --version | head -1); $(brew list --versions libslirp 2>/dev/null)"
 }
 
 COMPLETED=0
