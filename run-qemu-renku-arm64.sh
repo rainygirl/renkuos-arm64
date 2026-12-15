@@ -181,6 +181,37 @@
 #   window close leaves it running -- closing it again is QEMU's own quit,
 #   confirmation and all.
 #
+# Suspend and resume (on by default; RENKU_RESUME=0 turns it off):
+#   Quitting (window, Cmd-Q, Ctrl-C, SIGTERM) saves the session instead of
+#   shutting RenkuOS down: the guest is stopped, its memory and devices
+#   written next to the disk it boots from as <name>.vmstate (QEMU's
+#   migration to a file, mapped-ram: only memory in use takes space, a few
+#   seconds for a few GB), and QEMU quit, which flushes the disks. The next
+#   start loads it into a QEMU started with "-incoming defer" and the guest
+#   runs on from where it was, its clock set to the Mac's, in a second or
+#   two instead of a boot. A saved session is used once and deleted.
+#   <name>.vmstate.info says what it belongs to: QEMU's version, the vCPU
+#   count, the share and control keys the guest was given (it keeps them,
+#   so they are given again), and every disk's size and modification time
+#   when QEMU quit. If any differs -- a disk replaced or touched, QEMU
+#   upgraded -- or it cannot be loaded, or with --restore, it is deleted
+#   and RenkuOS boots as after a power cut (the disks were flushed; a
+#   journal replay at most). A save that fails shuts RenkuOS down instead.
+#   Shutting down from inside (Deskbar > Shut Down) is a clean shutdown as
+#   before, and leaves nothing to resume. Not with --install or --bridged.
+#
+# Updates (live sessions of qemu-renkuos.sh or MacRenkuOS; RENKU_UPDATE=0
+# turns it off):
+#   A minute after it starts and every six hours, the launcher asks GitHub
+#   for the latest release; a newer one than renku-arm64-live.tag names is
+#   downloaded at low priority as renku-arm64-live.iso.next, checked against
+#   the SHA-256 GitHub gives for it, and the Mac shows a notification. When
+#   RenkuOS shuts down from inside, it is put in place of the ISO, and the
+#   overlay, which belongs to the old one, deleted (the home disk stays). A
+#   saved session keeps the old image until then. For tests:
+#   RENKU_UPDATE_API is another URL for the release, RENKU_UPDATE_DELAY the
+#   first wait in seconds.
+#
 # Clean copies (on by default; RENKU_SNAPSHOT=0 turns them off):
 #   After the guest shuts down cleanly -- powered off from inside, which
 #   QMP reports as a guest SHUTDOWN -- the disk it booted from (the live
@@ -362,6 +393,60 @@ if [ "$RESTORE" = "1" ]; then
 	[ "$restored" = "1" ] || { echo "no clean copy to restore: $BOOT_IMAGE.clean does not exist" >&2; exit 1; }
 fi
 
+# Saved sessions (see "Suspend and resume" above). STATE holds the guest's
+# memory and devices, STATE.info what it belongs to: the disks as they were
+# when QEMU quit (path, size, modified), QEMU's version, the vCPU count and
+# the keys the guest was given -- it keeps them, so a resumed run hands it
+# the same ones.
+RESUME="${RENKU_RESUME:-1}"
+[ "$INSTALL" = "1" ] && RESUME=0    # the installer's overlay is made anew
+[ "$BRIDGED" = "1" ] && RESUME=0    # QEMU under sudo, and vmnet does not migrate
+STATE="$BOOT_IMAGE.vmstate"
+STATE_IMAGES=("${SNAPSHOT_IMAGES[@]}")
+[ "$LIVE" = "1" ] && STATE_IMAGES+=("$ISO")
+disk_fingerprint() {
+	local f
+	for f in "${STATE_IMAGES[@]}"; do
+		if [ -e "$f" ]; then
+			stat -f 'disk %z %m %N' "$f" 2>/dev/null || stat -c 'disk %s %Y %n' "$f"
+		else
+			echo "disk none $f"
+		fi
+	done
+}
+qemu_version() {
+	qemu-system-aarch64 --version 2>/dev/null | head -1
+}
+RESUMING=0
+RESUME_SMP=""
+if [ -f "$STATE" ] || [ -f "$STATE.info" ]; then
+	why=""
+	if [ "$RESUME" != "1" ]; then
+		why="RENKU_RESUME=0 (or --install, --bridged)"
+	elif [ "$RESTORE" = "1" ]; then
+		why="--restore put back the clean copies"
+	elif [ ! -f "$STATE" ] || [ ! -f "$STATE.info" ]; then
+		why="it is incomplete"
+	elif [ "$(sed -n 's/^qemu //p' "$STATE.info")" != "$(qemu_version)" ]; then
+		why="QEMU changed since ($(qemu_version))"
+	elif [ "$(grep '^disk ' "$STATE.info")" != "$(disk_fingerprint)" ]; then
+		why="the disks changed since"
+	fi
+	if [ -z "$why" ]; then
+		RESUMING=1
+		RESUME_SMP="$(sed -n 's/^smp //p' "$STATE.info")"
+		case "$RESUME_SMP" in ''|*[!0-9]*) RESUME_SMP=4 ;; esac
+		if [ -z "${RENKU_SHARE_KEY:-}" ]; then
+			SHARE_KEY="$(sed -n 's/^share_key //p' "$STATE.info")"
+		fi
+		CONTROL_KEY="$(sed -n 's/^control_key //p' "$STATE.info")"
+		( umask 077; printf '%s\n%s\n' "$SHARE_KEY" "$CONTROL_KEY" > "$RUN_DIR/keys" )
+	else
+		echo "resume:   the saved session is not used: $why -- starting afresh, as after a power cut (--restore boots the last clean copy)" >&2
+		rm -f "$STATE" "$STATE.info" "$STATE.part"
+	fi
+fi
+
 # A --bridged run execs qemu through sudo, so the QMP socket and serial log
 # it creates end up root-owned; a later plain run, as a normal user, can't
 # reuse or overwrite them (/tmp's sticky bit blocks removing the socket,
@@ -474,6 +559,8 @@ show_status() {
 		[ -f "$file.clean" ] && clean="clean copy of $(date -r "$file.clean" '+%Y-%m-%d %H:%M')"
 		echo "disk:     $(basename "$file"): $(du -h "$file" | cut -f1 | tr -d ' ') used of ${virtual:-?}$tm; $clean"
 	done
+	[ -f "$BOOT_IMAGE.vmstate" ] && echo "saved:    a session saved $(date -r "$BOOT_IMAGE.vmstate" '+%Y-%m-%d %H:%M') ($(du -h "$BOOT_IMAGE.vmstate" | cut -f1 | tr -d ' ')), picked up at the next start"
+	[ -f "$ISO.next" ] && echo "update:   RenkuOS $(cat "$ISO.next.tag" 2>/dev/null) downloaded; put in place when RenkuOS shuts down"
 	[ "$SHARE" = "1" ] && mount | grep -qF " on $SHARE_MNT (" && echo "shared:   mounted at $SHARE_MNT"
 	when="$(ls -t "${RENKU_REPORT_DIR:-$DIR/reports}"/renku-report-*.zip "${RENKU_REPORT_DIR:-$DIR/reports}"/renku-report-*.tar.gz 2>/dev/null | head -1 || true)"
 	[ -n "$when" ] && echo "report:   last one $when"
@@ -876,10 +963,17 @@ else
 		# app_server picks the UI scale once, at boot, and a guest that booted
 		# while QEMU was still a small window kept the largest scale. The
 		# dylib sends "cont" over QMP once in full screen (or after 30 s).
-		if [ -f "$NOTCH" ] && [ "$FULLSCREEN" = "1" ]; then
+		# (Not when resuming: that guest has long chosen its scale.)
+		if [ -f "$NOTCH" ] && [ "$FULLSCREEN" = "1" ] && [ "$RESUMING" = "0" ]; then
 			ENV_ARGS+=(QEMU_NOTCH_QMP="$QMP")
 			HOLD_ARGS=(-S)
 		fi
+	fi
+	# Quitting saves the session (see "Suspend and resume" above): the dylib
+	# then stops the guest rather than pressing its power button, and leaves
+	# this mark for qmp_events_loop to tell that STOP from any other.
+	if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ "$RESUME" = "1" ]; then
+		ENV_ARGS+=(QEMU_SUSPEND_MARK="$RUN_DIR/suspend-asked")
 	fi
 	# Files dragged from the Finder onto the window are copied to RenkuOS's
 	# Desktop through the share (renku_webdavd), not the Mac's mount of it,
@@ -965,6 +1059,8 @@ qemu_args_for() {
 	if [ -n "${HOLD_ARGS+set}" ] && [ "${#HOLD_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${HOLD_ARGS[@]}"
 	fi
+	# $2 = resume: the memory and devices come from the saved session
+	[ "${2:-}" = "resume" ] && printf '%s\n' -incoming defer
 	return 0
 }
 
@@ -988,6 +1084,92 @@ fi
 qmp() {
 	{ printf '{"execute":"qmp_capabilities"}\n{"execute":"%s"}\n' "$1"; sleep 1; } \
 		| nc -w 3 -U "$QMP" >/dev/null 2>&1 || true
+}
+
+# One QMP command, given as JSON; prints QEMU's answer to it (one line).
+qmp_ask() {
+	perl -MIO::Socket::UNIX -e '
+		alarm 30;
+		my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
+		$s->autoflush(1);
+		<$s>;
+		print $s qq({"execute":"qmp_capabilities"}\n);
+		while (my $l = <$s>) { last if $l =~ /^\{"return"/ }
+		print $s "$ARGV[1]\n";
+		while (my $l = <$s>) { next if $l =~ /"event"/; print $l; last }
+	' "$QMP" "$1" 2>/dev/null
+}
+
+# A string as JSON (a path with quotes or backslashes in it)
+json_string() {
+	perl -MJSON::PP -e 'print JSON::PP->new->allow_nonref->encode($ARGV[0])' "$1"
+}
+
+# Waits for the migration (save or restore) under way to end: 0 when it
+# completed. Gives up after $1 seconds.
+migration_done() {
+	local i answer
+	for ((i = 0; i < $1 * 4; i++)); do
+		answer="$(qmp_ask '{"execute":"query-migrate"}')"
+		case "$answer" in
+			*'"status": "completed"'*|*'"status":"completed"'*) return 0 ;;
+			*'"status": "failed"'*|*'"status":"failed"'*|*'"status": "cancelled"'*|*'"status":"cancelled"'*)
+				echo "resume:   $answer" | head -c 400 >&2; echo >&2; return 1 ;;
+		esac
+		sleep 0.25
+	done
+	return 1
+}
+
+MAPPED_RAM='{"execute":"migrate-set-capabilities","arguments":{"capabilities":[{"capability":"mapped-ram","state":true}]}}'
+
+# Saves the session and quits QEMU (see "Suspend and resume" above): the
+# guest is stopped, its memory and devices written to STATE.part (mapped-ram:
+# a page at its own place in the file, pages never touched not at all), and
+# QEMU quit -- which flushes the disks. after_exit makes it the saved
+# session. 1 when it could not be saved; the guest then runs on.
+suspend_guest() {
+	local channel
+	[ "$RESUME" = "1" ] || return 1
+	mkdir "$RUN_DIR/suspending" 2>/dev/null || return 0
+	echo "suspend:  saving RenkuOS's session to $STATE" 2>/dev/null || true
+	rm -f "$STATE.part"
+	channel="[{\"channel-type\":\"main\",\"addr\":{\"transport\":\"file\",\"filename\":$(json_string "$STATE.part"),\"offset\":0}}]"
+	qmp_ask '{"execute":"stop"}' >/dev/null
+	if qmp_ask "$MAPPED_RAM" | grep -q '"return"' \
+			&& qmp_ask "{\"execute\":\"migrate\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' \
+			&& migration_done 600; then
+		tm_exclude "$STATE.part"
+		: > "$RUN_DIR/suspended"
+		echo "$RESUME_SMP_NOW" > "$RUN_DIR/suspended-smp"
+		qmp quit
+		return 0
+	fi
+	echo "suspend:  could not save the session -- shutting RenkuOS down instead" >&2
+	rm -f "$STATE.part"
+	qmp_ask '{"execute":"cont"}' >/dev/null
+	rmdir "$RUN_DIR/suspending" 2>/dev/null || true
+	return 1
+}
+
+# Loads the saved session into a QEMU started with "-incoming defer"
+# (launch_qemu ... resume); 0 once the guest runs on from where it was.
+resume_guest() {
+	local pid="$1" i channel
+	for i in $(seq 1 100); do
+		[ -S "$QMP" ] && break
+		alive "$pid" || return 1
+		sleep 0.1
+	done
+	channel="[{\"channel-type\":\"main\",\"addr\":{\"transport\":\"file\",\"filename\":$(json_string "$STATE"),\"offset\":0}}]"
+	qmp_ask "$MAPPED_RAM" | grep -q '"return"' || return 1
+	qmp_ask "{\"execute\":\"migrate-incoming\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' || return 1
+	migration_done 300 || return 1
+	case "$(qmp_ask '{"execute":"query-status"}')" in
+		*'"running": true'*|*'"running":true'*) ;;
+		*) qmp_ask '{"execute":"cont"}' >/dev/null ;;
+	esac
+	return 0
 }
 
 # Launches qemu in the background (not exec'd -- the boot watchdog below
@@ -1018,7 +1200,7 @@ keep_serial_log() {
 LAST_LAUNCH_PID=""
 launch_qemu() {
 	local args=() line
-	while IFS= read -r line; do args+=("$line"); done < <(qemu_args_for "$1")
+	while IFS= read -r line; do args+=("$line"); done < <(qemu_args_for "$1" "${2:-}")
 	keep_serial_log
 	rm -f "$SERIAL" "$EVENTS"
 	printf '%s\n' "$QEMU_BIN" "${args[@]}" > "$SERIAL.qemu-args" 2>/dev/null || true
@@ -1046,7 +1228,8 @@ boot_watchdog() {
 		# A shutdown that was asked for goes quiet on the serial console
 		# too: that is not the hang (seen under TCG, where the boot window
 		# is long enough to ask for one inside it).
-		if [ -d "$RUN_DIR/shutdown-asked" ] || [ -d "$RUN_DIR/powerdown-pressed" ]; then
+		if [ -d "$RUN_DIR/shutdown-asked" ] || [ -d "$RUN_DIR/powerdown-pressed" ] \
+				|| [ -d "$RUN_DIR/suspending" ]; then
 			return 1
 		fi
 		if [ -f "$SERIAL" ]; then
@@ -1266,6 +1449,14 @@ wake_loop() {
 # was before the dylib took over the first close.
 guest_shutdown() {
 	local origin="$1" pid="$2" i
+	# Saving the session instead, unless the power button is already
+	# pressed (a window close with a dylib from before it). A save that
+	# fails falls through to the shutdown, the guest running again.
+	if [ "$origin" != window ] && [ "$RESUME" = "1" ]; then
+		[ -d "$RUN_DIR/suspending" ] && return 0
+		suspend_guest && return 0
+		[ "$origin" = window-suspend ] && origin=signal
+	fi
 	mkdir "$RUN_DIR/shutdown-asked" 2>/dev/null || return 0
 	echo "shutdown: asking RenkuOS to shut down cleanly (ask again to quit QEMU at once)" 2>/dev/null || true
 	# The power button, which a guest with arm64-patch 0049 acts on (the
@@ -1303,7 +1494,13 @@ qmp_events_loop() {
 				*'"event"'*'"SHUTDOWN"'*) printf '%s\n' "$line" > "$RUN_DIR/shutdown-event" ;;
 				# after a QMP stop/cont: the guest's clock missed the pause
 				*'"event"'*'"RESUME"'*) [ -f "$RUN_DIR/was-stopped" ] && { rm -f "$RUN_DIR/was-stopped"; send_guest_time "QEMU resumed" & } ;;
-				*'"event"'*'"STOP"'*) : > "$RUN_DIR/was-stopped" ;;
+				*'"event"'*'"STOP"'*)
+					: > "$RUN_DIR/was-stopped"
+					# the dylib stopped it for a quit: save the session
+					if [ -f "$RUN_DIR/suspend-asked" ]; then
+						rm -f "$RUN_DIR/suspend-asked"
+						guest_shutdown window-suspend "$pid" &
+					fi ;;
 			esac
 		done
 }
@@ -1316,6 +1513,12 @@ on_signal() {
 		exec >/dev/null 2>&1   # the terminal is gone; echo would fail
 	fi
 	SIGNALLED=$((SIGNALLED + 1))
+	# a session being saved is let finish: a closed Terminal sends HUP and
+	# TERM both, and quitting would lose it (a third signal still quits)
+	if [ -d "$RUN_DIR/suspending" ] && [ "$SIGNALLED" -lt 3 ]; then
+		echo "suspend:  still saving the session (ask twice more to quit QEMU at once)" 2>/dev/null || true
+		return 0
+	fi
 	if [ "$SIGNALLED" -ge 2 ] || [ -d "$RUN_DIR/shutdown-asked" ]; then
 		echo "shutdown: quitting QEMU without a clean shutdown" 2>/dev/null || true
 		qmp quit
@@ -1331,7 +1534,9 @@ CLIP_PID=""
 cleanup() {
 	# (all of it || true: under set -e, one failing command here -- a loop
 	# that already ended -- would turn the exit status into 1)
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID" "${BRIDGE_PID:-}"; do
+	# (a download under way ends with it; the next run goes on with it)
+	[ -n "${UPDATE_LOOP_PID:-}" ] && pkill -P "$UPDATE_LOOP_PID" 2>/dev/null || true
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$CLIP_PID" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	if [ -n "$CLIP_PID" ]; then
@@ -1556,11 +1761,119 @@ BRIDGE
 	BRIDGE_PID=$!
 fi
 
+# Updates (see "Updates" above): a live session started by qemu-renkuos.sh
+# or MacRenkuOS -- a renku-arm64-live.tag next to the ISO says which release
+# it is -- looks for a newer release a minute after it starts and every six
+# hours, downloads it next to the ISO as renku-arm64-live.iso.next, checked
+# against the SHA-256 GitHub gives for it, and tells the Mac. RenkuOS shut
+# down from inside puts it in place (install_update); a session saved for
+# resuming keeps the old image until then. RENKU_UPDATE=0 turns it off.
+TAG_FILE="$(dirname "$ISO")/renku-arm64-live.tag"
+NEXT_ISO="$ISO.next"
+notify_mac() {	# $1 = title, $2 = text
+	[ "${RENKU_NOTIFY:-1}" != "0" ] || return 0
+	if [ -n "${RENKU_NOTIFY_CMD:-}" ]; then
+		"$RENKU_NOTIFY_CMD" "$1" "$2" "RenkuOS" >/dev/null 2>&1 || true
+	elif [ "$OS" = "Darwin" ]; then
+		osascript -e 'on run argv' \
+			-e 'display notification (item 2 of argv) with title (item 1 of argv)' \
+			-e 'end run' "$1" "$2" >/dev/null 2>&1 || true
+	fi
+}
+check_update() {
+	local release latest url digest current
+	release="$(curl -fsSL --max-time 20 "${RENKU_UPDATE_API:-https://api.github.com/repos/$REPO/releases/latest}" 2>/dev/null)" || return 0
+	# tag, then the .iso.gz's URL, then the .iso's SHA-256 (empty: none given)
+	{ read -r latest; read -r url; read -r digest; } < <(printf '%s' "$release" | perl -MJSON::PP -e '
+		my $r = eval { JSON::PP->new->decode(join "", <STDIN>) } or exit;
+		my %a = map { $_->{name} => $_ } @{ $r->{assets} || [] };
+		my $gz = $a{"renku-arm64-live-current.iso.gz"} or exit;
+		my $iso = $a{"renku-arm64-live-current.iso"} || {};
+		my ($sha) = ($iso->{digest} // "") =~ /^sha256:([0-9a-f]{64})$/;
+		print "$r->{tag_name}\n$gz->{browser_download_url}\n", $sha // "", "\n";') || return 0
+	current="$(cat "$TAG_FILE" 2>/dev/null || true)"
+	[ -n "$latest" ] && [ -n "$url" ] && [ "$latest" != "$current" ] || return 0
+	[ -f "$NEXT_ISO" ] && [ "$(cat "$NEXT_ISO.tag" 2>/dev/null)" = "$latest" ] && return 0
+	echo "update:   RenkuOS $latest is out (this is ${current:-unknown}) -- downloading it"
+	[ "$(cat "$NEXT_ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$NEXT_ISO.gz.part"
+	echo "$latest" > "$NEXT_ISO.part.tag"
+	touch "$NEXT_ISO.gz.part"
+	tm_exclude "$NEXT_ISO.gz.part"
+	# at low priority, and resumed where it stopped
+	nice -n 10 curl -fsL --retry 3 -C - -o "$NEXT_ISO.gz.part" "$url" 2>/dev/null || {
+		echo "update:   the download stopped; it goes on at the next look" >&2
+		return 0
+	}
+	if ! gzip -dc "$NEXT_ISO.gz.part" > "$NEXT_ISO.part" 2>/dev/null \
+		|| { [ -n "$digest" ] && [ "$(shasum -a 256 "$NEXT_ISO.part" | cut -d' ' -f1)" != "$digest" ]; }; then
+		echo "update:   the download of $latest is not the image released -- trying again at the next look" >&2
+		rm -f "$NEXT_ISO.part" "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"
+		return 0
+	fi
+	rm -f "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"
+	mv -f "$NEXT_ISO.part" "$NEXT_ISO"
+	echo "$latest" > "$NEXT_ISO.tag"
+	tm_exclude "$NEXT_ISO"
+	echo "update:   RenkuOS $latest is ready; it is put in place when RenkuOS shuts down"
+	notify_mac "RenkuOS $latest is ready" "Shut RenkuOS down (Deskbar > Shut Down) and start it again to update. Your home folder and apps stay."
+}
+update_loop() {
+	local pid="$1" i
+	trap '' HUP INT
+	sleep "${RENKU_UPDATE_DELAY:-60}"
+	while alive "$pid"; do
+		check_update
+		for ((i = 0; i < 2160; i++)); do
+			alive "$pid" || return 0
+			sleep 10
+		done
+	done
+}
+# The downloaded release in place of the ISO, after a shutdown from inside.
+# The overlay belongs to the old image and goes, with its copies; the home
+# disk stays (apps installed with pkgman come back at the first login).
+install_update() {
+	[ "$LIVE" = "1" ] && [ -f "$NEXT_ISO" ] && [ -f "$NEXT_ISO.tag" ] && [ -f "$TAG_FILE" ] || return 0
+	[ "$(cat "$NEXT_ISO.tag")" != "$(cat "$TAG_FILE")" ] || { rm -f "$NEXT_ISO" "$NEXT_ISO.tag"; return 0; }
+	mv -f "$NEXT_ISO" "$ISO" || return 0
+	mv -f "$NEXT_ISO.tag" "$TAG_FILE"
+	rm -f "$BOOT_IMAGE" "$BOOT_IMAGE.clean" "$BOOT_IMAGE.before-restore"
+	echo "update:   RenkuOS $(cat "$TAG_FILE") is in place; it starts the next time"
+}
+UPDATE_LOOP_PID=""
+
 PANIC_MARKER="/tmp/renku-arm64-panic.$$"
 rm -f "$PANIC_MARKER"
 
 QEMU_PID=""
+RESUME_SMP_NOW=4
+# A saved session first (see "Suspend and resume" above); a fresh boot when
+# it cannot be loaded.
+if [ "$RESUMING" = "1" ]; then
+	echo "resume:   picking up RenkuOS where it was ($(date -r "$STATE" '+%Y-%m-%d %H:%M'))"
+	RESUME_SMP_NOW="$RESUME_SMP"
+	launch_qemu "$RESUME_SMP" resume
+	TRY_PID="$LAST_LAUNCH_PID"
+	qmp_events_loop "$TRY_PID" &
+	EVENTS_LOOP_PID=$!
+	if resume_guest "$TRY_PID"; then
+		QEMU_PID="$TRY_PID"
+		rm -f "$STATE" "$STATE.info"
+		# its clock stood still while it was saved
+		send_guest_time "resumed" >/dev/null 2>&1 &
+	else
+		echo "resume:   the saved session could not be loaded -- starting afresh, as after a power cut (--restore boots the last clean copy)" >&2
+		kill -9 "$TRY_PID" 2>/dev/null || true
+		wait "$TRY_PID" 2>/dev/null || true
+		kill "$EVENTS_LOOP_PID" 2>/dev/null || true
+		rm -f "$STATE" "$STATE.info"
+		RESUMING=0
+		HOLD_ARGS=()
+	fi
+fi
 for SMP_TRY in 4 2 1; do
+	[ -n "$QEMU_PID" ] && break
+	RESUME_SMP_NOW="$SMP_TRY"
 	[ "$SMP_TRY" = "4" ] || echo "boot watchdog: retrying at -smp $SMP_TRY after a hung attempt (see AGENTS.md's QEMU gotchas)" >&2
 	launch_qemu "$SMP_TRY"
 	TRY_PID="$LAST_LAUNCH_PID"
@@ -1599,10 +1912,38 @@ fi
 wake_loop "$QEMU_PID" &
 WAKE_LOOP_PID=$!
 
+if [ "$LIVE" = "1" ] && [ -f "$TAG_FILE" ] && [ "${RENKU_UPDATE:-1}" != "0" ]; then
+	update_loop "$QEMU_PID" &
+	UPDATE_LOOP_PID=$!
+	disown "$UPDATE_LOOP_PID" 2>/dev/null || true   # no "Terminated" when it is ended
+fi
+
 # A clean copy of the disk after the guest shut down by itself (see "Clean
 # copies" above); after anything else, a pointer to the last one.
 after_exit() {
 	local image
+	# A saved session (see "Suspend and resume" above): what it belongs to
+	# is written now that QEMU, and its writes to the disks, are done.
+	if [ -f "$RUN_DIR/suspended" ] && [ -f "$STATE.part" ]; then
+		{
+			echo "qemu $(qemu_version)"
+			echo "smp $(cat "$RUN_DIR/suspended-smp" 2>/dev/null || echo 4)"
+			echo "share_key $SHARE_KEY"
+			echo "control_key $CONTROL_KEY"
+			disk_fingerprint
+		} > "$STATE.info.part"
+		chmod 600 "$STATE.info.part" "$STATE.part"
+		mv -f "$STATE.part" "$STATE"
+		mv -f "$STATE.info.part" "$STATE.info"
+		echo "suspend:  saved ($(du -h "$STATE" | cut -f1) on disk) -- RenkuOS picks up where it was the next time it starts (RENKU_RESUME=0 starts afresh)"
+		return 0
+	fi
+	rm -f "$STATE.part"
+	if grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null; then
+		# shut down from inside: no session to pick up
+		rm -f "$STATE" "$STATE.info"
+		install_update
+	fi
 	if [ "$SNAPSHOT" = "1" ] && grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null; then
 		for image in "${SNAPSHOT_IMAGES[@]}"; do
 			[ -f "$image" ] || continue

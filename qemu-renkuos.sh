@@ -91,6 +91,22 @@ latest=$(printf '%s' "$release" | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | 
 want_sha=$(printf '%s' "$release" | perl -0777 -ne \
   'print $1 if /"name":\s*"renku-arm64-live-current\.iso",(?:(?!"name").)*?"digest":\s*"sha256:([0-9a-f]{64})"/s')
 current=$(cat "$TAG_FILE" 2>/dev/null || true)
+# A session saved when RenkuOS was last quit belongs to the image it ran
+# on: a new release waits until RenkuOS is shut down from inside, when the
+# launcher puts the one it downloaded meanwhile in place.
+if [ -s "$ISO" ] && [ -f "$OVERLAY.vmstate" ] && [ -n "$latest" ] && [ "$latest" != "$current" ]; then
+  log "RenkuOS $latest is out; it is put in place once RenkuOS is shut down (Deskbar > Shut Down)"
+  latest="$current"
+fi
+# The launcher downloads a new release while RenkuOS runs (renku-arm64-live.iso.next)
+if [ -n "$latest" ] && [ "$latest" != "$current" ] && [ -s "$ISO.next" ] \
+   && [ "$(cat "$ISO.next.tag" 2>/dev/null)" = "$latest" ]; then
+  log "Using the RenkuOS $latest image downloaded earlier"
+  mv "$ISO.next" "$ISO"
+  rm -f "$ISO.next.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
+  echo "$latest" > "$TAG_FILE"
+  current="$latest"
+fi
 if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   # A partial download of a different release cannot be resumed.
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part" "$ISO.gz.part"
@@ -128,7 +144,8 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
     mv "$ISO.part" "$ISO"
     # the overlay, and its clean copies, are bound to the old ISO; the home
     # disk (renku-arm64-live-home.qcow2) is not, and stays
-    rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
+    rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore" \
+      "$OVERLAY.vmstate" "$OVERLAY.vmstate.info" "$ISO.next" "$ISO.next.tag"
     echo "$latest" > "$TAG_FILE"
   else
     [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to try again)"

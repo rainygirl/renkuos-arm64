@@ -41,6 +41,8 @@ export RENKU_DISK="$SMOKE_DIR/vm.img"	# the live overlay goes next to it
 export RENKU_QMP="$SMOKE_DIR/qmp.sock"
 export RENKU_SERIAL="$SMOKE_DIR/serial.log"
 export RENKU_SHARE=0 RENKU_SHARE_PORT="$SHARE_PORT" RENKU_SSH_PORT="$SSH_PORT"
+# SIGTERM shuts the guest down here, not saves it (desktop-e2e.sh does that)
+export RENKU_RESUME=0
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
 ARGS=(--live --headless)
 [ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)

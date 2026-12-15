@@ -43,7 +43,10 @@
 // it sends QMP "system_powerdown" instead, and run-qemu-renku-arm64.sh,
 // listening for that, asks the guest to shut down (the guest powers QEMU
 // off itself once it has). Quitting again within a minute is QEMU's own
-// quit, confirmation and all, for a guest that does not answer.
+// quit, confirmation and all, for a guest that does not answer. With
+// QEMU_SUSPEND_MARK=<file> as well (sessions saved for resuming), the quit
+// stops the guest instead (QMP "stop"), leaving that file for the script to
+// tell this STOP from others; it saves the session and quits QEMU.
 // QEMU_NOTCH_DISABLE=1 keeps only this, file dropping (below) and the App
 // Nap opt-out, leaving full screen to QEMU.
 //
@@ -60,6 +63,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
@@ -300,17 +304,29 @@ static NSApplicationTerminateReply ShouldTerminate(id self, SEL _cmd, NSApplicat
     if (path != NULL && path[0] != '\0' && (gPowerdownAt == 0 || now - gPowerdownAt > 60)) {
         gPowerdownAt = now;
         NSString* socketPath = [NSString stringWithUTF8String:path];
+        const char* mark = getenv("QEMU_SUSPEND_MARK");
+        BOOL suspend = mark != NULL && mark[0] != '\0';
+        if (suspend) {
+            int fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0)
+                close(fd);
+            else
+                suspend = NO;
+        }
+        const char* command = suspend ? "stop" : "system_powerdown";
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (!QMPCommand(socketPath.UTF8String, "system_powerdown"))
+            if (!QMPCommand(socketPath.UTF8String, command))
                 fprintf(stderr, "qemu-notch: could not ask for a shutdown over %s\n",
                     socketPath.UTF8String);
         });
-        fprintf(stderr, "qemu-notch: quit turned into a shutdown request; "
-            "quit again to quit QEMU at once\n");
+        fprintf(stderr, suspend
+            ? "qemu-notch: quit turned into saving the session; quit again to quit QEMU at once\n"
+            : "qemu-notch: quit turned into a shutdown request; quit again to quit QEMU at once\n");
+        NSString* suffix = suspend ? @" (saving)" : @" (shutting down)";
         for (NSWindow* window in NSApp.windows) {
             if ([window.contentView isKindOfClass:objc_getClass("QemuCocoaView")]
-                && ![window.title hasSuffix:@"(shutting down)"])
-                window.title = [window.title stringByAppendingString:@" (shutting down)"];
+                && ![window.title hasSuffix:suffix])
+                window.title = [window.title stringByAppendingString:suffix];
         }
         return NSTerminateCancel;
     }

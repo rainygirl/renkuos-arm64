@@ -676,11 +676,52 @@ if [ "$APPS_TESTED" = 1 ]; then
 		fail "$TEST_APP was not installed again within ${STEP_TIMEOUT}s"
 	fi
 fi
+# SIGTERM saves the session (as quitting the window does), and the next
+# start picks it up: a process started before is still there, the clock
+# is the Mac's
+guest 'nohup sleep 86400 >/dev/null 2>&1 & echo $! > /boot/home/e2e-sleeper' || true
+SLEEPER="$(guest 'cat /boot/home/e2e-sleeper' 2>/dev/null || true)"
 stop_guest
-if grep -q '^snapshot: ' "$E2E_DIR/launcher-2.log"; then
-	pass "SIGTERM shut the guest down cleanly"
+if grep -q '^suspend:  saved' "$E2E_DIR/launcher-2.log" && [ -f "$OVERLAY.vmstate" ]; then
+	pass "SIGTERM saved the session ($(du -h "$OVERLAY.vmstate" | cut -f1 | tr -d ' ') on disk)"
 else
-	fail "SIGTERM did not shut the guest down cleanly"
+	fail "SIGTERM did not save the session: $(grep -E '^(suspend|shutdown):' "$E2E_DIR/launcher-2.log" | tail -2 | tr '\n' ' ')"
+fi
+RESUME_START=$(date +%s)
+start_guest || exit 1
+if grep -q '^resume:   picking up' "$E2E_DIR/launcher-3.log" && [ ! -f "$OVERLAY.vmstate" ]; then
+	pass "the saved session was picked up after $(( $(date +%s) - RESUME_START ))s"
+else
+	fail "the saved session was not picked up: $(grep '^resume:' "$E2E_DIR/launcher-3.log" | tr '\n' ' ')"
+fi
+if [ -n "$SLEEPER" ] && wait_for 30 guest "kill -0 $SLEEPER"; then
+	pass "a process started before the save runs on"
+else
+	fail "the process started before the save is gone (pid ${SLEEPER:-none})"
+fi
+guest_clock_right() {
+	local g
+	g="$(guest 'date +%s' 2>/dev/null)" || return 1
+	[ $(( $(date +%s) - g )) -le 10 ] && [ $(( g - $(date +%s) )) -le 10 ]
+}
+if wait_for 30 guest_clock_right; then
+	pass "the resumed guest's clock is the Mac's"
+else
+	fail "the resumed guest's clock is off: $(guest 'date +%s' 2>/dev/null) against $(date +%s)"
+fi
+# shut down from inside: a clean shutdown, and nothing left to resume
+qmp system_powerdown || fail "QMP system_powerdown failed"
+if wait_for 180 launcher_gone; then
+	wait "$LAUNCHER" 2>/dev/null || true
+	LAUNCHER=""
+	if grep -q '^snapshot: ' "$E2E_DIR/launcher-3.log" && [ ! -f "$OVERLAY.vmstate" ]; then
+		pass "the resumed guest shut down cleanly, leaving no session to resume"
+	else
+		fail "the resumed guest did not shut down cleanly"
+	fi
+else
+	fail "the resumed guest did not power off within 180s of the power button"
+	stop_guest
 fi
 
 if [ "$TRIM_TESTED" = 1 ]; then
