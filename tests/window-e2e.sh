@@ -231,7 +231,14 @@ put_key() {
 if ! wait_for 300 put_key; then
 	fail "the share does not take this run's key (HTTP $(curl -s -m 60 -o /dev/null -w '%{http_code}' \
 		-T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys"))"
-	exit 1
+	# A guest that got no keys serves the share without one: go on through
+	# that, and ask the host's key channel from inside the guest
+	SHARE="http://127.0.0.1:$SHARE_PORT/RenkuOS"
+	wait_for 60 put_key || exit 1
+	wait_for 120 guest true || exit 1
+	echo "      from the guest, 10.0.2.100:2281 says: $(guest 'nc -w 5 10.0.2.100 2281 </dev/null 2>&1 | wc -c; \
+		curl -s -m 8 -o /dev/null -w "curl %{http_code} %{size_download} bytes in %{time_total}s" telnet://10.0.2.100:2281 </dev/null 2>&1' | tr '\n' ' ')"
+	echo "      renku_webdavd: $(guest 'grep -h renku_webdavd /var/log/syslog* 2>/dev/null | tail -3' | tr '\n' '|')"
 fi
 wait_for 120 guest true || { fail "no ssh login"; exit 1; }
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
