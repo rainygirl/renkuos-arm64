@@ -20,7 +20,8 @@ QEMU가 없으면 Homebrew로 설치하고, 런처를 받고, 최신 릴리스�
 안의 `renku-arm64-live-overlay.qcow2`를, 홈 폴더를 초기화하려면
 `renku-arm64-live-home.qcow2`를 지우면 됩니다([홈 폴더](#홈-폴더) 참고). 추가 인자는
 `run-qemu-renku-arm64.sh`로 그대로 넘어가고(`--window`, `--bridged` 등),
-`FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. Homebrew와 Xcode
+`FOREGROUND=1`이면 QEMU가 터미널에 붙어 실행됩니다. `--channel`, `--rollback`,
+`--fetch-only`는 이 스크립트 자체의 옵션입니다([업데이트](#업데이트) 참고). Homebrew와 Xcode
 Command Line Tools만 있으면 되고 Docker는 필요 없습니다. 내려받은 ISO는
 GitHub가 릴리스 파일에 기록해 둔 SHA-256과 비교하고, 다르면 부팅하지 않습니다.
 `./qemu-renkuos.sh --status`는 지금 상태를 보여 줍니다. 릴리스와 새 릴리스가
@@ -180,6 +181,13 @@ Command 키가 맥에서처럼 동작합니다. Cmd-C, Cmd-V, Cmd-Q 등이 Renku
 포인터가 창 밖에 있을 때는 Command 조합이 QEMU 자체 메뉴(Cmd-Q, Cmd-F)로
 갑니다. `RENKU_SWAP_CMD=0`이면 QEMU 원래 배치(Command가 Windows 키)를 씁니다.
 
+RenkuOS의 키맵은 맥의 입력 소스를 따라갑니다(`0072`). 맥에서 프랑스어, 독일어,
+Dvorak 같은 자판을 고르면 RenkuOS도 그 키맵(있으면 "French (Mac)" 같은 맥용
+키맵)으로 바뀌고, 맥의 한국어 입력을 고르면 RenkuOS의 한글 입력기가 켜집니다([한글
+입력](#한글-입력) 참고). 입력 소스가 바뀔 때와 RenkuOS가 시작할 때마다 알려 주므로,
+RenkuOS의 Keymap 설정에서 고른 키맵은 그때까지 유지됩니다.
+`RENKU_INPUT_SOURCE=0`이면 RenkuOS의 키보드를 건드리지 않습니다.
+
 ## 파일 끌어다 놓기
 
 Finder에서 파일이나 폴더를 QEMU 창에 끌어다 놓으면 놓은 자리의 RenkuOS 폴더
@@ -316,6 +324,10 @@ Locale 설정에서 한국어를 고르면 한글 입력기(`koreanime`, `0055`)
 영문을 바꿉니다. 다른 언어에서는 선택되지 않습니다(Deskbar의 키보드 메뉴에서
 고를 수는 있습니다).
 
+맥도 따라갑니다(`0072`). 맥을 한국어 두벌식(또는 세벌식)으로 바꾸면 한글 입력기가
+두벌식(또는 세벌식 최종) 한글 모드로 선택되고, 맥을 ABC나 다른 자판으로 바꾸면
+영문 모드가 됩니다.
+
 ## 잠자기와 시계
 
 맥이 잠자는 동안(또는 QEMU가 일시정지된 동안) 게스트의 시계는 멈춰 있고,
@@ -372,6 +384,12 @@ RenkuOS가 더 쓰지 않는 메모리는 맥으로 돌아갑니다(`0061`). 그
 백그라운드에서 돌려주고, 활성 상태 보기에서 QEMU의 메모리가 줄어듭니다.
 `RENKU_BALLOON=0`이면 넣지 않습니다.
 
+맥 자체의 메모리가 모자라면(macOS의 메모리 압박이 경고나 위험 수준이면) 실행기가
+RenkuOS가 내줄 수 있는 만큼을 더 가져옵니다. balloon 통계(`0073`)로 보고 파일
+캐시까지 포함해 RenkuOS에 1 GB(위험 수준이면 512 MB)가 남을 때까지 가져오고, 맥에
+1분 동안 여유가 있으면 30초마다 512 MB씩 돌려줍니다. `RENKU_MEMORY_RETURN=0`이면
+끕니다.
+
 ## 종료와 이어하기
 
 QEMU 창 닫기, Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C는 RenkuOS를 끄지 않고
@@ -409,6 +427,22 @@ Deskbar > Shut Down은 예전처럼 RenkuOS를 끄고, 저장된 세션을 남�
 그다음 시작에서 새 버전으로 부팅합니다. 새 릴리스가 늘 그렇듯 홈 폴더와
 pkgman으로 설치한 앱은 그대로입니다. `RENKU_UPDATE=0`이면 끄고, `--status`로
 내려받은 업데이트를 볼 수 있습니다.
+
+릴리스는 두 채널로 나옵니다. 기본인 **stable**은 GitHub의 최신(latest)
+릴리스입니다. 릴리스는 먼저 베타(프리릴리스)로 나오고, 더 새 베타 없이 3일이
+지나면 stable이 됩니다. **beta**는 새 릴리스가 나오자마자 받습니다.
+
+```sh
+./qemu-renkuos.sh --channel beta      # 또는 stable. 기억됩니다 (renkuos --channel beta)
+./qemu-renkuos.sh --rollback          # 지금 것이 대신한 릴리스로 되돌리기
+./qemu-renkuos.sh --rollback 2026.12.15.4
+./qemu-renkuos.sh --fetch-only        # 새 릴리스(또는 되돌리기)만 준비하고 시작하지 않기
+```
+
+`--rollback`은 이전 이미지와 다른 블록만 받습니다. 새 이미지를 받을 때처럼 시스템
+overlay와 저장된 세션은 지워지고 홈 폴더는 그대로입니다. 되돌린 릴리스는 더 새
+릴리스가 나올 때까지 건너뜁니다. 지금 것보다 새 릴리스만 설치하므로, 베타에서
+stable로 돌아간 맥은 stable이 따라올 때까지 기다립니다.
 
 바뀐 부분만 내려받습니다. 라이브 이미지의 두 빌드는 64 KB 블록의 약 10분의 9가
 같고, 대부분은 자리만 옮겼습니다(2026.12.15.1에서 .2로: `.iso.gz` 386 MB 대신
@@ -457,6 +491,20 @@ GitHub Actions가 push마다 모두 돌립니다(`.github/workflows/ci.yml`, 부
 빌드하고 새 live ISO로 부팅 테스트를 돌립니다(`.github/workflows/build.yml`,
 Actions > Build ISO, 창 테스트는 macOS 러너에서).
 
+`tests/desktop-e2e.sh`에서 확인이 실패하면, 그때 게스트가 무엇을 하고 있었는지를
+로그 옆에 남깁니다. 게스트의 syslog, 프로세스, 실행기의 마지막 줄(`fail-<n>.txt`),
+화면(`fail-<n>.ppm`)이고, Build ISO가 아티팩트로 보관합니다.
+`tools/ci-flaky.py`는 최근 Build ISO 실행(재실행 포함)에서 어떤 확인이 실패했는지,
+재실행하니 저절로 통과한 실패가 몇 번인지 셉니다. 매일 도는 Build dependencies
+워크플로가 그 결과를 요약에 싣습니다.
+
+릴리스는 `.github/workflows/release.yml`(Actions > Release)이 만듭니다. main에서
+빌드와 테스트를 모두 통과한 Build ISO 실행으로 두 ISO, `.gz`와 블록 목록,
+SHA-256, 지난 릴리스 이후 커밋으로 만든 노트를 올리고, stable을 고르지 않으면
+베타로 냅니다. 그다음 직전 릴리스를 공개된 파일로 실행기처럼 업데이트해 보고,
+바이트 단위로 같지 않으면 릴리스를 내립니다. 매일 3일이 지난 최신 베타를 stable로
+올립니다.
+
 빌드는 직접 만들지 않는 패키지(HaikuPorts의 부트스트랩 패키지, RenkuPorts의
 WebKit, R Chromium)를 내려받는데, 그 서버들은 지금 배포하는 것만 남깁니다(R
 Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 각 패키지의
@@ -476,6 +524,12 @@ RENKU Apps가 배포하는 바로 그 파일을, 서명된 `SHA256SUMS`로 확�
 ```sh
 tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # 맥에서는 haiku-builder 컨테이너 안에서
 ```
+
+RENKU Apps가 이 중 하나의 새 버전을 내면, 매일 도는 RENKU Apps pins
+워크플로(`.github/workflows/pins.yml`, `tools/renku-pins.sh`)가 별도
+브랜치(`pins/<이름>-<버전>`)에서 고정 버전을 옮기고(배포 파일을 확인해서 넣고,
+버전이 나오는 곳을 모두 고침) 그 브랜치로 Build ISO를 돌립니다. 통과하면 손으로
+합칩니다. `tools/renku-pins.sh check`는 뒤처진 것을 보여 줍니다.
 
 ## SSH
 

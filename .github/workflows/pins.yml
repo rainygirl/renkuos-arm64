@@ -1,0 +1,71 @@
+# Every day: does RENKU Apps (pkgman.rainygirl.com/arm64) publish a newer
+# version of a package this port pins on its image -- R AppMarket, the Korean
+# input method, the image translators, R Chromium? If so, a branch
+# pins/<name>-<version>... from main with them moved (tools/renku-pins.sh
+# bump: the published file, checked against the signed SHA256SUMS, and every
+# mention of the version), and Build ISO run on it, tests included. A pull
+# request too, where the repository lets Actions open one (Settings > Actions
+# > General > "Allow GitHub Actions to create and approve pull requests");
+# otherwise the run's summary links the branch. Nothing reaches main or a
+# release without someone merging it. A branch already there for the same
+# versions is not made again.
+name: RENKU Apps pins
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write        # the branch
+  actions: write         # Build ISO on it
+  pull-requests: write   # the pull request, where allowed
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Newer versions, on a branch of their own
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changes="$(tools/renku-pins.sh check)"
+          if [ -z "$changes" ]; then
+            echo "All pinned RENKU Apps packages are the newest published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="pins/$(awk '{ printf "%s%s-%s", (NR > 1 ? "+" : ""), $1, $3 }' <<<"$changes")"
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            echo "Already on \`$branch\`:" >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/- /' <<<"$changes" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          tools/renku-pins.sh bump | grep -- ' -> ' > "$RUNNER_TEMP/bumped"
+          tests/patches-apply.sh
+          git add -A README.md README.ko.md arm64-patch
+          {
+            echo "RENKU Apps pins: the versions RENKU Apps publishes now"
+            echo
+            cat "$RUNNER_TEMP/bumped"
+            echo
+            echo "tools/renku-pins.sh bump, by the RENKU Apps pins workflow."
+          } | git commit -q -F -
+          git push -q origin "$branch"
+          gh workflow run build.yml --ref "$branch"
+          body="$(printf 'RENKU Apps publishes newer versions of packages the image pins:\n\n%s\n\nBuild ISO runs on this branch (Actions > Build ISO); merge once it passes, then make a release.\n' "$(sed 's/^/- /' "$RUNNER_TEMP/bumped")")"
+          {
+            echo "### New RENKU Apps versions on \`$branch\`"
+            sed 's/^/- /' "$RUNNER_TEMP/bumped"
+            echo
+            if url="$(gh pr create --base main --head "$branch" --title "RENKU Apps pins: $(paste -sd, "$RUNNER_TEMP/bumped")" --body "$body" 2>&1)"; then
+              echo "Pull request: $url"
+            else
+              echo "No pull request (Actions may not open one here: $url)."
+              echo "Compare: ${{ github.server_url }}/${{ github.repository }}/compare/main...$branch"
+            fi
+            echo "Build ISO was started on the branch."
+          } >> "$GITHUB_STEP_SUMMARY"

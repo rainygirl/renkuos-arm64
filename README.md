@@ -22,7 +22,8 @@ display, the notch strip included. Data and the persistent overlay live in
 `renku-arm64-live-home.qcow2` to reset the home folder -- see
 [Home folder](#home-folder)). Extra arguments pass to
 `run-qemu-renku-arm64.sh` (`--window`, `--bridged`, ...);
-`FOREGROUND=1` keeps QEMU attached to the terminal. Needs only Homebrew and
+`FOREGROUND=1` keeps QEMU attached to the terminal; `--channel`, `--rollback`
+and `--fetch-only` are its own (see [Updates](#updates)). Needs only Homebrew and
 the Xcode Command Line Tools -- no Docker. A downloaded ISO is checked
 against the SHA-256 GitHub records for the release's file, and one that
 differs is not booted. `./qemu-renkuos.sh --status` shows what is there --
@@ -191,6 +192,14 @@ Windows key. While the pointer is outside the window, Command combinations
 go to QEMU's own menu instead (Cmd-Q, Cmd-F). `RENKU_SWAP_CMD=0` keeps
 QEMU's mapping, Command as the Windows key.
 
+RenkuOS's keymap follows the Mac's input source (`0072`): pick French,
+German, Dvorak or another layout on the Mac and RenkuOS takes its own (its
+Mac variant where it has one, as "French (Mac)"), and the Mac's Korean input
+turns on RenkuOS's Korean input method (see [Korean input](#korean-input)).
+It is told when the input source changes and each time RenkuOS starts, so a
+keymap picked in RenkuOS's Keymap preferences lasts until then.
+`RENKU_INPUT_SOURCE=0` leaves RenkuOS's keyboard alone.
+
 ## Dropping files
 
 Files and folders dragged from the Finder onto the QEMU window are copied
@@ -334,6 +343,10 @@ Hangul/English key, right Alt or Shift+Space switch between them. With any
 other language it stays out of the way (Deskbar > keyboard menu still
 offers it).
 
+It also follows the Mac (`0072`): switching the Mac to 한국어 2-Set (or 3-Set)
+selects it in Korean mode, with 2-beolsik (or 3-beolsik final); switching
+the Mac to ABC or another layout puts it in English mode.
+
 ## Sleep and the clock
 
 The guest's clock stands still while the Mac sleeps (or QEMU is paused),
@@ -398,6 +411,13 @@ GB kept 3 GB of the Mac's memory until it shut down. Free memory is handed
 back in the background, a few seconds after a program frees it; Activity
 Monitor shows QEMU's memory go down. `RENKU_BALLOON=0` leaves it out.
 
+When the Mac itself runs short of memory (macOS's memory pressure at
+warning or critical), the launcher also takes what RenkuOS can spare --
+its file cache too, down to 1 GB left to it (512 MB when critical), as its
+balloon statistics tell (`0073`) -- and gives it back, 512 MB every 30
+seconds, once the Mac has had memory for a minute. `RENKU_MEMORY_RETURN=0`
+turns that off.
+
 ## Quitting and resuming
 
 Closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
@@ -443,6 +463,24 @@ takes the old one's place, and the start after that boots it -- the home
 folder and the apps installed with pkgman are kept, as with any new
 release. `RENKU_UPDATE=0` turns it off; `--status` shows a downloaded
 update.
+
+Releases come in two channels. **Stable**, the default, is GitHub's latest
+release: a release first comes out as a beta (a prerelease) and becomes
+stable after three days with no newer beta. **Beta** takes the newest
+release as soon as it is out:
+
+```sh
+./qemu-renkuos.sh --channel beta      # or stable; remembered (renkuos --channel beta)
+./qemu-renkuos.sh --rollback          # back to the release this one replaced
+./qemu-renkuos.sh --rollback 2026.12.15.4
+./qemu-renkuos.sh --fetch-only        # get a new release (or the rollback) ready, start nothing
+```
+
+`--rollback` fetches only the blocks the older image differs in, and, as
+with any new image, the system overlay and a saved session go and the home
+folder stays; the release rolled back from is skipped until a newer one is
+out. Only a newer release than the one here is ever installed, so a Mac
+going back from beta to stable waits for stable to catch up.
 
 Only what changed is downloaded: two builds of the live image share about
 nine tenths of their 64 KB blocks, most of them only moved (2026.12.15.1 to
@@ -496,6 +534,22 @@ and builds both ISOs and runs the boot tests on the new live one when run
 by hand (`.github/workflows/build.yml`, Actions > Build ISO; the window test
 on a macOS runner).
 
+A failed check in `tests/desktop-e2e.sh` leaves what the guest was doing
+then next to the logs -- its syslog, its processes, the launcher's last
+lines (`fail-<n>.txt`) and its screen (`fail-<n>.ppm`) -- which Build ISO
+keeps as an artifact. `tools/ci-flaky.py` counts which checks failed over
+the last Build ISO runs, reruns included, and how many failures went away
+by themselves on a rerun; the daily Build dependencies workflow puts that in
+its summary.
+
+Releases are made by `.github/workflows/release.yml` (Actions > Release),
+from a Build ISO run on main whose build and tests all passed: both ISOs,
+the `.gz` and the block list, SHA-256, notes from the commits since the last
+release, as a beta unless stable is picked. It then updates the release
+before into the new one through the published files, as the launcher does,
+and takes the release down again if that does not come out byte for byte.
+Every day it makes the newest beta stable once it has been out three days.
+
 The build downloads packages it does not build -- HaikuPorts' bootstrap
 packages, RenkuPorts' WebKit, R Chromium -- from servers that keep only what
 they publish now (R Chromium's revisions are replaced within hours). Build
@@ -516,6 +570,13 @@ runs on any ISO:
 ```sh
 tools/pkgman-packages.sh check-iso renku-arm64-live.iso   # on the Mac, in the haiku-builder container
 ```
+
+When RENKU Apps publishes a newer version of one of them, the daily RENKU
+Apps pins workflow (`.github/workflows/pins.yml`, `tools/renku-pins.sh`)
+moves the pin on a branch of its own (`pins/<name>-<version>`) -- the
+published file, checked, and every mention of the version -- and runs Build
+ISO on it; it is merged by hand once that passes. `tools/renku-pins.sh check`
+lists what is behind.
 
 ## SSH
 

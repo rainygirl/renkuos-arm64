@@ -16,32 +16,111 @@
 # folder). Extra args pass to the launcher (e.g. --window, --bridged,
 # --restore to boot the copies kept after the last clean shutdown, --report).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
+#
+# Releases come in two channels: stable (the default: GitHub's latest
+# release, one that has run a few days as beta) and beta (the newest
+# release, prereleases included).
+#   --channel stable|beta   picks one for this Mac (renku-arm64-live.channel;
+#                           RENKU_CHANNEL overrides it), then goes on
+#   --rollback [TAG]        back to the release this one replaced (or TAG),
+#                           fetching only the blocks that differ; the system
+#                           overlay and a saved session go, as with any new
+#                           image (the home folder stays). The release rolled
+#                           back from is skipped (and any older) until a
+#                           newer one is out.
+#   --fetch-only            the image (a new release, or the rollback) and
+#                           the launcher made ready, without starting RenkuOS
 set -euo pipefail
 
-DATA="$HOME/Library/Application Support/Renku"
+# (RENKU_DATA_DIR: another folder, for a test)
+DATA="${RENKU_DATA_DIR:-$HOME/Library/Application Support/Renku}"
 REPO=rainygirl/renkuos-arm64
 # (RENKU_RAW: where the launcher files come from instead, for a test)
 RAW="${RENKU_RAW:-https://raw.githubusercontent.com/$REPO/main}"
 ISO="$DATA/renku-arm64-live.iso"
 OVERLAY="$DATA/renku-arm64-live-overlay.qcow2"
 TAG_FILE="$DATA/renku-arm64-live.tag"
-ISO_URL="https://github.com/$REPO/releases/latest/download/renku-arm64-live-current.iso"
+CHANNEL_FILE="$DATA/renku-arm64-live.channel"
+SKIP_FILE="$DATA/renku-arm64-live.skip"    # a release rolled back from
+PREV_FILE="$DATA/renku-arm64-live.prev"    # the release the current one replaced
 LOG="$DATA/qemu.log"
 
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+ROLLBACK=""
+FETCH_ONLY=0
+ARGS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --channel)
+      case "${2:-}" in stable|beta) ;; *) die "--channel takes stable or beta" ;; esac
+      mkdir -p "$DATA"
+      echo "$2" > "$CHANNEL_FILE"
+      echo "RenkuOS releases on this Mac: $2"
+      shift 2 ;;
+    --rollback)
+      ROLLBACK=previous
+      case "${2:-}" in [0-9]*) ROLLBACK="$2"; shift ;; esac
+      shift ;;
+    --fetch-only) FETCH_ONLY=1; shift ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+channel() {
+  local c="${RENKU_CHANNEL:-$(cat "$CHANNEL_FILE" 2>/dev/null || true)}"
+  [ "$c" = beta ] && echo beta || echo stable
+}
+
+# A release's JSON: stable is GitHub's latest, beta the newest of all
+# (prereleases included); a tag, that one
+release_json() {  # [tag]
+  local url="https://api.github.com/repos/$REPO/releases/latest"
+  if [ -n "${1:-}" ]; then
+    url="https://api.github.com/repos/$REPO/releases/tags/$1"
+  elif [ "$(channel)" = beta ]; then
+    url="https://api.github.com/repos/$REPO/releases?per_page=10"
+  fi
+  curl -fsSL --max-time 10 "$url" 2>/dev/null
+}
+
+# From a release's JSON (or the first of a list): its tag, then the
+# SHA-256 GitHub computed for its live ISO when it was uploaded (empty when
+# none is given)
+release_fields() {
+  perl -MJSON::PP -0777 -ne '
+    my $r = eval { JSON::PP->new->decode($_) } or exit;
+    # of a list, the newest release (by its tag: the date and a number;
+    # not build-deps, where the build keeps packages)
+    ($r) = sort { my @a = split /\./, $a->{tag_name}; my @b = split /\./, $b->{tag_name};
+                  $b[0] <=> $a[0] || $b[1] <=> $a[1] || $b[2] <=> $a[2] || ($b[3] // 0) <=> ($a[3] // 0) }
+           grep { !$_->{draft} && $_->{tag_name} =~ /^\d{4}\.\d\d\.\d\d(\.\d+)?$/ } @$r
+      if ref $r eq "ARRAY";
+    exit unless $r && $r->{tag_name};
+    my ($iso) = grep { $_->{name} eq "renku-arm64-live-current.iso" } @{ $r->{assets} || [] };
+    my ($sha) = (($iso || {})->{digest} // "") =~ /^sha256:([0-9a-f]{64})$/;
+    print "$r->{tag_name}\n", $sha // "", "\n";'
+}
+
+# Is release $1 newer than $2 (YYYY.MM.DD.N)? Anything is newer than none.
+newer() {
+  [ -n "$1" ] && [ "$1" != "${2:-}" ] \
+    && [ "$(printf '%s\n%s\n' "$1" "${2:-0}" | sort -V | tail -1)" = "$1" ]
+}
+
 # --status: the release, the disks and whether it runs; downloads nothing
 if [ "${1:-}" = "--status" ]; then
   [ -x "$DATA/run-qemu-renku-arm64.sh" ] || { echo "RenkuOS has not been set up here yet ($DATA)."; exit 0; }
-  latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-    | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1) || true
-  RENKU_LATEST_TAG="$latest" RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img" \
+  latest=$(release_json | release_fields | head -1) || true
+  RENKU_LATEST_TAG="$latest${latest:+, $(channel)}" RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img" \
     exec "$DATA/run-qemu-renku-arm64.sh" --live --status
 fi
 
 # (this folder's overlay: another one, of a test or a checkout, is not this)
 if pgrep -fx "(.*/)?qemu-system-aarch64 .*-drive file=$(printf '%s' "$OVERLAY" | sed 's/[][\.*^$]/\\&/g'),.*" >/dev/null; then
+  [ -z "$ROLLBACK" ] || die "RenkuOS is running: shut it down (Deskbar > Shut Down), then roll back"
   echo "RenkuOS live session is already running."
   exit 0
 fi
@@ -88,66 +167,45 @@ if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-
 fi
 
 # ---------------------------------------------------------------- live ISO
-release=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null) || true
-latest=$(printf '%s' "$release" | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1)
-# The SHA-256 GitHub itself computed for the release's ISO when it was
-# uploaded: a download that came out different (cut short, damaged, or
-# changed on the way) is not booted. Empty when the API gave none.
-want_sha=$(printf '%s' "$release" | perl -0777 -ne \
-  'print $1 if /"name":\s*"renku-arm64-live-current\.iso",(?:(?!"name").)*?"digest":\s*"sha256:([0-9a-f]{64})"/s')
-current=$(cat "$TAG_FILE" 2>/dev/null || true)
-# A session saved when RenkuOS was last quit belongs to the image it ran
-# on: a new release waits until RenkuOS is shut down from inside, when the
-# launcher puts the one it downloaded meanwhile in place.
-if [ -s "$ISO" ] && [ -f "$OVERLAY.vmstate" ] && [ -n "$latest" ] && [ "$latest" != "$current" ]; then
-  log "RenkuOS $latest is out; it is put in place once RenkuOS is shut down (Deskbar > Shut Down)"
-  latest="$current"
-fi
-# The launcher downloads a new release while RenkuOS runs (renku-arm64-live.iso.next)
-if [ -n "$latest" ] && [ "$latest" != "$current" ] && [ -s "$ISO.next" ] \
-   && [ "$(cat "$ISO.next.tag" 2>/dev/null)" = "$latest" ]; then
-  log "Using the RenkuOS $latest image downloaded earlier"
-  mv "$ISO.next" "$ISO"
-  rm -f "$ISO.next.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
-  echo "$latest" > "$TAG_FILE"
-  current="$latest"
-fi
-if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
+# Puts release $1's live ISO in place of the one here: only the blocks that
+# changed, from the image already here, where the release lists them
+# (.blocks), else the whole .gz (or the .iso of releases from before it);
+# checked against $2, the SHA-256 GitHub gives for it. The overlay, its
+# copies and a saved session belong to the old image and go; the home disk
+# (renku-arm64-live-home.qcow2) stays. 1 when it could not be had.
+get_release() {
+  local tag="$1" want_sha="$2" got=0 have_sha
+  local base="https://github.com/$REPO/releases/download/$tag/renku-arm64-live-current.iso"
   # A partial download of a different release cannot be resumed.
-  [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$ISO.part" "$ISO.gz.part"
-  echo "$latest" > "$ISO.part.tag"
-  log "Downloading the RenkuOS live image${latest:+ ($latest)}"
+  [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$tag" ] || rm -f "$ISO.part" "$ISO.gz.part"
+  echo "$tag" > "$ISO.part.tag"
+  log "Downloading the RenkuOS live image ($tag)"
   # half a GB that is downloaded again anyway: not for Time Machine
   # (run-qemu-renku-arm64.sh does the same for the ISO itself)
   touch "$ISO.gz.part" "$ISO.part"
   tmutil addexclusion "$ISO.gz.part" "$ISO.part" >/dev/null 2>&1 || true
-  got=0
-  # Only the blocks that changed, from the image already here, where the
-  # release lists them (.blocks): a tenth of the image, about
-  if [ -s "$ISO" ] && [ -n "$latest" ] && [ -f tools/iso-delta.pl ]; then
-    base="https://github.com/$REPO/releases/download/$latest/renku-arm64-live-current.iso"
-    if curl -fsSL --max-time 60 -o "$ISO.blocks" "$base.blocks" 2>/dev/null; then
-      log "Downloading only what changed"
-      perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" && got=1 \
-        || echo "That did not work; downloading the whole image."
-    fi
-    rm -f "$ISO.blocks"
+  if [ -s "$ISO" ] && [ -f tools/iso-delta.pl ] \
+     && curl -fsSL --max-time 60 -o "$ISO.blocks" "$base.blocks" 2>/dev/null; then
+    log "Downloading only what changed"
+    perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" && got=1 \
+      || echo "That did not work; downloading the whole image."
   fi
+  rm -f "$ISO.blocks"
   # gzip'd, a fifth smaller; releases from before it only have the .iso
   if [ "$got" = 1 ]; then
     :
-  elif curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$ISO_URL.gz"; then
+  elif curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$base.gz"; then
     if gzip -dc "$ISO.gz.part" > "$ISO.part"; then
       rm -f "$ISO.gz.part"
       got=1
     else
       # a broken download: the plain image instead
       rm -f "$ISO.gz.part" "$ISO.part"
-      curl -fL --retry 3 --progress-bar -o "$ISO.part" "$ISO_URL" && got=1
+      curl -fL --retry 3 --progress-bar -o "$ISO.part" "$base" && got=1
     fi
   elif [ ! -s "$ISO.gz.part" ]; then
     rm -f "$ISO.gz.part"
-    curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$ISO_URL" && got=1
+    curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$base" && got=1
   fi
   if [ "$got" = 1 ] && [ -n "$want_sha" ]; then
     log "Checking the image"
@@ -158,20 +216,82 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
       got=0
     fi
   fi
-  if [ "$got" = 1 ]; then
-    mv "$ISO.part" "$ISO"
-    # the overlay, and its clean copies, are bound to the old ISO; the home
-    # disk (renku-arm64-live-home.qcow2) is not, and stays
-    rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore" \
-      "$OVERLAY.vmstate" "$OVERLAY.vmstate.info" "$ISO.next" "$ISO.next.tag"
+  [ "$got" = 1 ] || return 1
+  mv "$ISO.part" "$ISO"
+  rm -f "$ISO.part.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore" \
+    "$OVERLAY.vmstate" "$OVERLAY.vmstate.info" "$ISO.next" "$ISO.next.tag"
+  echo "$tag" > "$TAG_FILE"
+}
+
+current=$(cat "$TAG_FILE" 2>/dev/null || true)
+if [ -n "$ROLLBACK" ]; then
+  target="$ROLLBACK"
+  if [ "$target" = previous ]; then
+    target=$(cat "$PREV_FILE" 2>/dev/null || true)
+    if [ -z "$target" ]; then
+      # the release before this one, of all of them
+      target=$(curl -fsSL --max-time 10 "https://api.github.com/repos/$REPO/releases?per_page=50" 2>/dev/null \
+        | perl -MJSON::PP -0777 -ne 'my $list = eval { JSON::PP->new->decode($_) } || [];
+          print "$_\n" for grep { /^\d{4}\.\d\d\.\d\d(\.\d+)?$/ }
+            map { $_->{tag_name} } grep { !$_->{draft} } @$list' \
+        | sort -rV | awk -v c="$current" 'found { print; exit } $0 == c { found = 1 }') || true
+    fi
+    [ -n "$target" ] || die "no earlier release known to roll back to: give one (--rollback 2026.12.15.4)"
+  fi
+  [ "$target" != "$current" ] || die "RenkuOS $target is the release here already"
+  { read -r tag; read -r want_sha; } < <(release_json "$target" | release_fields) || true
+  [ "${tag:-}" = "$target" ] || die "no release $target (or GitHub could not be reached)"
+  [ -f "$OVERLAY.vmstate" ] && log "The saved session belongs to RenkuOS $current: it goes with the rollback"
+  get_release "$target" "$want_sha" || die "could not download RenkuOS $target (rerun to try again)"
+  # this one (and any rolled back from before it) is not offered again
+  # until a newer one is out
+  skip=$(cat "$SKIP_FILE" 2>/dev/null || true)
+  newer "$current" "$skip" && echo "$current" > "$SKIP_FILE"
+  rm -f "$PREV_FILE"
+  log "RenkuOS is back to $target (from ${current:-an unknown release}); your home folder stays"
+else
+  { read -r latest; read -r want_sha; } < <(release_json | release_fields) || true
+  latest="${latest:-}" want_sha="${want_sha:-}"
+  skip=$(cat "$SKIP_FILE" 2>/dev/null || true)
+  if [ -s "$ISO" ] && [ -n "$latest" ] && [ -n "$skip" ] && ! newer "$latest" "$skip"; then
+    log "RenkuOS $latest was rolled back here: staying on ${current:-this image} until a newer release"
+    latest="$current"
+  fi
+  # A session saved when RenkuOS was last quit belongs to the image it ran
+  # on: a new release waits until RenkuOS is shut down from inside, when the
+  # launcher puts the one it downloaded meanwhile in place.
+  if [ -s "$ISO" ] && [ -f "$OVERLAY.vmstate" ] && newer "$latest" "$current"; then
+    log "RenkuOS $latest is out; it is put in place once RenkuOS is shut down (Deskbar > Shut Down)"
+    latest="$current"
+  fi
+  # The launcher downloads a new release while RenkuOS runs (renku-arm64-live.iso.next)
+  if newer "$latest" "$current" && [ -s "$ISO.next" ] \
+     && [ "$(cat "$ISO.next.tag" 2>/dev/null)" = "$latest" ]; then
+    log "Using the RenkuOS $latest image downloaded earlier"
+    mv "$ISO.next" "$ISO"
+    rm -f "$ISO.next.tag" "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.before-restore"
+    [ -n "$current" ] && echo "$current" > "$PREV_FILE"
     echo "$latest" > "$TAG_FILE"
-  else
-    [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to try again)"
-    echo "Download failed; booting the cached image."
+    current="$latest"
+  fi
+  if [ ! -s "$ISO" ] || newer "$latest" "$current"; then
+    if [ -z "$latest" ]; then
+      [ -s "$ISO" ] || die "GitHub could not be reached for the RenkuOS live image (rerun to try again)"
+    elif get_release "$latest" "$want_sha"; then
+      [ -n "$current" ] && [ "$current" != "$latest" ] && echo "$current" > "$PREV_FILE"
+      rm -f "$SKIP_FILE"
+    else
+      [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to try again)"
+      echo "Download failed; booting the cached image."
+    fi
   fi
 fi
 
 # ---------------------------------------------------------------- boot
+if [ "$FETCH_ONLY" = 1 ]; then
+  echo "RenkuOS $(cat "$TAG_FILE" 2>/dev/null || echo "(unknown release)") is ready; not started (--fetch-only)."
+  exit 0
+fi
 export RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img"   # overlay goes next to RENKU_DISK
 log "Booting RenkuOS live, full screen over the notch. Cmd+F leaves full screen."
 if [ "${FOREGROUND:-0}" = 1 ]; then

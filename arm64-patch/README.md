@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0071
+### Beyond audio: 0005-0073
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -135,6 +135,8 @@ in the image rather than worked around in it:
 | `0069-trackpad-gestures` | The Mac trackpad's pinch, smart zoom and swipe: `renku_scroll` (`0060`) takes `zoom in`/`zoom out`/`zoom reset` (Command and + - 0, sent to the window in front as the keyboard would) and `workspace +1`/`-1` (`activate_workspace()`, none past the first or the last); the qemu-notch dylib sends them for the gestures QEMU's view ignores. |
 | `0070-virtio-sound` | An audio driver for QEMU's virtio-sound, where only a stub was: a device-manager multi_audio driver (`/dev/audio/hmulti/virtio_sound/1`) with the control, event, tx and rx queues and the PCM commands of VIRTIO 1.2 5.14; output and input, 2 channels at 44.1/48 kHz, 16-bit or float, 3 slots of 960 frames (`~/config/settings/kernel/drivers/virtio_sound` changes them). Against HDA, measured into a wav: 101.7 ms latency (257.7), no clicks under load (15), less of QEMU's CPU. The launcher attaches it with `RENKU_AUDIO_DEVICE=virtio`; HDA stays the default. |
 | `0071-pkgman-packages-as-published` | The packages of this port that RENKU Apps (pkgman.rainygirl.com/arm64) publishes at the pinned version go on the image as the very files it publishes: `AddPackageFilesToHaikuImage` on what `RENKU_PKGMAN_DIR` holds, where `build-renku-arm64-iso.sh` puts them after checking them against the signed `SHA256SUMS`. Through the local HaikuPorts repository they had to be re-vendored to "Haiku Project" (0020, 0042), which changes their SHA-256: release 2026.12.15.1's `renku_imagetranslators-1.0.0-1` was not the file of that name in RENKU Apps, and `verify-repo.sh` failed on it. The build's last step now checks every such package on the ISO and fails on a mismatch unless `RENKU_ALLOW_PACKAGE_MISMATCH=1`. |
+| `0072-clipboard-input-source` | The keymap and Korean input follow the Mac's input source. The qemu-notch dylib sends it over renku_clipboard's connection (0065) as an item of a clip message of its own, `application/x-renku-input-source` (a message with no text and no picture changes no clipboard: either side from before ignores it): `keymap=<name>` makes that keymap from `/boot/system/data/Keymaps` current with `keymap -l` (as Keymap preferences does), `hangul=2|3` selects RENKU Apps' Korean input method in Korean mode with that layout, `hangul=0` puts it in English mode. koreanime is told through its looper in input_server, found by scripting as its Deskbar indicator finds it, with the messages the indicator sends. Which keymap a Mac input source is, is the dylib's table. |
+| `0073-balloon-stats` | The balloon (0061) gave back free memory and inflated when asked, but the host could not know how far to ask. The driver now offers the statistics queue (`VIRTIO_BALLOON_F_STATS_VQ`): its buffer goes to the host, and each time the host gives it back (QEMU's `guest-stats-polling-interval`) the balloon thread fills it from `get_system_info()` -- total, free, available (free and cached, what the balloon can take) and cached memory, page faults -- and hands it over again. QEMU shows them as the balloon's `guest-stats`; the launcher takes what RenkuOS can spare when the Mac runs short of memory. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

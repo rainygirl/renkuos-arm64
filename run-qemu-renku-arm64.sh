@@ -257,9 +257,13 @@
 #   the SHA-256 GitHub gives for it, and the Mac shows a notification. When
 #   RenkuOS shuts down from inside, it is put in place of the ISO, and the
 #   overlay, which belongs to the old one, deleted (the home disk stays). A
-#   saved session keeps the old image until then. For tests:
-#   RENKU_UPDATE_API is another URL for the release, RENKU_UPDATE_DELAY the
-#   first wait in seconds.
+#   saved session keeps the old image until then. Which release: the
+#   channel's newest (renku-arm64-live.channel next to the ISO, or
+#   RENKU_CHANNEL: stable, GitHub's latest release, by default; beta, the
+#   newest including prereleases), only if newer than this one, and not the
+#   one rolled back from (renku-arm64-live.skip; qemu-renkuos.sh --rollback).
+#   For tests: RENKU_UPDATE_API is another URL for the release (or a list of
+#   them), RENKU_UPDATE_DELAY the first wait in seconds.
 #
 # Clean copies (on by default; RENKU_SNAPSHOT=0 turns them off):
 #   After the guest shuts down cleanly -- powered off from inside, which
@@ -1997,6 +2001,10 @@ fi
 # resuming keeps the old image until then. RENKU_UPDATE=0 turns it off.
 TAG_FILE="$(dirname "$ISO")/renku-arm64-live.tag"
 NEXT_ISO="$ISO.next"
+update_channel() {
+	local c="${RENKU_CHANNEL:-$(cat "$(dirname "$ISO")/renku-arm64-live.channel" 2>/dev/null || true)}"
+	[ "$c" = beta ] && echo beta || echo stable
+}
 notify_mac() {	# $1 = title, $2 = text
 	[ "${RENKU_NOTIFY:-1}" != "0" ] || return 0
 	if [ -n "${RENKU_NOTIFY_CMD:-}" ]; then
@@ -2009,11 +2017,19 @@ notify_mac() {	# $1 = title, $2 = text
 }
 check_update() {
 	local release latest url digest blocks current
-	release="$(curl -fsSL --max-time 20 "${RENKU_UPDATE_API:-https://api.github.com/repos/$REPO/releases/latest}" 2>/dev/null)" || return 0
+	local api="https://api.github.com/repos/$REPO/releases/latest"
+	[ "$(update_channel)" = beta ] && api="https://api.github.com/repos/$REPO/releases?per_page=10"
+	release="$(curl -fsSL --max-time 20 "${RENKU_UPDATE_API:-$api}" 2>/dev/null)" || return 0
 	# tag, then the .iso.gz's URL, then the .iso's SHA-256 (empty: none
 	# given), then the URL of its block list (empty: none)
 	{ read -r latest; read -r url; read -r digest; read -r blocks; } < <(printf '%s' "$release" | perl -MJSON::PP -e '
 		my $r = eval { JSON::PP->new->decode(join "", <STDIN>) } or exit;
+		# of a list, the newest release by its tag (not build-deps)
+		($r) = sort { my @a = split /\./, $a->{tag_name}; my @b = split /\./, $b->{tag_name};
+		              $b[0] <=> $a[0] || $b[1] <=> $a[1] || $b[2] <=> $a[2] || ($b[3] // 0) <=> ($a[3] // 0) }
+		       grep { !$_->{draft} && $_->{tag_name} =~ /^\d{4}\.\d\d\.\d\d(\.\d+)?$/ } @$r
+			if ref $r eq "ARRAY";
+		exit unless $r;
 		my %a = map { $_->{name} => $_ } @{ $r->{assets} || [] };
 		my $gz = $a{"renku-arm64-live-current.iso.gz"} or exit;
 		my $iso = $a{"renku-arm64-live-current.iso"} || {};
@@ -2023,6 +2039,13 @@ check_update() {
 			$blocks->{browser_download_url} // "", "\n";') || return 0
 	current="$(cat "$TAG_FILE" 2>/dev/null || true)"
 	[ -n "$latest" ] && [ -n "$url" ] && [ "$latest" != "$current" ] || return 0
+	# only a newer one (a beta Mac back on stable waits for stable to catch
+	# up), and not the one rolled back from
+	[ "$(printf '%s\n%s\n' "$latest" "${current:-0}" | sort -V | tail -1)" = "$latest" ] || return 0
+	local skip
+	skip="$(cat "$(dirname "$ISO")/renku-arm64-live.skip" 2>/dev/null || true)"
+	[ -z "$skip" ] || [ "$(printf '%s\n%s\n' "$latest" "$skip" | sort -V | tail -1)" = "$latest" ] \
+		&& [ "$latest" != "$skip" ] || return 0
 	[ -f "$NEXT_ISO" ] && [ "$(cat "$NEXT_ISO.tag" 2>/dev/null)" = "$latest" ] && return 0
 	echo "update:   RenkuOS $latest is out (this is ${current:-unknown}) -- downloading it"
 	[ "$(cat "$NEXT_ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$NEXT_ISO.gz.part"
@@ -2080,6 +2103,9 @@ install_update() {
 	[ "$LIVE" = "1" ] && [ -f "$NEXT_ISO" ] && [ -f "$NEXT_ISO.tag" ] && [ -f "$TAG_FILE" ] || return 0
 	[ "$(cat "$NEXT_ISO.tag")" != "$(cat "$TAG_FILE")" ] || { rm -f "$NEXT_ISO" "$NEXT_ISO.tag"; return 0; }
 	mv -f "$NEXT_ISO" "$ISO" || return 0
+	# for qemu-renkuos.sh --rollback
+	cp -f "$TAG_FILE" "$(dirname "$ISO")/renku-arm64-live.prev"
+	rm -f "$(dirname "$ISO")/renku-arm64-live.skip"
 	mv -f "$NEXT_ISO.tag" "$TAG_FILE"
 	rm -f "$BOOT_IMAGE" "$BOOT_IMAGE.clean" "$BOOT_IMAGE.before-restore"
 	echo "update:   RenkuOS $(cat "$TAG_FILE") is in place; it starts the next time"

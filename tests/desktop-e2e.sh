@@ -31,8 +31,15 @@
 #     up, PDF on IPP and the default, from tests/cups-standin.py standing in
 #     for the Mac's CUPS; with E2E_PRINT_BIN (a guest program that prints a
 #     page to the default printer) the page reaches it as a PDF;
+#   - the keymap and Korean input follow the Mac's input source, sent as
+#     the dylib sends it (tests/input-source-peer.py; 0072);
+#   - the Mac short of memory (RENKU_PRESSURE_FILE): the launcher takes what
+#     RenkuOS can spare from its balloon statistics, RenkuOS keeps
+#     answering, and it all comes back once the pressure is gone (0073);
 #   - the power button: QMP system_powerdown alone powers the guest off
 #     (0049).
+# A failed check leaves fail-<n>.txt (the guest's syslog and processes, the
+# launcher's last lines) and fail-<n>.ppm (the screen) in $E2E_DIR.
 # Second boot, from a new overlay (the old one deleted, as qemu-renkuos.sh
 # does for a new ISO) and the same home disk:
 #   - a file written in the first boot is still in the home folder, and the

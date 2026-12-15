@@ -1,0 +1,206 @@
+# A release from a Build ISO run whose build and tests all passed, by hand
+# (Actions > Release > Run workflow). What was done by hand before, the same
+# way: both ISOs, the live one also gzip'd (-9) and as a block list
+# (tools/iso-delta.pl make), SHA-256 of each; notes from the commits since
+# the last release. Then an update from the last release is made through the
+# published URLs, as the launcher makes it, and must come out byte for byte
+# the new ISO -- otherwise the release is taken down again.
+#
+# Channels: a release is a prerelease (beta: what `qemu-renkuos.sh --channel
+# beta` takes) unless "stable" is picked; the Promote job of this workflow,
+# every day, makes the newest beta stable (GitHub's latest release, what
+# everyone else takes) once it has been out for `soak_days` with no newer
+# beta replacing it. Promote it at once with promote=<tag>.
+#
+# Tags are the date (UTC) and a number: 2026.12.15.6.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Build ISO run id (empty: the newest one on main that passed)"
+        required: false
+        default: ""
+      channel:
+        description: "beta (a prerelease) or stable (the latest release)"
+        required: false
+        default: beta
+      promote:
+        description: "Only make this beta release (its tag) stable"
+        required: false
+        default: ""
+  schedule:
+    - cron: "23 5 * * *"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  REPO: ${{ github.repository }}
+  SOAK_DAYS: "3"
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.promote == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Which build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          case "$CHANNEL" in beta|stable) ;; *) echo "channel is beta or stable, not $CHANNEL"; exit 1 ;; esac
+          if [ -z "$RUN" ]; then
+            RUN="$(gh run list -R "$REPO" --workflow build.yml --branch main --status success --limit 20 \
+              --json databaseId,event --jq '[.[] | select(.event == "workflow_dispatch")][0].databaseId')"
+          fi
+          [ -n "$RUN" ] && [ "$RUN" != null ] || { echo "no Build ISO run on main that passed"; exit 1; }
+          gh api "repos/$REPO/actions/runs/$RUN" > run.json
+          branch="$(jq -r .head_branch run.json)" sha="$(jq -r .head_sha run.json)"
+          [ "$branch" = main ] || { echo "run $RUN built $branch, not main"; exit 1; }
+          # every job of its last attempt passed: build, boot-smoke, window-e2e
+          gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=50" \
+            --jq '.jobs[] | "\(.name) \(.conclusion)"' | tee jobs.txt
+          for job in build boot-smoke window-e2e; do
+            grep -qx "$job success" jobs.txt || { echo "run $RUN: $job did not pass"; exit 1; }
+          done
+          git cat-file -e "$sha^{commit}" || { echo "commit $sha is not in this repository's history"; exit 1; }
+          today="$(date -u +%Y.%m.%d)"
+          n=1
+          while gh release view "$today.$n" -R "$REPO" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/$today.$n" >/dev/null; do
+            n=$((n + 1))
+          done
+          # the release before this one: the newest, prereleases included
+          previous="$(gh api "repos/$REPO/releases?per_page=30" --jq '.[] | select(.draft | not) | .tag_name' \
+            | grep -E '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$' | sort -V | tail -1)"
+          {
+            echo "run=$RUN"
+            echo "sha=$sha"
+            echo "tag=$today.$n"
+            echo "title=RenkuOS arm64 $(date -u +%Y-%m-%d) ($n)"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+          echo "release $today.$n ($CHANNEL) from run $RUN, $sha; the one before: $previous"
+      - name: The images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dl out
+          gh run download "${{ steps.build.outputs.run }}" -R "$REPO" -n renku-arm64-iso -D dl
+          cp dl/renku-arm64-live.iso out/renku-arm64-live-current.iso
+          cp dl/renku-arm64.iso out/renku-arm64-current.iso
+          gzip -9 -k out/renku-arm64-live-current.iso
+          perl tools/iso-delta.pl make out/renku-arm64-live-current.iso > out/renku-arm64-live-current.iso.blocks
+          (cd out && sha256sum renku-arm64-live-current.iso renku-arm64-current.iso \
+            renku-arm64-live-current.iso.gz renku-arm64-live-current.iso.blocks) > sums.txt
+          cat sums.txt
+      - name: Notes
+        env:
+          RUN: ${{ steps.build.outputs.run }}
+          SHA: ${{ steps.build.outputs.sha }}
+          PREVIOUS: ${{ steps.build.outputs.previous }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          source="$(sed -n 's/^HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-\(.*\)}"$/\1/p' build-renku-arm64-iso.sh | head -1)"
+          {
+            echo "Two images, built by the repository's own \`Build ISO\` workflow (run $RUN) from \`main\` at ${SHA:0:7}, on RenkuOS/Source ${source:0:10}:"
+            echo
+            echo "- \`renku-arm64-live-current.iso\` -- the live medium MacRenkuOS and \`qemu-renkuos.sh\` boot (also as \`.iso.gz\`, and as \`.iso.blocks\` for updates that fetch only what changed)."
+            echo "- \`renku-arm64-current.iso\` -- the USB install medium."
+            echo
+            if [ "$CHANNEL" = beta ]; then
+              echo "**Beta.** Taken by \`qemu-renkuos.sh --channel beta\` (or \`renkuos --channel beta\`); everyone else gets it once it has been out for $SOAK_DAYS days with no newer beta."
+              echo
+            fi
+            if [ -n "$PREVIOUS" ] && git rev-parse -q --verify "refs/tags/$PREVIOUS" >/dev/null; then
+              echo "Changes since $PREVIOUS:"
+              echo
+              git log --no-merges --format='- %s' "$PREVIOUS..$SHA" -- . ':!AGENTS*' | head -60
+              echo
+            fi
+            echo "Tested on the ISO itself before release: boot, desktop, share, clipboard, keyboard, printing, memory, the power button, a saved session picked up (\`tests/desktop-e2e.sh\`), and QEMU's window on GitHub's macOS runner (\`tests/window-e2e.sh\`)."
+            echo
+            echo "**Updating:** with the launcher from 2026.12.15.4 or later, only the changed blocks are fetched. The system overlay is replaced as with every release; your home folder stays. \`qemu-renkuos.sh --rollback\` goes back to the release before."
+            echo
+            echo "SHA-256:"
+            echo '```'
+            cat sums.txt
+            echo '```'
+          } > notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          TITLE: ${{ steps.build.outputs.title }}
+          SHA: ${{ steps.build.outputs.sha }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [ "$CHANNEL" = stable ]; then kind=--latest; else kind=--prerelease; fi
+          gh release create "$TAG" -R "$REPO" --target "$SHA" --title "$TITLE" --notes-file notes.md "$kind" \
+            out/renku-arm64-live-current.iso out/renku-arm64-current.iso \
+            out/renku-arm64-live-current.iso.gz out/renku-arm64-live-current.iso.blocks
+      - name: An update from the release before, through the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          PREVIOUS: ${{ steps.build.outputs.previous }}
+        run: |
+          [ -n "$PREVIOUS" ] || { echo "no release before this one"; exit 0; }
+          base="https://github.com/$REPO/releases/download"
+          curl -fsSL --retry 3 -o old.iso.gz "$base/$PREVIOUS/renku-arm64-live-current.iso.gz" \
+            && gunzip old.iso.gz \
+            || curl -fsSL --retry 3 -o old.iso "$base/$PREVIOUS/renku-arm64-live-current.iso"
+          curl -fsSL --retry 3 -o new.blocks "$base/$TAG/renku-arm64-live-current.iso.blocks"
+          if perl tools/iso-delta.pl update old.iso new.blocks "$base/$TAG/renku-arm64-live-current.iso" updated.iso 2>&1 | tee delta.txt \
+             && cmp updated.iso out/renku-arm64-live-current.iso; then
+            delta="$(sed -n 's/.*; \([0-9]* MB\) to download.*/\1/p' delta.txt | head -1)"
+            gh release view "$TAG" -R "$REPO" --json body --jq .body > notes.md
+            sed -i "s|only the changed blocks are fetched\.|only the changed blocks are fetched (from $PREVIOUS: ${delta:-a part of the image}).|" notes.md
+            gh release edit "$TAG" -R "$REPO" --notes-file notes.md
+            echo "Released $TAG; an update from $PREVIOUS downloads $delta." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "the update from $PREVIOUS did not come out as $TAG: taking the release down"
+            gh release delete "$TAG" -R "$REPO" --yes --cleanup-tag
+            exit 1
+          fi
+
+  # The newest beta becomes stable (GitHub's latest release) once it has been
+  # out SOAK_DAYS days and no newer beta replaced it; or the one named, at once.
+  promote:
+    if: github.event_name == 'schedule' || inputs.promote != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.promote }}
+        run: |
+          releases="$(gh api "repos/$REPO/releases?per_page=30")"
+          latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [ -z "$TAG" ]; then
+            # the newest release of all, if it is a beta that has been out long enough
+            TAG="$(jq -r '.[] | select(.draft | not) | .tag_name' <<<"$releases" \
+              | grep -E '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$' | sort -V | tail -1)"
+            read -r pre published < <(jq -r --arg t "$TAG" '.[] | select(.tag_name == $t) | "\(.prerelease) \(.published_at)"' <<<"$releases")
+            [ "$pre" = true ] || { echo "the newest release, $TAG, is not a beta: nothing to promote"; exit 0; }
+            age=$(( ($(date -u +%s) - $(date -u -d "$published" +%s)) / 86400 ))
+            [ "$age" -ge "$SOAK_DAYS" ] || { echo "$TAG has been out $age of $SOAK_DAYS days"; exit 0; }
+          fi
+          jq -e --arg t "$TAG" '.[] | select(.tag_name == $t and .prerelease)' <<<"$releases" >/dev/null \
+            || { echo "$TAG is no beta release"; exit 1; }
+          [ "$(printf '%s\n%s\n' "$TAG" "${latest:-0}" | sort -V | tail -1)" = "$TAG" ] \
+            || { echo "$TAG is older than the stable $latest"; exit 1; }
+          # its notes no longer say it is a beta
+          gh release view "$TAG" -R "$REPO" --json body --jq .body | sed '/^\*\*Beta\.\*\*/,/^$/d' > notes.md
+          gh release edit "$TAG" -R "$REPO" --prerelease=false --latest --notes-file notes.md
+          echo "$TAG is stable now (was: ${latest:-none})." | tee -a "$GITHUB_STEP_SUMMARY"

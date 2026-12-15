@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0071
+### 오디오 너머: 0005-0073
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -132,6 +132,8 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0069-trackpad-gestures` | 맥 트랙패드의 핀치, 스마트 확대, 스와이프. `renku_scroll`(`0060`)이 `zoom in`/`zoom out`/`zoom reset`(Command와 + - 0을 키보드처럼 앞 창에 보냄)과 `workspace +1`/`-1`(`activate_workspace()`, 처음과 끝을 넘지 않음)을 받습니다. QEMU의 뷰가 무시하는 제스처를 qemu-notch dylib가 이것으로 보냅니다. |
 | `0070-virtio-sound` | 스텁만 있던 QEMU virtio-sound에 오디오 드라이버를 넣었습니다. VIRTIO 1.2 5.14의 control, event, tx, rx 큐와 PCM 명령을 쓰는 device-manager multi_audio 드라이버입니다(`/dev/audio/hmulti/virtio_sound/1`). 출력과 입력, 2채널 44.1/48 kHz, 16비트 또는 float, 960프레임 슬롯 3개(`~/config/settings/kernel/drivers/virtio_sound`로 바꿈). wav로 재어 HDA와 비교하면 지연 101.7 ms(HDA 257.7), 부하에서 잡음 없음(HDA 15번), QEMU CPU 사용도 적습니다. 런처는 `RENKU_AUDIO_DEVICE=virtio`일 때 이것을 붙이고, 기본값은 HDA 그대로입니다. |
 | `0071-pkgman-packages-as-published` | 이 포트의 패키지 중 RENKU Apps(pkgman.rainygirl.com/arm64)가 고정한 버전으로 배포하는 것은 배포된 바로 그 파일로 이미지에 들어갑니다. `build-renku-arm64-iso.sh`가 서명된 `SHA256SUMS`로 확인한 뒤 `RENKU_PKGMAN_DIR`에 두고, 0071이 그것을 `AddPackageFilesToHaikuImage`로 넣습니다. 로컬 HaikuPorts 저장소를 거치면 vendor를 "Haiku Project"로 바꿔야 해서(0020, 0042) SHA-256이 달라집니다. 릴리스 2026.12.15.1의 `renku_imagetranslators-1.0.0-1`은 RENKU Apps의 같은 이름 파일이 아니었고 `verify-repo.sh`가 실패했습니다. 빌드의 마지막 단계가 ISO의 그런 패키지를 모두 확인하고, `RENKU_ALLOW_PACKAGE_MISMATCH=1`이 아니면 다를 때 실패합니다. |
+| `0072-clipboard-input-source` | 키맵과 한글 입력이 맥의 입력 소스를 따라갑니다. qemu-notch dylib가 renku_clipboard 연결(0065)로 clip 메시지의 별도 항목 `application/x-renku-input-source`를 보냅니다(글자도 그림도 없는 메시지는 클립보드를 바꾸지 않으므로, 예전 버전은 어느 쪽이든 무시합니다). `keymap=<이름>`은 `/boot/system/data/Keymaps`의 그 키맵을 `keymap -l`로 현재 키맵으로 만들고(Keymap 설정과 같은 방식), `hangul=2|3`은 RENKU Apps의 한글 입력기를 그 자판의 한글 모드로 선택하며, `hangul=0`은 영문 모드로 바꿉니다. 한글 입력기에는 Deskbar 표시기처럼 스크립팅으로 input_server 안의 루퍼를 찾아 표시기가 보내는 메시지로 알립니다. 맥 입력 소스와 키맵의 대응은 dylib의 표에 있습니다. |
+| `0073-balloon-stats` | balloon(0061)은 빈 메모리를 돌려주고 요청받으면 부풀었지만, 호스트는 얼마나 요청해도 되는지 알 수 없었습니다. 이제 드라이버가 통계 큐(`VIRTIO_BALLOON_F_STATS_VQ`)를 제공합니다. 버퍼를 호스트에 넘겨 두고, 호스트가 돌려줄 때마다(QEMU의 `guest-stats-polling-interval`) balloon 스레드가 `get_system_info()`로 전체, 여유, 사용 가능(여유와 캐시, balloon이 가져갈 수 있는 양), 캐시 메모리와 페이지 폴트를 채워 다시 넘깁니다. QEMU는 이를 balloon의 `guest-stats`로 보여 주고, 실행기는 맥의 메모리가 모자랄 때 RenkuOS가 내줄 수 있는 만큼 가져옵니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
