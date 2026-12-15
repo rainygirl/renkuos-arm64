@@ -1625,7 +1625,7 @@ mac_pressure() {
 # set, or none, is changed.
 pressure_loop() {
 	local pid="$1" ram=$(( ${RENKU_MEM:-8192} * 1048576 )) mb=1048576
-	local own="" calm=0 level answer actual avail floor target
+	local own="" from=0 calm=0 last=0 still=0 level answer actual avail floor target low high
 	trap '' HUP INT
 	sleep "${RENKU_PRESSURE_DELAY:-60}"
 	qmp_ask '{"execute":"qom-set","arguments":{"path":"/machine/peripheral/balloon0","property":"guest-stats-polling-interval","value":5}}' >/dev/null
@@ -1636,9 +1636,20 @@ pressure_loop() {
 		answer="$(qmp_ask '{"execute":"query-balloon"}')"
 		actual="$(printf '%s' "$answer" | sed -nE 's/.*"actual": *([0-9]+).*/\1/p')"
 		[ -n "$actual" ] || continue
-		# someone else's balloon: theirs
+		# someone else's balloon: theirs. Ours is on its way from where it
+		# was to what this loop asked for, or there.
 		if [ -n "$own" ]; then
-			[ $(( actual > own ? actual - own : own - actual )) -le $(( 64 * mb )) ] || { own=""; continue; }
+			low=$(( (from < own ? from : own) - 64 * mb ))
+			high=$(( (from > own ? from : own) + 64 * mb ))
+			[ "$actual" -ge "$low" ] && [ "$actual" -le "$high" ] || { own=""; continue; }
+			# still on its way (RenkuOS's statistics are from before it) --
+			# unless it has stopped short: RenkuOS gives only what it can spare
+			if [ $(( actual > own ? actual - own : own - actual )) -gt $(( 64 * mb )) ]; then
+				[ "$actual" = "$last" ] && still=$((still + 1)) || still=0
+				last="$actual"
+				[ "$still" -ge 3 ] || [ "$level" = 1 ] || continue
+				own="$actual"
+			fi
 		elif [ "$actual" -lt "$ram" ]; then
 			continue
 		fi
@@ -1653,8 +1664,10 @@ pressure_loop() {
 			calm=0
 			answer="$(qmp_ask '{"execute":"qom-get","arguments":{"path":"/machine/peripheral/balloon0","property":"guest-stats"}}')"
 			avail="$(printf '%s' "$answer" | sed -nE 's/.*"stat-available-memory": *([0-9]+).*/\1/p')"
+			# none until RenkuOS sent them (each 2^64-1 until then, and from
+			# an image without 0073)
 			case "$answer" in *'"last-update": 0'*) avail="" ;; esac
-			[ -n "$avail" ] || continue
+			[ -n "$avail" ] && [ "${#avail}" -le 15 ] && [ "$avail" -lt "$ram" ] || continue
 			[ "$level" = 4 ] && floor=$(( 512 * mb )) || floor=$(( 1024 * mb ))
 			if [ "$avail" -gt $(( floor + 128 * mb )) ]; then
 				target=$(( actual - (avail - floor) ))
@@ -1665,6 +1678,7 @@ pressure_loop() {
 		fi
 		[ -n "$target" ] || continue
 		qmp_ask "{\"execute\":\"balloon\",\"arguments\":{\"value\":$target}}" >/dev/null
+		from="$actual"
 		if [ "$target" -ge "$ram" ]; then
 			own=""
 			echo "memory:   all of RenkuOS's memory is its own again"

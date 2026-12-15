@@ -739,8 +739,15 @@ fi
 
 # The Mac short of memory (0073): the launcher takes what RenkuOS can spare,
 # from its statistics, and gives it back once the Mac has memory again
+# (QEMU has the statistics once RenkuOS sent them: last-update; until then,
+# and from an image without 0073, each is 2^64-1)
 stats="$(qmp_json qom-get '{"path": "/machine/peripheral/balloon0", "property": "guest-stats"}' 2>/dev/null || true)"
-if printf '%s' "$stats" | grep -q '"stat-available-memory": [0-9]'; then
+stats_ok() {
+	python3 -I -c 'import json, sys
+s = json.loads(sys.argv[1]); a = s["stats"]["stat-available-memory"]
+sys.exit(0 if s.get("last-update", 0) > 0 and 0 < a < int(sys.argv[2]) else 1)' "$1" "$((RENKU_MEM * 1048576))" 2>/dev/null
+}
+if stats_ok "$stats"; then
 	full=$((RENKU_MEM * 1048576))
 	echo 2 > "$RENKU_PRESSURE_FILE"
 	low="$full"
