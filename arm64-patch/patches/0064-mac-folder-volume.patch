@@ -25,19 +25,24 @@ started by data/launch/user's renku-mac-folder job once the network is up,
 mounts it (mount -t userlandfs -p renku_macfs /Mac); with nothing offered
 at that address the mount fails at once (3 s at most to connect) and /Mac
 is removed again.
-diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index d67e6211..65eb28a3 100644
---- a/build/jam/DefaultBuildProfiles
-+++ b/build/jam/DefaultBuildProfiles
-@@ -238,6 +238,8 @@ rule DefineDefaultBuildProfiles
- 					tar
- 					wget
- 					;
-+				# a folder of the Mac as a volume (renku_macfs)
-+				AddHaikuImageSystemPackages userland_fs ;
- 			}
+diff --git a/build/jam/images/HaikuImage b/build/jam/images/HaikuImage
+index f9f1175f..c2770da3 100644
+--- a/build/jam/images/HaikuImage
++++ b/build/jam/images/HaikuImage
+@@ -39,6 +39,13 @@ if $(HAIKU_BUILD_TYPE) = test {
+ 	AddPackageFilesToHaikuImage system packages : haiku_unittests.hpkg ;
+ }
  
- 			# WebPositive: built from this tree against HaikuWebKit from the
++# arm64's minimum image is RenkuOS: a folder of the Mac it runs on is a
++# userlandfs volume (renku_macfs, data/system/boot/renku-mac-folder)
++if $(HAIKU_BUILD_TYPE) = minimum && $(TARGET_ARCH) = arm64 {
++	AddPackageFilesToHaikuImage system packages : userland_fs.hpkg
++		: nameFromMetaInfo ;
++}
++
+ if $(HAIKU_BUILD_TYPE) = regular {
+ 	if $(TARGET_ARCH) = x86_64 {
+ 		AddPackageFilesToHaikuImage system packages
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
 index b7b56350..e9b351de 100644
 --- a/build/jam/packages/Haiku

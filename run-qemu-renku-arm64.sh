@@ -1161,24 +1161,36 @@ migration_done() {
 
 MAPPED_RAM='{"execute":"migrate-set-capabilities","arguments":{"capabilities":[{"capability":"mapped-ram","state":true}]}}'
 
+# A path for a shell command of QEMU's exec: migration, in single quotes
+shell_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 # Saves the session and quits QEMU (see "Suspend and resume" above): the
 # guest is stopped, its memory and devices written to STATE.part (mapped-ram:
 # a page at its own place in the file, pages never touched not at all), and
 # QEMU quit -- which flushes the disks. after_exit makes it the saved
-# session. 1 when it could not be saved; the guest then runs on.
+# session. A QEMU from before mapped-ram (9.0) writes it as a stream
+# instead, through exec: (where "file:" is newer still); pages of zeros take
+# a few bytes there too. 1 when it could not be saved; the guest then runs on.
 suspend_guest() {
-	local channel
+	local channel saved=""
 	[ "$RESUME" = "1" ] || return 1
 	mkdir "$RUN_DIR/suspending" 2>/dev/null || return 0
 	echo "suspend:  saving RenkuOS's session to $STATE" 2>/dev/null || true
 	rm -f "$STATE.part"
 	channel="[{\"channel-type\":\"main\",\"addr\":{\"transport\":\"file\",\"filename\":$(json_string "$STATE.part"),\"offset\":0}}]"
 	qmp_ask '{"execute":"stop"}' >/dev/null
-	if qmp_ask "$MAPPED_RAM" | grep -q '"return"' \
-			&& qmp_ask "{\"execute\":\"migrate\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' \
+	if qmp_ask "$MAPPED_RAM" | grep -q '"return"'; then
+		qmp_ask "{\"execute\":\"migrate\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' \
+			&& migration_done 600 && saved=mapped-ram
+	elif qmp_ask "{\"execute\":\"migrate\",\"arguments\":{\"uri\":$(json_string "exec:cat > $(shell_quote "$STATE.part")")}}" | grep -q '"return"' \
 			&& migration_done 600; then
+		saved=stream
+	fi
+	if [ -n "$saved" ]; then
 		tm_exclude "$STATE.part"
-		: > "$RUN_DIR/suspended"
+		echo "$saved" > "$RUN_DIR/suspended"
 		echo "$RESUME_SMP_NOW" > "$RUN_DIR/suspended-smp"
 		qmp quit
 		return 0
@@ -1199,9 +1211,13 @@ resume_guest() {
 		alive "$pid" || return 1
 		sleep 0.1
 	done
-	channel="[{\"channel-type\":\"main\",\"addr\":{\"transport\":\"file\",\"filename\":$(json_string "$STATE"),\"offset\":0}}]"
-	qmp_ask "$MAPPED_RAM" | grep -q '"return"' || return 1
-	qmp_ask "{\"execute\":\"migrate-incoming\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' || return 1
+	if [ "$(sed -n 's/^format //p' "$STATE.info")" = stream ]; then
+		qmp_ask "{\"execute\":\"migrate-incoming\",\"arguments\":{\"uri\":$(json_string "exec:cat $(shell_quote "$STATE")")}}" | grep -q '"return"' || return 1
+	else
+		channel="[{\"channel-type\":\"main\",\"addr\":{\"transport\":\"file\",\"filename\":$(json_string "$STATE"),\"offset\":0}}]"
+		qmp_ask "$MAPPED_RAM" | grep -q '"return"' || return 1
+		qmp_ask "{\"execute\":\"migrate-incoming\",\"arguments\":{\"channels\":$channel}}" | grep -q '"return"' || return 1
+	fi
 	migration_done 300 || return 1
 	case "$(qmp_ask '{"execute":"query-status"}')" in
 		*'"running": true'*|*'"running":true'*) ;;
@@ -1965,6 +1981,7 @@ after_exit() {
 	if [ -f "$RUN_DIR/suspended" ] && [ -f "$STATE.part" ]; then
 		{
 			echo "qemu $(qemu_version)"
+			echo "format $(cat "$RUN_DIR/suspended")"
 			echo "smp $(cat "$RUN_DIR/suspended-smp" 2>/dev/null || echo 4)"
 			echo "share_key $SHARE_KEY"
 			echo "control_key $CONTROL_KEY"
