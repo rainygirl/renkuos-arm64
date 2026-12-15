@@ -127,7 +127,7 @@ first time. Then, inside the guest:
    a corrupted system package on the *next* boot. A normal shutdown avoids
    it entirely, and this port powers QEMU off by itself when you do.
    Closing the QEMU window, Cmd-Q and Ctrl-C now do the same (see
-   [Shutting down](#shutting-down)) -- with a guest built from this
+   [Quitting and resuming](#quitting-and-resuming)) -- with a guest built from this
    tree; this step still matters during the install itself, from the
    installer medium's own (older) image.
 
@@ -164,10 +164,11 @@ QEMU's mapping, Command as the Windows key.
 
 ## Dropping files
 
-Files and folders dragged from the Finder onto the QEMU window are copied to
-RenkuOS's Desktop, through the share (not the Mac's mount of it, which this
-does not need); a name already there gets " 2" and so on. Symbolic links are
-left out. `RENKU_DROP=0` turns it off.
+Files and folders dragged from the Finder onto the QEMU window are copied
+into the RenkuOS folder window they were dropped on (`0062`), or onto the
+Desktop when no folder window is there, through the share (not the Mac's
+mount of it, which this does not need); a name already there gets " 2" and
+so on. Symbolic links are left out. `RENKU_DROP=0` turns it off.
 
 ## Files to the Mac
 
@@ -236,6 +237,16 @@ boot volume at `/RenkuOS/` as it used to, and the launcher mounts that.
 
 After the Mac wakes from sleep, a mount that no longer answers while the
 guest itself does is unmounted and mounted again.
+
+## Mac folder
+
+The other way round from the shared folder: a folder of the Mac is a volume
+of RenkuOS (`0064`), on its Desktop as **Mac** and at `/Mac` -- `~/RenkuOS`,
+made on the first start, or the folder `RENKU_MAC_FOLDER` names (the volume
+then takes its name). Files put there on either side show up on the other
+within a couple of seconds. Only RenkuOS reaches it, and only that folder:
+links in it that lead out of it are not followed. `RENKU_MAC_FOLDER=0`
+turns it off.
 
 ## Home folder
 
@@ -306,7 +317,13 @@ event into a whole three-line step. A mouse wheel scrolls as before.
 `RENKU_SCROLL_POINTS` is how many points of trackpad movement make one
 step (40), `RENKU_SCROLL=0` turns it off.
 
-## Memory
+## Memory and power
+
+An idle RenkuOS costs the Mac little: the screen is sent to QEMU only where
+it changed (`0063`), not whole 50 times a second as before -- at 2560x1664
+that was 850 MB a second for a desktop where nothing moved. Programs that
+draw to the screen themselves (games, `BDirectWindow`) still get the whole
+screen sent while they run.
 
 Memory RenkuOS no longer uses goes back to the Mac (`0061`): QEMU otherwise
 holds on to everything the guest ever touched, so a guest that once used 3
@@ -314,16 +331,28 @@ GB kept 3 GB of the Mac's memory until it shut down. Free memory is handed
 back in the background, a few seconds after a program frees it; Activity
 Monitor shows QEMU's memory go down. `RENKU_BALLOON=0` leaves it out.
 
-## Shutting down
+## Quitting and resuming
 
 Closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
-launcher no longer pulls the plug on the guest: RenkuOS acts on QEMU's
-power button (`0049`), and the launcher also asks it to shut down through
+launcher saves the session instead of shutting RenkuOS down: its memory
+goes to a file next to the disk (a few seconds; its size is about what the
+guest uses), and the next start picks up where it was -- open windows,
+running programs -- in a second or two instead of a boot. The clock is set
+right on resuming. The saved session is used only if nothing it depends on
+changed since: the disks, the ISO, QEMU's version and the vCPU count; it is
+otherwise thrown away with a message and RenkuOS boots afresh. `--install`
+and `--bridged` never save one; `RENKU_RESUME=0` turns it off, and `--status`
+shows whether one is saved.
+
+Deskbar > Shut Down shuts RenkuOS down as before, and leaves no saved
+session. With saving off, quitting asks RenkuOS to shut down: it acts on
+QEMU's power button (`0049`), and the launcher also asks it through
 `renku_webdavd`, with a key only it knows; QEMU quits once the guest has
 powered off. Asking a second time quits at once. An image from before this
 cannot take either: Ctrl-C then quits QEMU after 20 seconds, and a closed
 window stays open -- closing it again is QEMU's own quit, with its
 confirmation.
+
 
 After every clean shutdown the disks the guest booted from -- the overlay or
 installed disk, and the home disk -- are kept as `<name>.clean` next to
@@ -336,6 +365,17 @@ boots those copies (the broken ones are kept as `<name>.before-restore`):
 ```
 
 `RENKU_SNAPSHOT=0` turns the copies off.
+
+## Updates
+
+While the live image runs, the launcher looks for a new release a minute
+after it starts and then every 6 hours, downloads it in the background
+(checked against its SHA-256), and says so in a Mac notification. The next
+time RenkuOS is shut down from inside (Deskbar > Shut Down), the new ISO
+takes the old one's place, and the start after that boots it -- the home
+folder and the apps installed with pkgman are kept, as with any new
+release. `RENKU_UPDATE=0` turns it off; `--status` shows a downloaded
+update.
 
 ## Reporting a problem
 

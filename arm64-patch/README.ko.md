@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0061
+### 오디오 너머: 0005-0064
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -122,6 +122,9 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0059-rchromium-script-in-package` | `0041`의 R Chromium 설치는 한 번도 실행되지 않았습니다. `AddFilesToHaikuImage system boot`는 스크립트를 볼륨의 `/boot/system/boot`에 두는데, packagefs가 그곳을 가립니다(packages, settings, cache, var, non-packaged만 보임). 이제 다른 부팅 스크립트와 함께 haiku 패키지에 들어 있습니다. |
 | `0060-host-trackpad-scrolling` | QEMU의 Cocoa 창은 스크롤 이벤트마다 한 칸씩 굴리므로 트랙패드 스크롤이 뚝뚝 끊깁니다. input_server 장치 `renku_scroll`이 2283 포트로 (호스트에서만) 한 칸의 몇 분의 일 단위 "dx dy" 줄을 받아 `B_MOUSE_WHEEL_CHANGED`로 보냅니다. 실행기의 dylib은 정밀 스크롤의 변화량을 QEMU 대신 그곳으로 보냅니다. |
 | `0061-virtio-balloon-free-page-reporting` | QEMU는 게스트가 한 번이라도 쓴 메모리를 계속 붙잡고 있습니다. virtio balloon 드라이버는 한 번도 장치에 붙지 않았고(virtio 버스 관리자 안에서 `drivers/misc` 모듈 이름을 씀), 초기화되지 않은 플래그와 풀리지 않는 예약도 있었습니다. 이제 독립 모듈이 되어 호스트의 목표치를 따르고, 빈 메모리를 2 MiB 단위로 알려(free page reporting) QEMU가 버리게 합니다. macOS에서는 그것만으로는 아무것도 풀리지 않고, hvf에서는 게스트가 건드린 메모리가 VM에 매핑되어 있는 동안 QEMU의 몫으로 남습니다. 실행기의 dylib이 그 범위를 VM의 매핑에서 잠깐 빼고, 새 익명 매핑으로 덮은 뒤 다시 매핑합니다(게스트에서 2.5 GB를 쓰고 놓았을 때 QEMU 메모리 3.4 GB → 1.6 GB). |
+| `0062-drop-into-folder-window` | 맥에서 QEMU 창으로 끌어다 놓은 파일은 어디에 놓든 바탕화면으로 갔습니다. `renku_drop`(로그인 때 시작하는 백그라운드 앱)이 `~/config/cache/renku-drops`를 지켜보고, 실행기의 dylib은 놓은 것을 `renku_webdavd`로 올린 뒤 화면의 어디에 놓았는지 요청을 남깁니다. 그 자리 맨 앞 창(app_server의 창 순서)을 Tracker에서 창 위치로 찾고, 그 창이 보여주는 폴더로 파일을 옮깁니다. 폴더 창이 아니면 바탕화면입니다. |
+| `0063-virtio-gpu-damage-updates` | `virtio_gpu`의 업데이트 스레드가 바뀐 것이 있든 없든 초당 50번 화면 전체를 호스트로 보냈습니다(2560x1664에서 가만히 있는 데스크톱에 초당 850 MB). ioctl 두 개로 damage 모드를 켭니다. app_server의 `AccelerantHWInterface`가 프런트 버퍼에서 바꾼 사각형(`HWInterface::_CopyToFront`)을 넘기고, 그 합집합만 초당 최대 50번 보내며, 무슨 일이 있어도 2초마다 화면 전체를 보냅니다. `BDirectWindow`나 `BWindowScreen`이 화면에 직접 그리는 동안은 예전처럼 화면 전체를 보냅니다. |
+| `0064-mac-folder-volume` | 맥의 폴더를 `/Mac` 볼륨으로. Haiku에는 virtio-9p나 virtiofs 드라이버가 없고, NFS 클라이언트는 맥에 NFS 서버가 필요한데 macOS는 그것을 root로만 띄웁니다. 대신 userlandfs FUSE 애드온 `renku_macfs`가 10.0.2.100:2284로 간단한 줄 단위 프로토콜을 쓰고, 실행기의 guestfwd가 연결마다 그 폴더에 갇힌 `tools/mac-folder.pl`을 띄웁니다. `userland_fs`를 arm64 minimum 이미지와 저장소에 넣고, 로그인 작업 `renku-mac-folder`가 마운트합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -163,6 +166,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
 | `0061-virtio-balloon-free-page-reporting` | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting: 모든 VM 호스트. |
+| `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
 `@minimum-anyboot` 이미지라서만 의미가 있는 빌드 프로파일 작업과

@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0061
+### Beyond audio: 0005-0064
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -125,6 +125,9 @@ in the image rather than worked around in it:
 | `0059-rchromium-script-in-package` | `0041`'s R Chromium install never ran: `AddFilesToHaikuImage system boot` puts the script under the volume's `/boot/system/boot`, which packagefs hides (only packages, settings, cache, var and non-packaged show through). It is in the haiku package now, with the other boot scripts. |
 | `0060-host-trackpad-scrolling` | QEMU's Cocoa window makes a notch of each scroll event, so a trackpad scrolls in jumps. `renku_scroll`, an input_server device, takes "dx dy" lines in fractions of a notch on port 2283 (from the host only) and sends them as `B_MOUSE_WHEEL_CHANGED`; the launcher's dylib sends a precise scroll's deltas there instead of to QEMU. |
 | `0061-virtio-balloon-free-page-reporting` | QEMU keeps every page the guest ever touched. The virtio balloon driver was never attached (named as a `drivers/misc` module inside the virtio bus manager) and had an uninitialized flag and a reservation never released; it is a module of its own now, follows the host's target, and reports free memory in 2 MiB runs (free page reporting), which QEMU discards. On macOS that discard frees nothing, and under hvf memory the guest touched stays QEMU's while it is mapped into the VM: the launcher's dylib takes the range out of the VM's map, puts a fresh anonymous mapping over it and maps it back (2.5 GB used and freed in the guest: QEMU's footprint 3.4 GB, then 1.6 GB) |
+| `0062-drop-into-folder-window` | Files dragged from the Mac onto QEMU's window went to the Desktop wherever they were dropped. `renku_drop` (a background app started at login) watches `~/config/cache/renku-drops`, where the launcher's dylib uploads what was dropped through `renku_webdavd` and then a request: where on the screen it was dropped. The window in front there (app_server's own window order) is looked up in Tracker by its frame, and the files are moved into the folder it shows -- the Desktop when it is no folder window. |
+| `0063-virtio-gpu-damage-updates` | `virtio_gpu`'s update thread sent the whole screen to the host 50 times a second whether anything changed or not (at 2560x1664, 850 MB a second for an idle desktop). Two ioctls put it in damage mode: app_server's `AccelerantHWInterface` passes on each rectangle it changes in the front buffer (`HWInterface::_CopyToFront`), and only their union is sent, at most 50 times a second, with the whole screen every 2 s whatever happens. While a `BDirectWindow` or `BWindowScreen` draws to the screen itself the whole screen is sent as before. |
+| `0064-mac-folder-volume` | A folder of the Mac as the volume `/Mac`. Haiku has no virtio-9p or virtiofs driver, and its NFS clients would need an NFS server on the Mac, which macOS runs only as root; `renku_macfs`, a userlandfs FUSE add-on, speaks a small line protocol to 10.0.2.100:2284 instead, where the launcher's guestfwd starts `tools/mac-folder.pl`, confined to the folder, for each connection. `userland_fs` is added to the minimum arm64 image and repository; `renku-mac-folder`, a login job, mounts it. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -162,6 +165,7 @@ look before deciding:**
 | `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 | `0057-print-to-mac` (`ServerFont.cpp` only) | `GetGlyphShapes()` turning quadratic outline segments into the wrong cubics -- app_server, any architecture. |
 | `0061-virtio-balloon-free-page-reporting` | The virtio balloon driver that was never attached, and free page reporting -- any VM host. |
+| `0063-virtio-gpu-damage-updates` | Not a bug: `virtio_gpu` sending only what changed on the screen, with app_server passing its changes on -- any VM host. |
 
 Everything else in the table above is this port's own: arm64 build-profile
 work, packaging, and config that only matters because this is a stripped
