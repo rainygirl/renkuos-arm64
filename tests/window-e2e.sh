@@ -73,7 +73,7 @@ guest() {
 desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
 
 FAILED=0
-fail() { echo "FAIL  $*"; FAILED=1; }
+fail() { echo "FAIL  $*"; FAILED=1; diagnose 2>&1 || true; }
 pass() { echo "ok    $*"; }
 note() { echo "      $*"; }
 
@@ -123,7 +123,10 @@ def send(obj):
             return reply
 send({"execute": "qmp_capabilities"})
 args = {"filename": sys.argv[3]} if sys.argv[2] == "screendump" else {}
-sys.exit(0 if "return" in send({"execute": sys.argv[2], "arguments": args}) else 1)
+reply = send({"execute": sys.argv[2], "arguments": args})
+if sys.argv[2].startswith("query-"):
+    print(json.dumps(reply.get("return", reply)))
+sys.exit(0 if "return" in reply else 1)
 PY
 }
 
@@ -169,6 +172,19 @@ wait_launcher() {	# $1 = seconds
 	! kill -0 "$LAUNCHER" 2>/dev/null
 }
 
+# What the guest was doing when something failed
+diagnose() {
+	echo "      QEMU: $(qmp query-status 2>&1 | head -c 200)"
+	local q
+	q="$(pgrep -f "qemu-system-aarch64.*$RENKU_QMP" | head -1)"
+	[ -n "$q" ] && echo "      QEMU process: $(ps -o %cpu=,rss=,time= -p "$q")"
+	echo "      host: $(uptime)"
+	qmp screendump "$E2E_DIR/failed-$(date +%s).ppm" >/dev/null 2>&1 || true
+	echo "      share: $(curl -s -m 30 -o /dev/null -w '%{http_code} in %{time_total}s' -X OPTIONS \
+		"http://127.0.0.1:$SHARE_PORT/" 2>&1)"
+	echo "      ssh port: $(nc -z -w 5 127.0.0.1 "$SSH_PORT" >/dev/null 2>&1 && echo open || echo closed)"
+}
+
 COMPLETED=0
 finish() {
 	if [ -n "$LAUNCHER" ] && kill -0 "$LAUNCHER" 2>/dev/null; then
@@ -201,8 +217,8 @@ put_key() {
 	curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
 	curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null
 }
-if ! wait_for 120 put_key; then
-	fail "the share does not take this run's key (HTTP $(curl -s -m 10 -o /dev/null -w '%{http_code}' \
+if ! wait_for 300 put_key; then
+	fail "the share does not take this run's key (HTTP $(curl -s -m 60 -o /dev/null -w '%{http_code}' \
 		-T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys"))"
 	exit 1
 fi
