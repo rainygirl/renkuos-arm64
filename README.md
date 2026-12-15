@@ -319,9 +319,10 @@ step (40), `RENKU_SCROLL=0` turns it off.
 
 ## Memory and power
 
-An idle RenkuOS costs the Mac little: the screen is sent to QEMU only where
-it changed (`0063`), not whole 50 times a second as before -- at 2560x1664
-that was 850 MB a second for a desktop where nothing moved. Programs that
+The screen is sent to QEMU only where it changed (`0063`), not whole 50
+times a second as before -- at 2560x1664 that was 850 MB a second for a
+desktop where nothing moved; an idle desktop now sends a few small
+rectangles a second. Programs that
 draw to the screen themselves (games, `BDirectWindow`) still get the whole
 screen sent while they run.
 
