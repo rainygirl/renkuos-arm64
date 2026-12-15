@@ -352,9 +352,10 @@ else
 	fail "a new RenkuOS window got no Mac window (${after:-?}, before ${count:-?})"
 fi
 if [ -n "$home_token" ]; then
-	read -r _ _ hx hy _ <<<"$(guest_windows | awk -v t="$home_token" '$1 == t {print $1, $2, $3, $4}')"
-	# its tab, above its frame, past the close button at the tab's left end
-	notch click "$((hx + 40))" "$((hy - 8))" >/dev/null
+	# its tab: the top of what its Mac window shows (the window opened
+	# since covers the tab's lower part), past the close button at its left
+	read -r hx hy <<<"$(notch windows | awk -v t="$home_token" 'NR > 1 && $1 == t {print int($7), int($8); exit}')"
+	notch click "$(( ${hx:-0} + 40 ))" "$(( ${hy:-0} + 6 ))" >/dev/null
 	sleep 4
 	focused="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
 	NOW="$(notch windows)"
@@ -426,10 +427,10 @@ else
 	fail "the session was not picked up: $(grep '^resume:' "$LOG" | tr '\n' ' ')"
 fi
 qmp system_powerdown || true
-if wait_launcher 240 && grep -q '^shutdown: clean' "$LOG"; then
+if wait_launcher 240 && grep -q '^snapshot: ' "$LOG" && [ ! -f "$OVERLAY.vmstate" ]; then
 	pass "the power button shut the guest down"
 else
-	fail "the guest did not shut down cleanly: $(grep -E '^shutdown:' "$LOG" | tail -1)"
+	fail "the guest did not shut down cleanly: $(grep -E '^(shutdown|snapshot):' "$LOG" | tail -2 | tr '\n' ' ')"
 fi
 LAUNCHER=""
 COMPLETED=1
