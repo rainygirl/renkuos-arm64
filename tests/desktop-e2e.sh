@@ -88,6 +88,12 @@ export RENKU_TO_MAC_DIR="$E2E_DIR/to-mac" RENKU_NOTIFY_CMD="$E2E_DIR/notify.sh"
 mkdir -p "$RENKU_TO_MAC_DIR"
 printf '#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$1" "$2" "$3" >> "%s/notifications"\n' "$E2E_DIR" > "$RENKU_NOTIFY_CMD"
 chmod +x "$RENKU_NOTIFY_CMD"
+# The Mac folder RenkuOS gets as /Mac (0064), not ~/RenkuOS: a space in its
+# path, and a name macOS keeps decomposed (NFD Hangul)
+export RENKU_MAC_FOLDER="$E2E_DIR/mac folder"
+mkdir -p "$RENKU_MAC_FOLDER"
+printf 'from the mac\n' > "$RENKU_MAC_FOLDER/e2e-from-mac.txt"
+printf 'hangul\n' > "$RENKU_MAC_FOLDER/$(printf '\341\204\222\341\205\241\341\206\253').txt"
 ARGS=(--live --headless)
 [ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)
 OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
@@ -508,6 +514,54 @@ if [ "$moved" = 1 ]; then
 	pass "a file in \"To Mac\" was moved to the Mac"
 else
 	fail "a file in \"To Mac\" did not reach the Mac (launcher.log in $E2E_DIR)"
+fi
+
+# A file dropped from the Mac lands where it was dropped (0062): uploaded
+# and asked for as the dylib does, at the bottom left of the screen, where
+# no window is, so on the Desktop
+if guest 'test -x /bin/renku_drop'; then
+	drops="$SHARE/config/cache/renku-drops"
+	for i in $(seq 1 15); do
+		curl -sf -o /dev/null -I "$drops/.ready" && break
+		sleep 2
+	done
+	curl -sf -X MKCOL "$drops/e2e-drop" >/dev/null || true
+	printf 'dropped\n' | curl -sf -T - "$drops/e2e-drop/e2e-dropped.txt" >/dev/null || true
+	printf 'renku-drop 1\n0.0300 0.9700\ne2e-dropped.txt\nend\n' \
+		| curl -sf -T - "$drops/e2e-drop.part" >/dev/null || true
+	curl -sf -X MOVE -H "Destination: $drops/e2e-drop.drop" "$drops/e2e-drop.part" >/dev/null || true
+	for i in $(seq 1 15); do
+		[ "$(guest 'cat ~/Desktop/e2e-dropped.txt' 2>/dev/null)" = dropped ] && break
+		sleep 2
+	done
+	if [ "$(guest 'cat ~/Desktop/e2e-dropped.txt' 2>/dev/null)" = dropped ] \
+		&& ! guest 'test -e ~/config/cache/renku-drops/e2e-drop'; then
+		pass "a file dropped from the Mac landed on the Desktop"
+	else
+		fail "a file dropped from the Mac did not land (launcher.log in $E2E_DIR)"
+	fi
+else
+	skip_check "dropping into a folder window (0062)"
+fi
+
+# The Mac folder is the volume /Mac (0064): read, written and listed both
+# ways, a name composed as Haiku keeps it
+if guest 'test -e /boot/system/add-ons/userlandfs/renku_macfs'; then
+	for i in $(seq 1 15); do
+		guest 'test -f /Mac/e2e-from-mac.txt' && break
+		sleep 2
+	done
+	got="$(guest 'cat /Mac/e2e-from-mac.txt; ls /Mac; df /Mac' 2>/dev/null || true)"
+	guest 'printf "from renku\n" > /Mac/e2e-from-renku.txt && mkdir /Mac/e2e-dir && mv /Mac/e2e-from-renku.txt /Mac/e2e-dir/' || true
+	if printf '%s' "$got" | grep -q '^from the mac$' \
+		&& printf '%s' "$got" | grep -q "^$(printf '\355\225\234').txt$" \
+		&& [ "$(cat "$RENKU_MAC_FOLDER/e2e-dir/e2e-from-renku.txt" 2>/dev/null)" = "from renku" ]; then
+		pass "the Mac folder is /Mac in RenkuOS, both ways"
+	else
+		fail "the Mac folder is not /Mac in RenkuOS (got: $(printf '%s' "$got" | tr '\n' '|'))"
+	fi
+else
+	skip_check "the Mac folder as a volume (0064)"
 fi
 
 # A notification shown in RenkuOS is shown on the Mac too (0058)

@@ -76,6 +76,7 @@ fetch run-qemu-renku-arm64.sh
 fetch tools/qemu-notch/build.sh
 fetch tools/qemu-notch/qemu-notch.m
 fetch tools/qemu-notch/mic-status.m
+fetch tools/mac-folder.pl
 chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
 if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ]; then
   log "Building the notch dylib"

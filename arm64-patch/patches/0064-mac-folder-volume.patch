@@ -1,0 +1,851 @@
+From: RENKU arm64
+Subject: [PATCH] renku_macfs: a folder of the Mac as the volume /Mac
+
+RenkuOS's home folder already shows up on the Mac (renku_webdavd, 0047);
+this is the other way round: a folder of the Mac -- ~/RenkuOS unless
+RENKU_MAC_FOLDER names another -- is a volume of RenkuOS, mounted at /Mac
+and shown on the Desktop.
+
+Haiku has no virtio-9p or virtiofs driver, and its NFS clients would need
+an NFS server on the Mac, which macOS runs only as root. So the folder goes
+through userlandfs, which Haiku has with a FUSE layer: renku_macfs, a FUSE
+add-on (src/add-ons/kernel/file_systems/renku_macfs), speaks a small
+line-based protocol over one TCP connection to 10.0.2.100:2284 -- a QEMU
+guestfwd of run-qemu-renku-arm64.sh, which starts the launcher's
+tools/mac-folder.pl, confined to that folder, for each connection. Only the
+guest reaches that address. The connection is made again when it breaks:
+after a session is resumed from a save (the old QEMU took its end along) or
+when the Mac side was restarted. What the Mac said about a file is kept for
+2 s. The volume is named after the folder ("Mac" for ~/RenkuOS), through
+the Haiku FUSE extension FUSE_HAIKU_GET_DRIVE_INFO.
+
+userland_fs, which minimum images left out, is added to arm64's (repository
+and image), with renku_macfs in it. data/system/boot/renku-mac-folder,
+started by data/launch/user's renku-mac-folder job once the network is up,
+mounts it (mount -t userlandfs -p renku_macfs /Mac); with nothing offered
+at that address the mount fails at once (3 s at most to connect) and /Mac
+is removed again.
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index d67e6211..65eb28a3 100644
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -238,6 +238,8 @@ rule DefineDefaultBuildProfiles
+ 					tar
+ 					wget
+ 					;
++				# a folder of the Mac as a volume (renku_macfs)
++				AddHaikuImageSystemPackages userland_fs ;
+ 			}
+ 
+ 			# WebPositive: built from this tree against HaikuWebKit from the
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index b7b56350..e9b351de 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -315,7 +315,7 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
+ 	# (the printers of the Mac running this guest, set up at every boot by
+ 	# data/launch/user's renku-mac-printers job)
+ if $(architecture) = arm64 {
+-	bootScripts += renku-install-rchromium ;
++	bootScripts += renku-install-rchromium renku-mac-folder ;
+ 		# (R Chromium, installed after a real install by data/launch/user's
+ 		# renku-install-rchromium job. In the package, not added to the
+ 		# image's /boot/system/boot: packagefs is mounted over /boot/system
+diff --git a/build/jam/packages/UserlandFS b/build/jam/packages/UserlandFS
+index a5c6d59c..4f44cf5e 100644
+--- a/build/jam/packages/UserlandFS
++++ b/build/jam/packages/UserlandFS
+@@ -9,6 +9,9 @@ AddFilesToPackage add-ons kernel file_systems : userlandfs ;
+ # server
+ AddFilesToPackage servers : userlandfs_server ;
+ 
++# FUSE add-ons: a folder of the Mac this guest runs on (RenkuOS)
++AddFilesToPackage add-ons userlandfs : renku_macfs ;
++
+ 
+ # libs
+ local userlandfsLibs = [ FFilterByBuildFeatures
+diff --git a/build/jam/repositories/Renku b/build/jam/repositories/Renku
+index 895b8f62..e84d8701 100644
+--- a/build/jam/repositories/Renku
++++ b/build/jam/repositories/Renku
+@@ -37,6 +37,12 @@ if $(HAIKU_IS_BOOTSTRAP) != 1
+ 	}
+ }
+ 
++# arm64's minimum image is RenkuOS: it mounts a folder of the Mac through
++# userlandfs (renku_macfs, data/system/boot/renku-mac-folder).
++if $(HAIKU_BUILD_TYPE) = minimum && $(TARGET_ARCH) = arm64 {
++	packages += userland_fs ;
++}
++
+ if $(HAIKU_BUILD_TYPE) = test {
+ 	packages += haiku_unittests ;
+ }
+diff --git a/data/launch/user b/data/launch/user
+index 1d68d3b3..724eccc3 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -95,6 +95,13 @@ target desktop {
+ 		on network_available
+ 	}
+ 
++	job renku-mac-folder {
++		# The folder of the Mac this guest runs on, as the volume /Mac:
++		# see /boot/system/boot/renku-mac-folder.
++		launch /bin/sh /boot/system/boot/renku-mac-folder
++		on network_available
++	}
++
+ 	job renku-grow-boot {
+ 		# The RENKU live disk is a 300 MiB image at the start of a larger
+ 		# virtual disk: give its boot volume the rest (renku_grow_boot does
+diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
+new file mode 100755
+index 00000000..594d7fe5
+--- /dev/null
++++ b/data/system/boot/renku-mac-folder
+@@ -0,0 +1,20 @@
++#!/bin/sh
++# Mounts the folder of the Mac this guest runs on as the volume /Mac
++# (data/launch/user's renku-mac-folder job, once a login).
++#
++# run-qemu-renku-arm64.sh (RENKU_MAC_FOLDER, ~/RenkuOS by default) offers it
++# at 10.0.2.100:2284 through a QEMU guestfwd; renku_macfs, a userlandfs FUSE
++# add-on, speaks to it there (src/add-ons/kernel/file_systems/renku_macfs).
++# With nothing offered there (an older launcher, RENKU_MAC_FOLDER=0) the
++# mount fails at once and nothing is left behind.
++
++mountPoint=/Mac
++# (a session resumed from a save has it mounted already)
++[ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && exit 0
++mkdir -p "$mountPoint" || exit 0
++for try in 1 2 3; do
++	mount -t userlandfs -p renku_macfs "$mountPoint" 2>/dev/null && exit 0
++	sleep 2
++done
++rmdir "$mountPoint" 2>/dev/null
++exit 0
+diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
+index 8b29b05c..4256e208 100644
+--- a/src/add-ons/kernel/file_systems/Jamfile
++++ b/src/add-ons/kernel/file_systems/Jamfile
+@@ -16,6 +16,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems ntfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems packagefs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ramfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems reiserfs ;
++SubInclude HAIKU_TOP src add-ons kernel file_systems renku_macfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/Jamfile b/src/add-ons/kernel/file_systems/renku_macfs/Jamfile
+new file mode 100644
+index 00000000..957e3d96
+--- /dev/null
++++ b/src/add-ons/kernel/file_systems/renku_macfs/Jamfile
+@@ -0,0 +1,12 @@
++SubDir HAIKU_TOP src add-ons kernel file_systems renku_macfs ;
++
++# a userlandfs FUSE add-on: a folder of the Mac, through QEMU
++local userlandFSIncludes = [ PrivateHeaders userlandfs ] ;
++SubDirSysHdrs [ FDirName $(userlandFSIncludes) fuse ] ;
++
++DEFINES += _FILE_OFFSET_BITS=64 ;
++
++Addon renku_macfs
++	: renku_macfs.cpp
++	: libuserlandfs_fuse.so $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
++;
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+new file mode 100644
+index 00000000..5bf9af11
+--- /dev/null
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -0,0 +1,687 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * renku_macfs: a folder of the Mac, as a volume of RenkuOS.
++ *
++ * A userlandfs FUSE add-on. Everything goes over one TCP connection to
++ * 10.0.2.100:2284, an address only the guest reaches: QEMU (a guestfwd of
++ * run-qemu-renku-arm64.sh, RENKU_MAC_FOLDER) starts, for each connection, a
++ * small server on the Mac (mac-folder.pl) confined to the folder the user
++ * named. A line-based protocol, a request a line:
++ *
++ *	OP <TAB> argument <TAB> ...		paths start with /, with %, TAB and
++ *									newline escaped as %25, %09, %0A
++ *
++ * answered by "OK <TAB> ..." or "ERR <TAB> <errno name>". READ and LIST
++ * answer "OK <TAB> <bytes>" and that many bytes after the line; WRITE sends
++ * its bytes after its line. The connection is made again when it breaks (a
++ * session resumed from a save, or the Mac side restarted).
++ *
++ *	HELLO						OK <name of the folder>
++ *	STAT p						OK <type d|f> <size> <mtime> <mode>
++ *	LIST p						lines "name <TAB> type <TAB> size <TAB> mtime
++ *								<TAB> mode"
++ *	READ p offset length		the bytes
++ *	WRITE p offset length		OK <written>
++ *	CREATE p mode, MKDIR p mode, UNLINK p, RMDIR p, RENAME from to,
++ *	TRUNCATE p size, UTIME p mtime, CHMOD p mode
++ *	STATFS						OK <block size> <blocks> <free blocks>
++ *
++ * mount -t userlandfs -p renku_macfs /Mac (renku-mac-folder, at login).
++ */
++
++
++#define FUSE_USE_VERSION 26
++
++#include <fuse.h>
++
++#include <errno.h>
++#include <fcntl.h>
++#include <fs_info.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <arpa/inet.h>
++#include <poll.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/statvfs.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <map>
++#include <string>
++#include <vector>
++
++
++using std::string;
++
++
++static const char* kHost = "10.0.2.100";
++static const int kPort = 2284;
++static const time_t kCacheSeconds = 2;
++
++
++static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
++static int sSocket = -1;
++static string sBuffered;		// read past the last answer's end
++static string sFolderName = "Mac";
++
++
++// #pragma mark - the connection
++
++
++static string
++escape(const string& path)
++{
++	string out;
++	for (size_t i = 0; i < path.size(); i++) {
++		char c = path[i];
++		if (c == '%')
++			out += "%25";
++		else if (c == '\t')
++			out += "%09";
++		else if (c == '\n')
++			out += "%0A";
++		else
++			out += c;
++	}
++	return out;
++}
++
++
++static string
++unescape(const string& text)
++{
++	string out;
++	for (size_t i = 0; i < text.size(); i++) {
++		if (text[i] == '%' && i + 2 < text.size()) {
++			out += (char)strtol(text.substr(i + 1, 2).c_str(), NULL, 16);
++			i += 2;
++		} else
++			out += text[i];
++	}
++	return out;
++}
++
++
++static std::vector<string>
++split(const string& line)
++{
++	std::vector<string> fields;
++	size_t start = 0;
++	while (true) {
++		size_t tab = line.find('\t', start);
++		fields.push_back(line.substr(start,
++			tab == string::npos ? string::npos : tab - start));
++		if (tab == string::npos)
++			break;
++		start = tab + 1;
++	}
++	return fields;
++}
++
++
++static bool
++connect_mac()
++{
++	if (sSocket >= 0)
++		return true;
++	int fd = socket(AF_INET, SOCK_STREAM, 0);
++	if (fd < 0)
++		return false;
++	sockaddr_in address;
++	memset(&address, 0, sizeof(address));
++	address.sin_family = AF_INET;
++	address.sin_port = htons(kPort);
++	address.sin_addr.s_addr = inet_addr(kHost);
++	// at most 3 s: with no folder offered, nothing may answer at all
++	int flags = fcntl(fd, F_GETFL);
++	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++	if (connect(fd, (sockaddr*)&address, sizeof(address)) != 0) {
++		pollfd wait = { fd, POLLOUT, 0 };
++		int error = 0;
++		socklen_t length = sizeof(error);
++		if (errno != EINPROGRESS || poll(&wait, 1, 3000) != 1
++			|| getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0
++			|| error != 0) {
++			close(fd);
++			return false;
++		}
++	}
++	fcntl(fd, F_SETFL, flags);
++	int one = 1;
++	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++	sSocket = fd;
++	sBuffered.clear();
++	return true;
++}
++
++
++static void
++disconnect_mac()
++{
++	if (sSocket >= 0)
++		close(sSocket);
++	sSocket = -1;
++	sBuffered.clear();
++}
++
++
++static bool
++send_all(const void* data, size_t length)
++{
++	const char* bytes = (const char*)data;
++	while (length > 0) {
++		ssize_t sent = send(sSocket, bytes, length, 0);
++		if (sent <= 0) {
++			if (sent < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		bytes += sent;
++		length -= sent;
++	}
++	return true;
++}
++
++
++static bool
++receive_line(string& line)
++{
++	while (true) {
++		size_t end = sBuffered.find('\n');
++		if (end != string::npos) {
++			line = sBuffered.substr(0, end);
++			sBuffered.erase(0, end + 1);
++			return true;
++		}
++		char chunk[16384];
++		ssize_t got = recv(sSocket, chunk, sizeof(chunk), 0);
++		if (got <= 0) {
++			if (got < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		sBuffered.append(chunk, got);
++	}
++}
++
++
++static bool
++receive_bytes(char* buffer, size_t length)
++{
++	size_t taken = std::min(length, sBuffered.size());
++	memcpy(buffer, sBuffered.data(), taken);
++	sBuffered.erase(0, taken);
++	while (taken < length) {
++		ssize_t got = recv(sSocket, buffer + taken, length - taken, 0);
++		if (got <= 0) {
++			if (got < 0 && errno == EINTR)
++				continue;
++			return false;
++		}
++		taken += got;
++	}
++	return true;
++}
++
++
++static int
++error_from_name(const string& name)
++{
++	static const struct { const char* name; int error; } kErrors[] = {
++		{ "ENOENT", ENOENT }, { "EEXIST", EEXIST }, { "ENOTDIR", ENOTDIR },
++		{ "EISDIR", EISDIR }, { "ENOTEMPTY", ENOTEMPTY }, { "EACCES", EACCES },
++		{ "EPERM", EPERM }, { "ENOSPC", ENOSPC }, { "EROFS", EROFS },
++		{ "EINVAL", EINVAL }, { "ENAMETOOLONG", ENAMETOOLONG },
++		{ "EXDEV", EXDEV }, { "EBUSY", EBUSY }, { "EDQUOT", ENOSPC },
++	};
++	for (size_t i = 0; i < sizeof(kErrors) / sizeof(kErrors[0]); i++) {
++		if (name == kErrors[i].name)
++			return kErrors[i].error;
++	}
++	return EIO;
++}
++
++
++/*!	One request: \a line, then \a data. Fills \a fields with the answer's
++	("OK" first) and, for an answer with bytes, \a payload (or \a into, when
++	given, up to \a intoSize). Returns 0 or a negative errno. Tried twice:
++	a broken connection is made again.
++*/
++static int
++call(const string& line, std::vector<string>& fields, string* payload = NULL,
++	const void* data = NULL, size_t dataSize = 0, char* into = NULL,
++	size_t intoSize = 0, size_t* intoLength = NULL)
++{
++	pthread_mutex_lock(&sLock);
++	int result = -EIO;
++	for (int attempt = 0; attempt < 2; attempt++) {
++		if (!connect_mac()) {
++			result = -ENOTCONN;
++			break;
++		}
++		string request = line + "\n";
++		string answer;
++		if (!send_all(request.data(), request.size())
++			|| (dataSize > 0 && !send_all(data, dataSize))
++			|| !receive_line(answer)) {
++			disconnect_mac();
++			continue;
++		}
++		fields = split(answer);
++		if (fields.empty() || fields[0] != "OK") {
++			result = -error_from_name(fields.size() > 1 ? fields[1] : "");
++			break;
++		}
++		result = 0;
++		if (payload != NULL || into != NULL) {
++			size_t length = fields.size() > 1 ? strtoull(fields[1].c_str(), NULL, 10) : 0;
++			bool ok;
++			if (into != NULL) {
++				if (length > intoSize) {
++					disconnect_mac();
++					result = -EIO;
++					break;
++				}
++				ok = receive_bytes(into, length);
++				if (intoLength != NULL)
++					*intoLength = length;
++			} else {
++				payload->resize(length);
++				ok = length == 0 || receive_bytes(&(*payload)[0], length);
++			}
++			if (!ok) {
++				disconnect_mac();
++				result = -EIO;
++				continue;
++			}
++		}
++		break;
++	}
++	pthread_mutex_unlock(&sLock);
++	return result;
++}
++
++
++// #pragma mark - what the Mac said about files, kept briefly
++
++
++struct CachedStat {
++	struct stat		st;
++	time_t			when;
++	bool			exists;
++};
++
++static pthread_mutex_t sCacheLock = PTHREAD_MUTEX_INITIALIZER;
++static std::map<string, CachedStat> sCache;
++
++
++static void
++fill_stat(struct stat* st, const string& type, const string& size,
++	const string& mtime, const string& mode)
++{
++	memset(st, 0, sizeof(*st));
++	st->st_mode = (type == "d" ? S_IFDIR : S_IFREG)
++		| (strtoul(mode.c_str(), NULL, 8) & 0777);
++	st->st_nlink = 1;
++	st->st_size = strtoll(size.c_str(), NULL, 10);
++	st->st_mtime = st->st_ctime = st->st_atime = strtoll(mtime.c_str(), NULL, 10);
++	st->st_uid = getuid();
++	st->st_gid = getgid();
++	st->st_blksize = 65536;
++	st->st_blocks = (st->st_size + 511) / 512;
++}
++
++
++static void
++cache_put(const string& path, const struct stat* st)
++{
++	pthread_mutex_lock(&sCacheLock);
++	CachedStat& entry = sCache[path];
++	if (st != NULL)
++		entry.st = *st;
++	entry.exists = st != NULL;
++	entry.when = time(NULL);
++	if (sCache.size() > 4096)
++		sCache.clear();
++	pthread_mutex_unlock(&sCacheLock);
++}
++
++
++static void
++cache_forget(const string& path)
++{
++	pthread_mutex_lock(&sCacheLock);
++	sCache.erase(path);
++	size_t slash = path.rfind('/');
++	if (slash != string::npos)
++		sCache.erase(slash == 0 ? string("/") : path.substr(0, slash));
++	pthread_mutex_unlock(&sCacheLock);
++}
++
++
++static void
++cache_forget_all()
++{
++	pthread_mutex_lock(&sCacheLock);
++	sCache.clear();
++	pthread_mutex_unlock(&sCacheLock);
++}
++
++
++// #pragma mark - FUSE operations
++
++
++static int
++macfs_getattr(const char* path, struct stat* st)
++{
++	pthread_mutex_lock(&sCacheLock);
++	std::map<string, CachedStat>::iterator found = sCache.find(path);
++	if (found != sCache.end() && time(NULL) - found->second.when < kCacheSeconds) {
++		bool exists = found->second.exists;
++		if (exists)
++			*st = found->second.st;
++		pthread_mutex_unlock(&sCacheLock);
++		return exists ? 0 : -ENOENT;
++	}
++	pthread_mutex_unlock(&sCacheLock);
++
++	std::vector<string> fields;
++	int result = call(string("STAT\t") + escape(path), fields);
++	if (result == -ENOENT)
++		cache_put(path, NULL);
++	if (result != 0)
++		return result;
++	if (fields.size() < 5)
++		return -EIO;
++	fill_stat(st, fields[1], fields[2], fields[3], fields[4]);
++	cache_put(path, st);
++	return 0;
++}
++
++
++static int
++macfs_readdir(const char* path, void* buffer, fuse_fill_dir_t filler,
++	off_t offset, struct fuse_file_info* info)
++{
++	std::vector<string> fields;
++	string listing;
++	int result = call(string("LIST\t") + escape(path), fields, &listing);
++	if (result != 0)
++		return result;
++
++	filler(buffer, ".", NULL, 0);
++	filler(buffer, "..", NULL, 0);
++	string base = path;
++	if (base.empty() || base[base.size() - 1] != '/')
++		base += "/";
++	size_t start = 0;
++	while (start < listing.size()) {
++		size_t end = listing.find('\n', start);
++		if (end == string::npos)
++			end = listing.size();
++		std::vector<string> entry = split(listing.substr(start, end - start));
++		start = end + 1;
++		if (entry.size() < 5)
++			continue;
++		string name = unescape(entry[0]);
++		struct stat st;
++		fill_stat(&st, entry[1], entry[2], entry[3], entry[4]);
++		cache_put(base + name, &st);
++		filler(buffer, name.c_str(), &st, 0);
++	}
++	return 0;
++}
++
++
++static int
++macfs_open(const char* path, struct fuse_file_info* info)
++{
++	struct stat st;
++	int result = macfs_getattr(path, &st);
++	if (result != 0)
++		return result;
++	if (S_ISDIR(st.st_mode))
++		return -EISDIR;
++	if ((info->flags & O_TRUNC) != 0 && (info->flags & O_ACCMODE) != O_RDONLY) {
++		std::vector<string> fields;
++		result = call(string("TRUNCATE\t") + escape(path) + "\t0", fields);
++		cache_forget(path);
++	}
++	return result;
++}
++
++
++static int
++macfs_read(const char* path, char* buffer, size_t size, off_t offset,
++	struct fuse_file_info* info)
++{
++	char request[64];
++	size_t done = 0;
++	while (done < size) {
++		size_t chunk = std::min(size - done, (size_t)(1024 * 1024));
++		snprintf(request, sizeof(request), "\t%lld\t%zu",
++			(long long)(offset + done), chunk);
++		std::vector<string> fields;
++		size_t got = 0;
++		int result = call(string("READ\t") + escape(path) + request, fields,
++			NULL, NULL, 0, buffer + done, chunk, &got);
++		if (result != 0)
++			return done > 0 ? (int)done : result;
++		done += got;
++		if (got < chunk)
++			break;
++	}
++	return (int)done;
++}
++
++
++static int
++macfs_write(const char* path, const char* buffer, size_t size, off_t offset,
++	struct fuse_file_info* info)
++{
++	char request[64];
++	snprintf(request, sizeof(request), "\t%lld\t%zu", (long long)offset, size);
++	std::vector<string> fields;
++	int result = call(string("WRITE\t") + escape(path) + request, fields, NULL,
++		buffer, size);
++	cache_forget(path);
++	if (result != 0)
++		return result;
++	return fields.size() > 1 ? atoi(fields[1].c_str()) : (int)size;
++}
++
++
++static int
++simple(const string& line, const char* path, const char* other = NULL)
++{
++	std::vector<string> fields;
++	int result = call(line, fields);
++	cache_forget(path);
++	if (other != NULL)
++		cache_forget(other);
++	return result;
++}
++
++
++static int
++macfs_create(const char* path, mode_t mode, struct fuse_file_info* info)
++{
++	char perms[16];
++	snprintf(perms, sizeof(perms), "\t%o", (unsigned)(mode & 0777));
++	return simple(string("CREATE\t") + escape(path) + perms, path);
++}
++
++
++static int
++macfs_mkdir(const char* path, mode_t mode)
++{
++	char perms[16];
++	snprintf(perms, sizeof(perms), "\t%o", (unsigned)(mode & 0777));
++	return simple(string("MKDIR\t") + escape(path) + perms, path);
++}
++
++
++static int
++macfs_unlink(const char* path)
++{
++	return simple(string("UNLINK\t") + escape(path), path);
++}
++
++
++static int
++macfs_rmdir(const char* path)
++{
++	return simple(string("RMDIR\t") + escape(path), path);
++}
++
++
++static int
++macfs_rename(const char* from, const char* to)
++{
++	int result = simple(string("RENAME\t") + escape(from) + "\t" + escape(to),
++		from, to);
++	// what was below a folder moved with it
++	cache_forget_all();
++	return result;
++}
++
++
++static int
++macfs_truncate(const char* path, off_t size)
++{
++	char length[32];
++	snprintf(length, sizeof(length), "\t%lld", (long long)size);
++	return simple(string("TRUNCATE\t") + escape(path) + length, path);
++}
++
++
++static int
++macfs_utimens(const char* path, const struct timespec times[2])
++{
++	char when[32];
++	snprintf(when, sizeof(when), "\t%lld", (long long)times[1].tv_sec);
++	return simple(string("UTIME\t") + escape(path) + when, path);
++}
++
++
++static int
++macfs_chmod(const char* path, mode_t mode)
++{
++	char perms[16];
++	snprintf(perms, sizeof(perms), "\t%o", (unsigned)(mode & 0777));
++	return simple(string("CHMOD\t") + escape(path) + perms, path);
++}
++
++
++static int
++macfs_statfs(const char* path, struct statvfs* st)
++{
++	std::vector<string> fields;
++	int result = call("STATFS", fields);
++	memset(st, 0, sizeof(*st));
++	st->f_bsize = st->f_frsize = 4096;
++	st->f_namemax = 255;
++	if (result == 0 && fields.size() >= 4) {
++		unsigned long long blockSize = strtoull(fields[1].c_str(), NULL, 10);
++		unsigned long long blocks = strtoull(fields[2].c_str(), NULL, 10);
++		unsigned long long free = strtoull(fields[3].c_str(), NULL, 10);
++		if (blockSize > 0) {
++			st->f_blocks = blocks * blockSize / 4096;
++			st->f_bfree = st->f_bavail = free * blockSize / 4096;
++		}
++	}
++	return 0;
++}
++
++
++static int
++macfs_ioctl(const char* path, int command, void* argument,
++	struct fuse_file_info* info, unsigned int flags, void* data)
++{
++	if ((uint32_t)command != FUSE_HAIKU_GET_DRIVE_INFO)
++		return -ENOTTY;
++	struct statvfs st;
++	macfs_statfs("/", &st);
++	// (userlandfs passes the fs_info as the argument)
++	fs_info* fsInfo = (fs_info*)(data != NULL ? data : argument);
++	if (fsInfo == NULL)
++		return -EINVAL;
++	memset(fsInfo, 0, sizeof(*fsInfo));
++	fsInfo->flags = B_FS_IS_PERSISTENT | B_FS_IS_SHARED;
++	fsInfo->block_size = st.f_bsize;
++	fsInfo->io_size = 256 * 1024;
++	fsInfo->total_blocks = st.f_blocks;
++	fsInfo->free_blocks = st.f_bfree;
++	fsInfo->total_nodes = 0;
++	fsInfo->free_nodes = 0;
++	strlcpy(fsInfo->volume_name, sFolderName.c_str(), sizeof(fsInfo->volume_name));
++	strlcpy(fsInfo->fsh_name, "renku_macfs", sizeof(fsInfo->fsh_name));
++	return 0;
++}
++
++
++static void*
++macfs_init(struct fuse_conn_info* connection)
++{
++	// for the volume's name (FUSE_HAIKU_GET_DRIVE_INFO)
++	connection->want |= FUSE_CAP_HAIKU_FUSE_EXTENSIONS;
++	return NULL;
++}
++
++
++static int
++macfs_ok(const char* path, struct fuse_file_info* info)
++{
++	return 0;
++}
++
++
++static int
++macfs_fsync(const char* path, int dataOnly, struct fuse_file_info* info)
++{
++	return 0;
++}
++
++
++int
++main(int argc, char* argv[])
++{
++	// nothing to mount without the Mac side
++	std::vector<string> fields;
++	if (call("HELLO", fields) != 0) {
++		fprintf(stderr, "renku_macfs: no Mac folder at %s:%d\n", kHost, kPort);
++		return 1;
++	}
++	if (fields.size() > 1 && !fields[1].empty())
++		sFolderName = unescape(fields[1]);
++
++	struct fuse_operations operations;
++	memset(&operations, 0, sizeof(operations));
++	operations.init = macfs_init;
++	operations.getattr = macfs_getattr;
++	operations.readdir = macfs_readdir;
++	operations.open = macfs_open;
++	operations.read = macfs_read;
++	operations.write = macfs_write;
++	operations.create = macfs_create;
++	operations.mkdir = macfs_mkdir;
++	operations.unlink = macfs_unlink;
++	operations.rmdir = macfs_rmdir;
++	operations.rename = macfs_rename;
++	operations.truncate = macfs_truncate;
++	operations.utimens = macfs_utimens;
++	operations.chmod = macfs_chmod;
++	operations.statfs = macfs_statfs;
++	operations.ioctl = macfs_ioctl;
++	operations.release = macfs_ok;
++	operations.flush = macfs_ok;
++	operations.fsync = macfs_fsync;
++	return fuse_main(argc, argv, &operations, NULL);
++}

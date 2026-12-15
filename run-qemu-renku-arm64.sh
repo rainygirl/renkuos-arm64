@@ -152,6 +152,14 @@
 #   keys ignores them and serves /RenkuOS/ as before, which this script
 #   then mounts instead.
 #
+#   The other way round, a folder of the Mac is a volume of RenkuOS, /Mac,
+#   on its Desktop as "Mac": ~/RenkuOS (made when missing; a folder Finder
+#   needs no permission dialog for), or the one RENKU_MAC_FOLDER names,
+#   named after itself then; RENKU_MAC_FOLDER=0 offers none. The guest's
+#   renku_macfs (arm64-patch 0064, userlandfs) connects to 10.0.2.100:2284,
+#   a guestfwd that has QEMU start tools/mac-folder.pl for the connection,
+#   confined to that folder; nothing else on the Mac or the LAN reaches it.
+#
 #   A guest built without 0047 just never answers and nothing is mounted.
 #   RENKU_SHARE=0 turns the mount off (the port stays forwarded: it is also
 #   how the guest is shut down, below), RENKU_SHARE_PORT moves the host
@@ -713,6 +721,32 @@ while (my @ready = $select->can_read) {
 RELAY
 	PRINT_FWD=",guestfwd=tcp:10.0.2.100:2282-cmd:cat $RUN_DIR/printers,guestfwd=tcp:10.0.2.100:631-cmd:perl $RUN_DIR/cups-relay.pl $CUPS_SOCKET"
 fi
+# A folder of the Mac as a volume of RenkuOS (arm64-patch 0064; see "The
+# guest's home folder" above). The folder is reached through a link in
+# RUN_DIR, the server and its name file are there too: guestfwd splits at
+# spaces and commas, and a folder's path may hold either.
+MAC_FOLDER_FWD=""
+MAC_FOLDER="${RENKU_MAC_FOLDER-$HOME/RenkuOS}"
+if [ "$MAC_FOLDER" != "0" ] && [ -n "$MAC_FOLDER" ] && [ -f "$DIR/tools/mac-folder.pl" ]; then
+	if [ -z "${RENKU_MAC_FOLDER:-}" ]; then
+		mkdir -p "$MAC_FOLDER" 2>/dev/null || true
+		mac_folder_name="Mac"
+	else
+		mac_folder_name="$(basename "$MAC_FOLDER")"
+	fi
+	if [ -d "$MAC_FOLDER" ]; then
+		ln -s "$(cd "$MAC_FOLDER" && pwd)" "$RUN_DIR/mac-folder"
+		cp "$DIR/tools/mac-folder.pl" "$RUN_DIR/mac-folder.pl"
+		printf '%s\n' "$mac_folder_name" > "$RUN_DIR/mac-folder-name"
+		MAC_FOLDER_FWD=",guestfwd=tcp:10.0.2.100:2284-cmd:perl $RUN_DIR/mac-folder.pl $RUN_DIR/mac-folder $RUN_DIR/mac-folder-name"
+	else
+		echo "RENKU_MAC_FOLDER: $MAC_FOLDER is not a folder; RenkuOS gets none" >&2
+		MAC_FOLDER=""
+	fi
+else
+	MAC_FOLDER=""
+fi
+
 # Smooth scrolling (arm64-patch 0060): QEMU hands the guest a trackpad's
 # scrolling a whole wheel notch per event; the dylib sends the trackpad's
 # own amounts to renku_scroll (guest port 2283) instead, through a port of
@@ -723,7 +757,7 @@ if [ "$HEADLESS" = "0" ] && [ "${RENKU_SCROLL:-1}" = "1" ]; then
 	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD"
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then
@@ -998,6 +1032,7 @@ echo "serial:   $SERIAL"
 [ -z "$FORWARDS" ] || echo "forward:  $FORWARDS"
 echo "qmp:      $QMP"
 echo "screen:   $RES"
+[ -z "$MAC_FOLDER" ] || echo "folder:   $MAC_FOLDER, /Mac in RenkuOS"
 
 AUDIO="${RENKU_AUDIO:-coreaudio}"
 [ "$OS" = "Darwin" ] || AUDIO="${RENKU_AUDIO:-none}"
