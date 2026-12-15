@@ -1644,11 +1644,12 @@ pressure_loop() {
 			[ "$actual" -ge "$low" ] && [ "$actual" -le "$high" ] || { own=""; continue; }
 			# still on its way (RenkuOS's statistics are from before it) --
 			# unless it has stopped short: RenkuOS gives only what it can spare
+			# (from where it is now, whatever comes next; and what this loop
+			# asked for stays what tells ours from someone else's)
 			if [ $(( actual > own ? actual - own : own - actual )) -gt $(( 64 * mb )) ]; then
 				[ "$actual" = "$last" ] && still=$((still + 1)) || still=0
 				last="$actual"
 				[ "$still" -ge 3 ] || [ "$level" = 1 ] || continue
-				own="$actual"
 			fi
 		elif [ "$actual" -lt "$ram" ]; then
 			continue

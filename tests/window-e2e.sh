@@ -289,9 +289,9 @@ fi
 # RenkuOS's keymap French (Mac); the Korean 2-set input turns RenkuOS's Korean
 # input method on; ABC puts the keymap back to US
 if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
-	# (input_server saves Key_map again with its own lock_settings, key_map's
+	# (no cmp on the image; input_server saves Key_map again with its own lock_settings, key_map's
 	# 14th uint32, bytes 53-56: the same keymap otherwise)
-	keymap_is() { guest "k=~/config/settings/Key_map; m=\"/boot/system/data/Keymaps/$1\"; [ \$(wc -c < \$k) = \$(wc -c < \"\$m\") ] && cmp -l \$k \"\$m\" | awk '\$1 < 53 || \$1 > 56 { d = 1 } END { exit d }'"; }
+	keymap_is() { guest "x() { head -c 52 \"\$1\"; tail -c +57 \"\$1\"; }; [ \"\$(x ~/config/settings/Key_map | sha256sum)\" = \"\$(x '/boot/system/data/Keymaps/$1' | sha256sum)\" ]"; }
 	told="$(notch inputsource com.apple.keylayout.French)"
 	if [ "$told" = "ok keymap=French (Mac);hangul=0" ] && wait_for 30 keymap_is "French (Mac)" \
 		&& [ "$(notch inputsource com.apple.inputmethod.Korean.2SetKorean com.apple.inputmethod.Korean.2SetKorean)" = "ok keymap=US;hangul=2" ] \
