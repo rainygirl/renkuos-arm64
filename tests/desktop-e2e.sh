@@ -654,7 +654,9 @@ fi
 # the dylib sends it
 if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
 	keymap_is() {	# $1 = a keymap's name: is it RenkuOS's current one
-		guest "cmp -s ~/config/settings/Key_map '/boot/system/data/Keymaps/$1'"
+		# (input_server saves Key_map again with its own lock_settings,
+		# key_map's 14th uint32, bytes 53-56: the same keymap otherwise)
+		guest "k=~/config/settings/Key_map; m=\"/boot/system/data/Keymaps/$1\"; [ \$(wc -c < \$k) = \$(wc -c < \"\$m\") ] && cmp -l \$k \"\$m\" | awk '\$1 < 53 || \$1 > 56 { d = 1 } END { exit d }'"
 	}
 	input_source() {	# $1 = lines; waits up to 20 s for keymap $2
 		python3 -I "$DIR/tests/input-source-peer.py" "$CLIP_PEER_PORT" "$1" || return 1
@@ -668,7 +670,7 @@ if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
 		pass "the keymap and Korean input follow the Mac's input source"
 	else
 		fail "the Mac's input source did not reach RenkuOS's keymap and Korean input"
-		guest 'grep renku_clipboard /var/log/syslog | tail -5; ls -l ~/config/settings/Key_map' 2>&1 | sed 's/^/      /' || true
+		guest 'grep renku_clipboard /var/log/syslog | tail -5; ls -l ~/config/settings/Key_map; cmp -l ~/config/settings/Key_map "/boot/system/data/Keymaps/French (Mac)" | head -8' 2>&1 | sed 's/^/      /' || true
 	fi
 else
 	skip_check "the Mac's input source (0072)"
