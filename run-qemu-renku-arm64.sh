@@ -802,7 +802,7 @@ if [ "$OS" = "Darwin" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
 	CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:/bin/cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then

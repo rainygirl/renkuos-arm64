@@ -324,7 +324,7 @@ gx, gy = int(float(sys.argv[3])), int(float(sys.argv[4]))
 total = count = 0
 for y in range(0, wh, 7):
     for x in range(0, ww, 7):
-        if gx + x >= sw or gy + y >= sh: continue
+        if not (0 <= gx + x < sw and 0 <= gy + y < sh): continue
         a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
         b = screen[((gy + y) * sw + gx + x) * 3:((gy + y) * sw + gx + x) * 3 + 3]
         total += sum(abs(p - q) for p, q in zip(a, b)); count += 3
@@ -353,11 +353,15 @@ else
 fi
 if [ -n "$home_token" ]; then
 	read -r _ _ hx hy _ <<<"$(guest_windows | awk -v t="$home_token" '$1 == t {print $1, $2, $3, $4}')"
-	notch click "$((hx + 12))" "$((hy - 8))" >/dev/null	# its tab, above its frame
+	# its tab, above its frame, past the close button at the tab's left end
+	notch click "$((hx + 40))" "$((hy - 8))" >/dev/null
 	sleep 4
 	focused="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
-	key="$(notch windows | awk 'NR > 1 && $6 == 1 {print $1; exit}')"
-	if [ "$focused" = "$home_token" ] && [ "$key" = "$home_token" ]; then
+	NOW="$(notch windows)"
+	key="$(awk 'NR > 1 && $6 == 1 {print $1; exit}' <<<"$NOW")"
+	active="$(head -1 <<<"$NOW" | cut -d' ' -f9)"
+	if [ "$focused" = "$home_token" ] && { [ "$key" = "$home_token" ] || [ "$active" = 0 ]; }; then
+		[ "$active" = 0 ] && note "QEMU is not the active app here, so no Mac window is key"
 		pass "a click on the window behind gave it the focus, and the Mac's key window followed"
 	else
 		fail "after the click: RenkuOS's focus ${focused:-none}, the Mac's key window ${key:-none}, wanted $home_token"

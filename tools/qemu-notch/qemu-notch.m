@@ -2122,9 +2122,10 @@ static NSString* TestCommand(NSString* line) {
         return gSeamOn == [words[1] isEqual:@"on"] ? @"ok" : @"no";
     }
     if ([command isEqual:@"windows"]) {
-        NSMutableString* out = [NSMutableString stringWithFormat:@"ok %lu %.0f %.0f %.0f %.0f %d %d",
+        NSMutableString* out = [NSMutableString stringWithFormat:@"ok %lu %.0f %.0f %.0f %.0f %d %d %d",
             (unsigned long)gSeamWindows.count, gSeamVisible.origin.x, gSeamVisible.origin.y,
-            gSeamVisible.size.width, gSeamVisible.size.height, gSeamScreenW, gSeamScreenH];
+            gSeamVisible.size.width, gSeamVisible.size.height, gSeamScreenW, gSeamScreenH,
+            NSApp.isActive ? 1 : 0];
         for (QNSeamWindow* window in gSeamWindows.allValues) {
             NSRect frame = window.frame;
             CGRect guest = window.guestBounds;
@@ -2159,6 +2160,7 @@ static NSString* TestCommand(NSString* line) {
             ? [NSString stringWithFormat:@"ok %zux%zu", w, h] : @"no";
     }
     if ([command isEqual:@"click"] && words.count >= 3 && gSeamScreenW > 1) {
+        [NSApp activateIgnoringOtherApps:YES];     // as a click on a Mac window does
         long x = lround(words[1].doubleValue * 0x7fff / (gSeamScreenW - 1));
         long y = lround(words[2].doubleValue * 0x7fff / (gSeamScreenH - 1));
         NSString* at = [NSString stringWithFormat:
@@ -2245,6 +2247,13 @@ static void SetUpTestHook(void) {
 }
 
 __attribute__((constructor)) static void Init(void) {
+    // Only in QEMU, and not in what QEMU starts: the guest's key channel
+    // runs cat through libslirp with QEMU's environment, and where macOS
+    // does not strip DYLD_ variables (SIP off, a cat from Homebrew) this
+    // dylib came up in it and its messages went to the guest before the keys
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    if (strncmp(getprogname(), "qemu-system", 11) != 0)
+        return;
     // Without a window (--headless) the dylib is loaded for RenkuMadvise,
     // which works through __interpose whatever Init does, and the clipboard.
     SetUpClipboard();
