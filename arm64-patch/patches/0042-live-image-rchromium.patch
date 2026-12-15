@@ -7,7 +7,7 @@ ships it already on the image, for running straight off the medium with
 no install and no network wait -- what MacRenkuOS boots.
 
 Adds `rchromium-154.0.8036.0-35` to the arm64 repository list, same as
-`rappmarket-1.2.1-1` right above it, but only pulls it onto the image
+`rappmarket-1.2.2-1` right above it, but only pulls it onto the image
 (`AddHaikuImageSystemPackages rchromium`) when the build sets
 `RENKU_LIVE_BUILD=1` -- a jam variable the build script now passes with
 `-s`, read here as `$(RENKU_LIVE_BUILD)`. The install variant (the
