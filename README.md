@@ -77,6 +77,15 @@ Both are attached to the
 as `renku-arm64-current.iso` and `renku-arm64-live-current.iso`; MacRenkuOS
 fetches the latter by that name, so a release must keep it.
 
+Both are built on RenkuOS/Source `ba4356ca6d`, whose kernel unlocks the
+cache that `madvise(MADV_FREE)` used to leave locked, so a `munmap()` after
+it no longer panics with "double lock". The RENKU Apps packages on them are
+the very files RENKU Apps publishes (`0065`; `tools/pkgman-packages.sh
+check-iso` checks an ISO): R AppMarket 1.2.1-1, the Korean input method
+(koreanime) 1.2.0-1, the image translators 1.0.0-1 and, on the live image,
+R Chromium 154.0.8036.0-35. Everything else from RENKU Apps is installed
+with R AppMarket or `pkgman`.
+
 ## Building the ISO
 
 ```sh

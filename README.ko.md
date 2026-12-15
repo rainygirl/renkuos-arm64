@@ -75,6 +75,15 @@ arm64 포팅 자체를 패치하는 건 없습니다. 이 디렉터리가 더하
 올라갑니다. MacRenkuOS는 뒤의 것을 이 이름으로 받아가므로 릴리스마다 이
 이름을 유지해야 합니다.
 
+두 ISO 모두 RenkuOS/Source `ba4356ca6d` 위에서 빌드합니다. 이 커널은
+`madvise(MADV_FREE)`가 잠근 채 두던 캐시를 풀어 주므로, 그 뒤의 `munmap()`이
+더 이상 "double lock" 패닉을 내지 않습니다. 이미지에 들어가는 RENKU Apps
+패키지는 RENKU Apps가 배포하는 바로 그 파일입니다(`0065`; ISO는
+`tools/pkgman-packages.sh check-iso`로 확인합니다): R AppMarket 1.2.1-1,
+한글 입력기(koreanime) 1.2.0-1, 이미지 트랜슬레이터 1.0.0-1, 그리고 라이브
+이미지에는 R Chromium 154.0.8036.0-35. RENKU Apps의 나머지 앱은 R AppMarket이나
+`pkgman`으로 설치합니다.
+
 ## ISO 빌드
 
 ```sh
