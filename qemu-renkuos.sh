@@ -4,7 +4,8 @@
 #   - fetches the launcher (run-qemu-renku-arm64.sh) and the notch dylib source
 #     from github.com/rainygirl/renkuos-arm64
 #   - downloads the live ISO from the latest release (again only when a newer
-#     release exists), then boots it with --live
+#     release exists: then only the blocks that changed, tools/iso-delta.pl,
+#     where the release lists them), then boots it with --live
 # Full screen is macOS's own (a Space of its own) and covers the whole panel,
 # notch strip included, at the panel's native resolution (R Retina picks 2x).
 #
@@ -79,6 +80,7 @@ fetch tools/qemu-notch/build.sh
 fetch tools/qemu-notch/qemu-notch.m
 fetch tools/qemu-notch/mic-status.m
 fetch tools/mac-folder.pl
+fetch tools/iso-delta.pl
 chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
 if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ]; then
   log "Building the notch dylib"
@@ -119,9 +121,22 @@ if [ ! -s "$ISO" ] || { [ -n "$latest" ] && [ "$latest" != "$current" ]; }; then
   # (run-qemu-renku-arm64.sh does the same for the ISO itself)
   touch "$ISO.gz.part" "$ISO.part"
   tmutil addexclusion "$ISO.gz.part" "$ISO.part" >/dev/null 2>&1 || true
-  # gzip'd, a fifth smaller; releases from before it only have the .iso
   got=0
-  if curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$ISO_URL.gz"; then
+  # Only the blocks that changed, from the image already here, where the
+  # release lists them (.blocks): a tenth of the image, about
+  if [ -s "$ISO" ] && [ -n "$latest" ] && [ -f tools/iso-delta.pl ]; then
+    base="https://github.com/$REPO/releases/download/$latest/renku-arm64-live-current.iso"
+    if curl -fsSL --max-time 60 -o "$ISO.blocks" "$base.blocks" 2>/dev/null; then
+      log "Downloading only what changed"
+      perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" && got=1 \
+        || echo "That did not work; downloading the whole image."
+    fi
+    rm -f "$ISO.blocks"
+  fi
+  # gzip'd, a fifth smaller; releases from before it only have the .iso
+  if [ "$got" = 1 ]; then
+    :
+  elif curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$ISO_URL.gz"; then
     if gzip -dc "$ISO.gz.part" > "$ISO.part"; then
       rm -f "$ISO.gz.part"
       got=1

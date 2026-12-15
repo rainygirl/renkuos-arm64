@@ -401,6 +401,16 @@ folder and the apps installed with pkgman are kept, as with any new
 release. `RENKU_UPDATE=0` turns it off; `--status` shows a downloaded
 update.
 
+Only what changed is downloaded: two builds of the live image share about
+nine tenths of their 64 KB blocks, most of them only moved (2026.12.15.1 to
+.2: 43 MB to download instead of the 386 MB `.iso.gz`). A release lists its
+ISO's blocks in `renku-arm64-live-current.iso.blocks`
+(`tools/iso-delta.pl make`); the launcher and `qemu-renkuos.sh` take every
+block the image already here has, wherever it is in it, and fetch the rest
+with HTTP range requests, checking each block and then the whole image. A
+release without the list, or anything going wrong, means the whole `.iso.gz`
+as before.
+
 ## Reporting a problem
 
 After a guest crash, or a boot that failed at every vCPU count, the launcher

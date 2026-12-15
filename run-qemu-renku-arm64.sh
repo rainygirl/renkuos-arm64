@@ -221,7 +221,9 @@
 # turns it off):
 #   A minute after it starts and every six hours, the launcher asks GitHub
 #   for the latest release; a newer one than renku-arm64-live.tag names is
-#   downloaded at low priority as renku-arm64-live.iso.next, checked against
+#   downloaded at low priority as renku-arm64-live.iso.next -- only the
+#   blocks that changed, from the ISO already here, where the release lists
+#   them (renku-arm64-live-current.iso.blocks, tools/iso-delta.pl) -- checked against
 #   the SHA-256 GitHub gives for it, and the Mac shows a notification. When
 #   RenkuOS shuts down from inside, it is put in place of the ISO, and the
 #   overlay, which belongs to the old one, deleted (the home disk stays). A
@@ -1885,22 +1887,39 @@ notify_mac() {	# $1 = title, $2 = text
 	fi
 }
 check_update() {
-	local release latest url digest current
+	local release latest url digest blocks current
 	release="$(curl -fsSL --max-time 20 "${RENKU_UPDATE_API:-https://api.github.com/repos/$REPO/releases/latest}" 2>/dev/null)" || return 0
-	# tag, then the .iso.gz's URL, then the .iso's SHA-256 (empty: none given)
-	{ read -r latest; read -r url; read -r digest; } < <(printf '%s' "$release" | perl -MJSON::PP -e '
+	# tag, then the .iso.gz's URL, then the .iso's SHA-256 (empty: none
+	# given), then the URL of its block list (empty: none)
+	{ read -r latest; read -r url; read -r digest; read -r blocks; } < <(printf '%s' "$release" | perl -MJSON::PP -e '
 		my $r = eval { JSON::PP->new->decode(join "", <STDIN>) } or exit;
 		my %a = map { $_->{name} => $_ } @{ $r->{assets} || [] };
 		my $gz = $a{"renku-arm64-live-current.iso.gz"} or exit;
 		my $iso = $a{"renku-arm64-live-current.iso"} || {};
 		my ($sha) = ($iso->{digest} // "") =~ /^sha256:([0-9a-f]{64})$/;
-		print "$r->{tag_name}\n$gz->{browser_download_url}\n", $sha // "", "\n";') || return 0
+		my $blocks = $a{"renku-arm64-live-current.iso.blocks"} || {};
+		print "$r->{tag_name}\n$gz->{browser_download_url}\n", $sha // "", "\n",
+			$blocks->{browser_download_url} // "", "\n";') || return 0
 	current="$(cat "$TAG_FILE" 2>/dev/null || true)"
 	[ -n "$latest" ] && [ -n "$url" ] && [ "$latest" != "$current" ] || return 0
 	[ -f "$NEXT_ISO" ] && [ "$(cat "$NEXT_ISO.tag" 2>/dev/null)" = "$latest" ] && return 0
 	echo "update:   RenkuOS $latest is out (this is ${current:-unknown}) -- downloading it"
 	[ "$(cat "$NEXT_ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$NEXT_ISO.gz.part"
 	echo "$latest" > "$NEXT_ISO.part.tag"
+	# only the blocks that changed, where the release lists them
+	if [ -n "$blocks" ] && [ -s "$ISO" ] && [ -f "$DIR/tools/iso-delta.pl" ] \
+		&& curl -fsSL --max-time 60 -o "$NEXT_ISO.blocks" "$blocks" 2>/dev/null \
+		&& nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
+			"${blocks%.blocks}" "$NEXT_ISO.part"; then
+		rm -f "$NEXT_ISO.blocks" "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"
+		mv -f "$NEXT_ISO.part" "$NEXT_ISO"
+		echo "$latest" > "$NEXT_ISO.tag"
+		tm_exclude "$NEXT_ISO"
+		echo "update:   RenkuOS $latest is ready (only what changed was downloaded); it is put in place when RenkuOS shuts down"
+		notify_mac "RenkuOS $latest is ready" "Shut RenkuOS down (Deskbar > Shut Down) and start it again to update. Your home folder and apps stay."
+		return 0
+	fi
+	rm -f "$NEXT_ISO.blocks"
 	touch "$NEXT_ISO.gz.part"
 	tm_exclude "$NEXT_ISO.gz.part"
 	# at low priority, and resumed where it stopped
