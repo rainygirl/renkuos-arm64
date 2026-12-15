@@ -236,8 +236,8 @@ if ! wait_for 300 put_key; then
 	SHARE="http://127.0.0.1:$SHARE_PORT/RenkuOS"
 	wait_for 60 put_key || exit 1
 	wait_for 120 guest true || exit 1
-	echo "      from the guest, 10.0.2.100:2281 says: $(guest 'nc -w 5 10.0.2.100 2281 </dev/null 2>&1 | wc -c; \
-		curl -s -m 8 -o /dev/null -w "curl %{http_code} %{size_download} bytes in %{time_total}s" telnet://10.0.2.100:2281 </dev/null 2>&1' | tr '\n' ' ')"
+	echo "      from the guest, 10.0.2.100:2281 says: $(guest 'nc -w 5 10.0.2.100 2281 </dev/null 2>&1 | head -c 400' \
+		| tr -c '[:print:]' '.' | sed -E 's/[0-9a-f]{32}/<key>/g')"
 	echo "      renku_webdavd: $(guest 'grep -h renku_webdavd /var/log/syslog* 2>/dev/null | tail -3' | tr '\n' '|')"
 fi
 wait_for 120 guest true || { fail "no ssh login"; exit 1; }

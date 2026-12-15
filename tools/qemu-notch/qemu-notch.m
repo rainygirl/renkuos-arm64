@@ -1587,7 +1587,9 @@ static double gDamageArea;
 static void SetNeedsDisplayInRect(NSView* self, SEL _cmd, NSRect rect) {
     ((void (*)(id, SEL, NSRect))gSetNeedsDisplayInRect)(self, _cmd, rect);
     gDamageCalls++;
-    gDamageArea += rect.size.width * rect.size.height;
+    // (QEMU may mark more than the view: only what is in it counts)
+    NSRect inside = NSIntersectionRect(rect, self.bounds);
+    gDamageArea += inside.size.width * inside.size.height;
     if (!gSeamOn || self != gSeamView)
         return;
     NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, @selector(frame));
