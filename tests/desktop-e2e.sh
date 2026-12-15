@@ -50,7 +50,7 @@
 # the app checks are skipped for an image without 0052.
 #
 # Environment: BOOT_TIMEOUT (seconds, default 600), STEP_TIMEOUT (default
-# 300), E2E_NET, E2E_REQUIRE, and anything run-qemu-renku-arm64.sh takes (RENKU_*), e.g.
+# 300), SSH_TIMEOUT (sshd's banner and a login, default STEP_TIMEOUT), E2E_NET, E2E_REQUIRE, and anything run-qemu-renku-arm64.sh takes (RENKU_*), e.g.
 # RENKU_TCG=1. Logs and screenshots stay in $E2E_DIR (default: a new
 # temporary directory, printed at the end).
 set -euo pipefail
@@ -374,14 +374,23 @@ skip_check() {
 	fi
 }
 
-# SSH, with this test's key, through the share
-curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
-curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null \
-	|| skip_old_image "the share does not take this run's key"
-if wait_for 60 guest true; then
-	pass "ssh with a key put in through the share"
-else
-	fail "ssh: no login with the key put in through the share"
+# SSH, with this test's key, through the share: put_key, ssh_login and the
+# rest are in tests/ssh-login.sh, shared with the window test.
+SSH_TIMEOUT="${SSH_TIMEOUT:-$STEP_TIMEOUT}"
+ssh_diagnose_more() {
+	echo "      QEMU: $(qmp_json query-status 2>&1 | head -c 200)"
+	screenshot ssh-failed >/dev/null 2>&1 || true
+}
+# shellcheck source=tests/ssh-login.sh
+. "$DIR/tests/ssh-login.sh"
+
+if ! wait_for 60 put_key; then
+	skip_old_image "the share does not take this run's key (HTTP $(curl -s -m 10 -o /dev/null \
+		-w '%{http_code}' -T "$KEY.pub" "$SHARE/$AUTH_KEYS"))"
+fi
+key_on_share || echo "      the share took the key, but does not give it back yet"
+if ! ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1; then
+	fail "ssh: no login with the key put in through the share within ${SSH_TIMEOUT}s"
 	exit 1
 fi
 guest 'test -x /bin/renku_resize' || skip_old_image "no /bin/renku_resize in the image"
@@ -856,8 +865,9 @@ fi
 # --- second boot, from a new overlay ------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean"
 start_guest || exit 1
-if wait_for 60 guest true; then
-	pass "ssh with the key kept in the home folder"
+# a new overlay makes new host keys too (0016): the same wait as the first
+# boot, but the key is not put again -- it has to be the one kept
+if ssh_login "$SSH_TIMEOUT" "ssh with the key kept in the home folder"; then
 	if [ "$(guest 'cat /boot/home/e2e-kept' 2>/dev/null)" = kept ]; then
 		pass "the home folder kept its file across a new overlay"
 	else

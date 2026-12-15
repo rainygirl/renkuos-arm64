@@ -486,6 +486,14 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # 저장되는 세션
 ```
 
+데스크톱 테스트와 창 테스트는 공유로 넣은 자기 키로 SSH에 로그인합니다. 새
+overlay에서는 sshd가 먼저 호스트 키를 만드는데, TCG에서는 몇 초에서 몇 분이
+걸립니다. 또 sshd는 권한 분리 사용자를 기다리는데, 이 사용자는 package_daemon이
+첫 부팅 후반에야 추가합니다. 그래서 공유가 키를 받을 때까지 넣어 본 뒤, sshd의
+배너와 로그인을 `SSH_TIMEOUT`초(기본값 300) 안에서 기다립니다. 끝내 안 되면
+sshd가 응답은 했는지, ssh의 마지막 오류, 공유의 `config/settings/ssh`에 있는
+것을 알려 줍니다(두 테스트가 함께 쓰는 `tests/ssh-login.sh`).
+
 GitHub Actions가 push마다 모두 돌립니다(`.github/workflows/ci.yml`, 부팅
 테스트는 arm64 러너에서 최신 릴리스의 live ISO로). 수동 실행하면 두 ISO를
 빌드하고 새 live ISO로 부팅 테스트를 돌립니다(`.github/workflows/build.yml`,
