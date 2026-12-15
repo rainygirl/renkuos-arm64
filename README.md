@@ -490,12 +490,14 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # click moving the focus), closing the window saving the session
 ```
 
-The desktop test logs in over SSH with a key of its own, put in through the
-share. A new overlay makes sshd's host keys first, which under TCG takes
-from seconds to minutes, so it puts the key until the share takes it, then
-waits for sshd's banner and a login within `SSH_TIMEOUT` seconds (default
-`STEP_TIMEOUT`, 300); when they never come it says whether sshd answered at
-all, with ssh's last error and what the share holds in `config/settings/ssh`.
+The desktop and window tests log in over SSH with a key of their own, put
+in through the share. A new overlay makes sshd's host keys first, which
+under TCG takes from seconds to minutes, and sshd waits for its privilege
+separation user, which package_daemon adds late in the first boot; so they
+put the key until the share takes it, then wait for sshd's banner and a
+login within `SSH_TIMEOUT` seconds (default 300); when they never come they
+say whether sshd answered at all, with ssh's last error and what the share
+holds in `config/settings/ssh` (`tests/ssh-login.sh`, which both source).
 
 GitHub Actions runs all of them on every push (`.github/workflows/ci.yml`;
 the boot tests on an arm64 runner, against the latest release's live ISO),
