@@ -204,10 +204,10 @@ index d7962b24..0a195cb2 100644
  			bool				fReported;
  
 diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
-index 93d1da7d..0a900950 100644
+index 93d1da7d..13b9f9b8 100644
 --- a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
-@@ -56,7 +56,9 @@ struct virtio_balloon_config {
+@@ -56,11 +56,13 @@ struct virtio_balloon_config {
  #define VIRTIO_BALLOON_S_MINFLT   3   /* Number of minor faults */
  #define VIRTIO_BALLOON_S_MEMFREE  4   /* Total amount of free memory */
  #define VIRTIO_BALLOON_S_MEMTOT   5   /* Total amount of memory */
@@ -218,3 +218,8 @@ index 93d1da7d..0a900950 100644
  
  struct virtio_balloon_stat {
  	uint16_t tag;
+ 	uint64_t val;
+-} __packed;
++} __attribute__((packed));
+ 
+ #endif /* _VIRTIO_BALLOON_H */

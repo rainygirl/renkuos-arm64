@@ -80,12 +80,17 @@ export RENKU_FORWARD="$FORWARD_PORT:2280"
 # test's own, never the Mac's; elsewhere tests/clipboard-peer.py stands in
 # for the dylib, through a port forwarded here
 CLIP_BOARD="renku-e2e-$$"
+CLIP_PEER_PORT="$(free_port)"
 if [ "$(uname -s)" = Darwin ]; then
-	export RENKU_CLIPBOARD_PASTEBOARD="$CLIP_BOARD"
+	export RENKU_CLIPBOARD_PASTEBOARD="$CLIP_BOARD" RENKU_CLIPBOARD_PORT="$CLIP_PEER_PORT"
+	# the Mac's own input source stays out of it: the test sends its own
+	export RENKU_INPUT_SOURCE=0
 else
-	CLIP_PEER_PORT="$(free_port)"
 	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
 fi
+# The Mac's memory pressure, as the test sets it (0073)
+export RENKU_PRESSURE_FILE="$E2E_DIR/pressure" RENKU_PRESSURE_DELAY=5 RENKU_PRESSURE_INTERVAL=2
+echo 1 > "$RENKU_PRESSURE_FILE"
 
 # The Mac's CUPS, stood in for, and one printer to offer (0057)
 export RENKU_CUPS_SOCKET="$E2E_DIR/cups.sock" RENKU_PRINTERS_LIST="$E2E_DIR/printers"
@@ -124,7 +129,30 @@ launcher_gone() { ! kill -0 "$LAUNCHER" 2>/dev/null; }
 plain() { tr -d '\033' | sed 's/\[[0-9;]*m//g'; }	# no terminal colours
 
 FAILED=0
-fail() { echo "FAIL  $*"; FAILED=1; }
+FAILS=0
+# What the guest was doing when a check failed, next to the logs CI keeps:
+# fail-<n>.txt (the check, the guest's syslog, its processes, the
+# launcher's last lines) and fail-<n>.ppm (its screen). The guest may be the
+# trouble: each part gives up quickly. tools/ci-flaky.py counts the FAIL lines.
+diagnose() {	# $1 = the check
+	local n="$FAILS" out="$E2E_DIR/fail-$FAILS.txt"
+	{
+		echo "check:    $1"
+		echo "time:     $(date -u +%FT%TZ) (boot ${BOOT:-?})"
+		echo "--- guest syslog (last 150 lines)"
+		ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+			-o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+			-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 \
+			'tail -n 150 /var/log/syslog; echo "--- guest processes"; ps; echo "--- guest memory"; sysinfo -mem 2>/dev/null' \
+			2>&1 || echo "(no answer over SSH)"
+		echo "--- launcher (last 40 lines)"
+		tail -n 40 "${LOG:-/dev/null}" 2>/dev/null | plain
+	} > "$out" 2>&1
+	[ -S "${RENKU_QMP:-}" ] && qmp screendump "$E2E_DIR/fail-$n.ppm" >/dev/null 2>&1 || true
+	echo "      (what the guest was doing: $(basename "$out"))"
+}
+fail() { echo "FAIL  $*"; FAILED=1; FAILS=$((FAILS + 1)); diagnose "$*" || true; }
 pass() { echo "ok    $*"; }
 
 LAUNCHER=""
@@ -615,6 +643,30 @@ else
 	skip_check "the clipboard (0065)"
 fi
 
+# The keymap and Korean input follow the Mac's input source (0072), sent as
+# the dylib sends it
+if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
+	keymap_is() {	# $1 = a keymap's name: is it RenkuOS's current one
+		guest "cmp -s ~/config/settings/Key_map '/boot/system/data/Keymaps/$1'"
+	}
+	input_source() {	# $1 = lines; waits up to 20 s for keymap $2
+		python3 -I "$DIR/tests/input-source-peer.py" "$CLIP_PEER_PORT" "$1" || return 1
+		for i in $(seq 1 10); do keymap_is "$2" && return 0; sleep 2; done
+		return 1
+	}
+	if input_source "keymap=French (Mac);hangul=2" "French (Mac)" \
+		&& guest 'grep -q "Korean input method, 2-beolsik, in Korean mode: No error" /var/log/syslog' \
+		&& input_source "keymap=US;hangul=0" "US" \
+		&& guest 'grep -q "Korean input method in English mode" /var/log/syslog'; then
+		pass "the keymap and Korean input follow the Mac's input source"
+	else
+		fail "the Mac's input source did not reach RenkuOS's keymap and Korean input"
+		guest 'grep renku_clipboard /var/log/syslog | tail -5; ls -l ~/config/settings/Key_map' 2>&1 | sed 's/^/      /' || true
+	fi
+else
+	skip_check "the Mac's input source (0072)"
+fi
+
 # A notification shown in RenkuOS is shown on the Mac too (0058)
 if guest 'grep -qs renku-mac-notifications /boot/system/servers/notification_server'; then
 	guest 'notify --title "E2E" "hello from RenkuOS"' >/dev/null 2>&1 || true
@@ -654,9 +706,9 @@ else
 fi
 
 # The memory balloon follows a target (0061): down by 256 MB, and back
+actual() { qmp_json query-balloon | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["actual"])'; }
 if guest 'test -e /boot/system/add-ons/kernel/busses/virtio/virtio_balloon'; then
 	full=$((RENKU_MEM * 1048576))
-	actual() { qmp_json query-balloon | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["actual"])'; }
 	qmp_json balloon "{\"value\": $((full - 268435456))}" >/dev/null || true
 	down=0
 	for i in $(seq 1 30); do
@@ -676,6 +728,38 @@ if guest 'test -e /boot/system/add-ons/kernel/busses/virtio/virtio_balloon'; the
 	fi
 else
 	skip_check "the memory balloon (0061)"
+fi
+
+# The Mac short of memory (0073): the launcher takes what RenkuOS can spare,
+# from its statistics, and gives it back once the Mac has memory again
+stats="$(qmp_json qom-get '{"path": "/machine/peripheral/balloon0", "property": "guest-stats"}' 2>/dev/null || true)"
+if printf '%s' "$stats" | grep -q '"stat-available-memory": [0-9]'; then
+	full=$((RENKU_MEM * 1048576))
+	echo 2 > "$RENKU_PRESSURE_FILE"
+	low="$full"
+	for i in $(seq 1 45); do
+		low="$(actual 2>/dev/null || echo "$full")"
+		[ "$low" -le $((full - 536870912)) ] && break
+		sleep 2
+	done
+	guest true && responsive=1 || responsive=0
+	echo 1 > "$RENKU_PRESSURE_FILE"
+	back=0
+	for i in $(seq 1 90); do
+		[ "$(actual 2>/dev/null || echo 0)" -ge "$full" ] && { back=1; break; }
+		sleep 2
+	done
+	if [ "$low" -le $((full - 536870912)) ] && [ "$responsive" = 1 ] && [ "$back" = 1 ]; then
+		pass "short of memory, the Mac got $(( (full - low) / 1048576 )) MB from RenkuOS, and gave it back"
+	else
+		fail "memory pressure: RenkuOS had $((low / 1048576)) MB of $RENKU_MEM (responsive=$responsive, back=$back)"
+		grep '^memory:' "$LOG" | tail -5 | sed 's/^/      /' || true
+	fi
+elif guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
+	# an image with 0072 has 0073 too
+	fail "no balloon statistics from RenkuOS: $stats"
+else
+	skip_check "balloon statistics (0073)"
 fi
 
 # The clock after QEMU was stopped (as the Mac sleeping): the launcher

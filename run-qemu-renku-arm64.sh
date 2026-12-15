@@ -145,6 +145,26 @@
 #   Mac's own. (--clipboard, which used to turn on a sync over SSH, is
 #   accepted and changes nothing.)
 #
+# Keyboard (with the clipboard, arm64-patch 0072):
+#   RenkuOS's keymap follows the Mac's input source -- a French, German or
+#   Dvorak layout picks RenkuOS's own (its Mac variant where it has one) --
+#   and the Mac's Korean input turns RenkuOS's Korean input method (RENKU
+#   Apps' koreanime) on, 2-beolsik or 3-beolsik as on the Mac; another input
+#   source turns its Korean mode off. Told when the input source changes and
+#   whenever RenkuOS starts, so a keymap picked inside RenkuOS lasts until
+#   then. RENKU_INPUT_SOURCE=0 leaves RenkuOS's keyboard alone.
+#
+# Memory back to the Mac when it runs short (arm64-patch 0073):
+#   RenkuOS already gives back the memory it does not use (0061). When the
+#   Mac is short of memory itself -- macOS's memory pressure at warning or
+#   critical; Linux's PSI -- the launcher also takes what RenkuOS can spare
+#   (its free and cached memory, as its balloon statistics tell) down to
+#   1 GB left to it (512 MB when critical), through the balloon, and gives
+#   it back, 512 MB every 30 s, once the Mac has had none for a minute.
+#   A balloon size set by anyone else (QMP's balloon) is left alone.
+#   RENKU_MEMORY_RETURN=0 turns this off; for a test, RENKU_PRESSURE_FILE
+#   holds the level instead (1 normal, 2 warning, 4 critical).
+#
 # Shared folder (on by default):
 #   The guest's home folder (/boot/home) shows up on the Mac as a network
 #   volume named RenkuOS (Finder > Locations), read-write, with no login. The
@@ -1085,6 +1105,7 @@ fi
 if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$CLIP_PORT" ]; then
 	ENV_ARGS+=(QEMU_CLIPBOARD_PORT="$CLIP_PORT")
 	[ -z "${RENKU_CLIPBOARD_PASTEBOARD:-}" ] || ENV_ARGS+=(QEMU_CLIPBOARD_PASTEBOARD="$RENKU_CLIPBOARD_PASTEBOARD")
+	[ "${RENKU_INPUT_SOURCE:-1}" = "1" ] || ENV_ARGS+=(QEMU_INPUT_SOURCE=0)
 fi
 
 rm -f "$QMP"
@@ -1578,6 +1599,78 @@ wake_loop() {
 	done
 }
 
+# The Mac's memory pressure: 1 normal, 2 warning, 4 critical (macOS's
+# levels); 1 when it cannot be told. On Linux from PSI: the share of the last
+# 10 s some task waited for memory, over 10% a warning, over 40% critical.
+mac_pressure() {
+	local level=""
+	if [ -n "${RENKU_PRESSURE_FILE:-}" ]; then
+		level="$(cat "$RENKU_PRESSURE_FILE" 2>/dev/null)"
+	elif [ "$OS" = "Darwin" ]; then
+		level="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)"
+	elif [ -r /proc/pressure/memory ]; then
+		level="$(awk '/^some/ { split($2, a, "="); v = a[2] + 0;
+			print (v > 40 ? 4 : (v > 10 ? 2 : 1)); exit }' /proc/pressure/memory)"
+	fi
+	case "$level" in 2|4) echo "$level" ;; *) echo 1 ;; esac
+}
+
+# Memory back to the Mac when it runs short (see the header). Every 10 s:
+# the balloon's size (query-balloon) and RenkuOS's statistics (0073; an
+# image without them has none, and is left alone). Only a balloon this loop
+# set, or none, is changed.
+pressure_loop() {
+	local pid="$1" ram=$(( ${RENKU_MEM:-8192} * 1048576 )) mb=1048576
+	local own="" calm=0 level answer actual avail floor target
+	trap '' HUP INT
+	sleep "${RENKU_PRESSURE_DELAY:-60}"
+	qmp_ask '{"execute":"qom-set","arguments":{"path":"/machine/peripheral/balloon0","property":"guest-stats-polling-interval","value":5}}' >/dev/null
+	while alive "$pid"; do
+		sleep "${RENKU_PRESSURE_INTERVAL:-10}"
+		[ -d "$RUN_DIR/suspending" ] && continue
+		level="$(mac_pressure)"
+		answer="$(qmp_ask '{"execute":"query-balloon"}')"
+		actual="$(printf '%s' "$answer" | sed -nE 's/.*"actual": *([0-9]+).*/\1/p')"
+		[ -n "$actual" ] || continue
+		# someone else's balloon: theirs
+		if [ -n "$own" ]; then
+			[ $(( actual > own ? actual - own : own - actual )) -le $(( 64 * mb )) ] || { own=""; continue; }
+		elif [ "$actual" -lt "$ram" ]; then
+			continue
+		fi
+		target=""
+		if [ "$level" = 1 ]; then
+			calm=$((calm + 1))
+			# back, a step at a time, after a minute without pressure
+			if [ -n "$own" ] && [ "$calm" -ge 6 ] && [ $((calm % 3)) -eq 0 ]; then
+				target=$(( actual + 512 * mb > ram ? ram : actual + 512 * mb ))
+			fi
+		else
+			calm=0
+			answer="$(qmp_ask '{"execute":"qom-get","arguments":{"path":"/machine/peripheral/balloon0","property":"guest-stats"}}')"
+			avail="$(printf '%s' "$answer" | sed -nE 's/.*"stat-available-memory": *([0-9]+).*/\1/p')"
+			case "$answer" in *'"last-update": 0'*) avail="" ;; esac
+			[ -n "$avail" ] || continue
+			[ "$level" = 4 ] && floor=$(( 512 * mb )) || floor=$(( 1024 * mb ))
+			if [ "$avail" -gt $(( floor + 128 * mb )) ]; then
+				target=$(( actual - (avail - floor) ))
+			elif [ -n "$own" ] && [ "$avail" -lt $(( floor - 128 * mb )) ]; then
+				# RenkuOS needs some of it again
+				target=$(( actual + floor - avail > ram ? ram : actual + floor - avail ))
+			fi
+		fi
+		[ -n "$target" ] || continue
+		qmp_ask "{\"execute\":\"balloon\",\"arguments\":{\"value\":$target}}" >/dev/null
+		if [ "$target" -ge "$ram" ]; then
+			own=""
+			echo "memory:   all of RenkuOS's memory is its own again"
+		else
+			own="$target"
+			echo "memory:   $([ "$level" = 1 ] && echo "the Mac has memory again" || echo "the Mac is short of memory") -- RenkuOS has $((target / mb)) MB of its $((ram / mb)) now"
+		fi
+	done
+}
+
 # One clean shutdown per run, however many ways it was asked for (QEMU
 # reports a POWERDOWN for each window close; Ctrl-C asks directly).
 # $1 says who asked. If the guest cannot take the request -- an image from
@@ -1673,7 +1766,7 @@ cleanup() {
 	# that already ended -- would turn the exit status into 1)
 	# (a download under way ends with it; the next run goes on with it)
 	[ -n "${UPDATE_LOOP_PID:-}" ] && pkill -P "$UPDATE_LOOP_PID" 2>/dev/null || true
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${PRESSURE_LOOP_PID:-}" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
@@ -2062,6 +2155,12 @@ fi
 
 wake_loop "$QEMU_PID" &
 WAKE_LOOP_PID=$!
+
+PRESSURE_LOOP_PID=""
+if [ "${RENKU_BALLOON:-1}" = "1" ] && [ "${RENKU_MEMORY_RETURN:-1}" = "1" ]; then
+	pressure_loop "$QEMU_PID" &
+	PRESSURE_LOOP_PID=$!
+fi
 
 if [ "$LIVE" = "1" ] && [ -f "$TAG_FILE" ] && [ "${RENKU_UPDATE:-1}" != "0" ]; then
 	update_loop "$QEMU_PID" &

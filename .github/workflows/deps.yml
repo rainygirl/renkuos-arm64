@@ -3,6 +3,8 @@
 # from both fails this workflow -- the next ISO build would fail on it; one
 # gone from its server but kept is a warning (the build uses the copy).
 # tools/build-deps.py; the list comes from the last Build ISO run.
+# Also, in the run's summary: which end-to-end checks failed over the last
+# Build ISO runs, and how often (tools/ci-flaky.py).
 name: Build dependencies
 on:
   schedule:
@@ -10,6 +12,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -20,3 +23,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/build-deps.py check
+  flaky:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which end-to-end checks fail
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci-flaky.py --runs 20 --markdown >> "$GITHUB_STEP_SUMMARY"

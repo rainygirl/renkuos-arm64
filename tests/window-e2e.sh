@@ -285,6 +285,26 @@ else
 	fail "no folder window opened (renku_windows: $(guest_windows 2>&1 | tr '\n' '|'))"
 fi
 
+# The Mac's input source, from the dylib (0072): a French layout makes
+# RenkuOS's keymap French (Mac); the Korean 2-set input turns RenkuOS's Korean
+# input method on; ABC puts the keymap back to US
+if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
+	keymap_is() { guest "cmp -s ~/config/settings/Key_map '/boot/system/data/Keymaps/$1'"; }
+	told="$(notch inputsource com.apple.keylayout.French)"
+	if [ "$told" = "ok keymap=French (Mac);hangul=0" ] && wait_for 30 keymap_is "French (Mac)" \
+		&& [ "$(notch inputsource com.apple.inputmethod.Korean.2SetKorean com.apple.inputmethod.Korean.2SetKorean)" = "ok keymap=US;hangul=2" ] \
+		&& wait_for 30 guest 'grep -q "Korean input method, 2-beolsik, in Korean mode: No error" /var/log/syslog' \
+		&& [ "$(notch inputsource com.apple.keylayout.ABC)" = "ok keymap=US;hangul=0" ] \
+		&& wait_for 30 keymap_is US; then
+		pass "the keymap and Korean input follow the Mac's input source"
+	else
+		fail "the Mac's input source did not reach RenkuOS (the dylib said: $told)"
+		guest 'grep renku_clipboard /var/log/syslog | tail -5' 2>&1 | sed 's/^/      /' || true
+	fi
+else
+	note "(no input source on this image: 0072)"
+fi
+
 # --- seamless -----------------------------------------------------------------
 if [ "$(notch seamless on)" = ok ]; then
 	pass "seamless on"

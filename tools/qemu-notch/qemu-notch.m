@@ -74,6 +74,7 @@
 //
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <arpa/inet.h>
@@ -1129,6 +1130,135 @@ static void ClipRead(int fd) {             // a thread of its own
     });
 }
 
+// --- input source -----------------------------------------------------------
+// RenkuOS's keymap and Korean input follow the Mac's input source (arm64-patch
+// 0072): when it changes, and when the clipboard's connection is made, an item
+// of a clip message of its own, application/x-renku-input-source, lines of
+// "keymap=<a keymap in RenkuOS's data/Keymaps>" and "hangul=<0|2|3>" (RENKU
+// Apps' Korean input method off, or on with 2-beolsik or 3-beolsik final). An
+// image from before 0072 ignores it: no text and no picture, no clipboard.
+// QEMU_INPUT_SOURCE=0 sends nothing. Which RenkuOS keymap a Mac layout is:
+// the Mac's own variant where RenkuOS has one (QEMU sends where a key is, and
+// a Mac keyboard's keys are where the Mac layout has them).
+static NSString* gInputLines;              // on gClipQueue: what to send
+static NSString* gInputSent;               // on gClipQueue: what was sent on gClipFd
+
+static NSString* InputSourceKeymap(NSString* layout) {
+    static NSDictionary<NSString*, NSString*>* keymaps;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keymaps = @{
+            @"US": @"US", @"ABC": @"US", @"USExtended": @"US", @"ABC-India": @"US",
+            @"USInternational-PC": @"US-International", @"ABC-AZERTY": @"French (Mac)",
+            @"ABC-QWERTZ": @"German (Mac)",
+            @"British": @"United-Kingdom", @"British-PC": @"United-Kingdom",
+            @"Irish": @"Irish", @"Canadian": @"US", @"Canadian-CSA": @"Canadian-French",
+            @"French": @"French (Mac)", @"French-numerical": @"French (Mac)",
+            @"French-PC": @"French", @"Swiss French": @"Swiss-French",
+            @"German": @"German (Mac)", @"Austrian": @"German (Mac)",
+            @"Swiss German": @"Swiss-German", @"Belgian": @"Belgian (point)",
+            @"Dutch": @"Dutch", @"Spanish": @"Spanish", @"Spanish-ISO": @"Spanish",
+            @"LatinAmerican": @"Latin-American", @"Italian": @"Italian",
+            @"Italian-Pro": @"Italian", @"Portuguese": @"Portuguese",
+            @"Brazilian": @"Brazilian (ABNT2)", @"Brazilian-ABNT2": @"Brazilian (ABNT2)",
+            @"Brazilian-Pro": @"Brazilian (ABNT2)",
+            @"Danish": @"Danish", @"Norwegian": @"Norwegian", @"Swedish": @"Swedish",
+            @"Swedish-Pro": @"Swedish", @"Finnish": @"Swedish", @"Icelandic": @"Icelandic",
+            @"Faroese": @"Faeroese", @"Estonian": @"Estonian", @"Lithuanian": @"Lithuanian",
+            @"Polish": @"Polish (Typewriter)", @"PolishPro": @"Polish",
+            @"Czech": @"Czech (Mac)", @"Czech-QWERTY": @"Czech", @"Slovak": @"Slovak",
+            @"Slovak-QWERTY": @"Slovak", @"Hungarian": @"Hungarian",
+            @"Hungarian-QWERTY": @"Hungarian", @"Romanian": @"Romanian",
+            @"Romanian-Standard": @"Romanian", @"Slovenian": @"Slovene",
+            @"Croatian": @"Slovene", @"Croatian-PC": @"Slovene",
+            @"Serbian": @"Serbian (Cyrillic)", @"Serbian-Latin": @"Serbian (Latin)",
+            @"Macedonian": @"Macedonian", @"Bulgarian": @"Bulgarian (Cyrillic)",
+            @"Bulgarian-Phonetic": @"Bulgarian (Phonetic)", @"Albanian": @"Albanian",
+            @"Greek": @"Greek", @"GreekPolytonic": @"Greek",
+            @"Russian": @"Russian (Mac)", @"RussianWin": @"Russian",
+            @"Russian-Phonetic": @"Russian (Yawert)", @"Ukrainian": @"Ukrainian (Mac)",
+            @"Ukrainian-PC": @"Ukrainian", @"Byelorussian": @"Belarusian (Mac)",
+            @"Kazakh": @"Kazakh", @"Turkish": @"Turkish (Type-F)",
+            @"Turkish-QWERTY": @"Turkish (Type-Q)", @"Turkish-QWERTY-PC": @"Turkish (Type-Q)",
+            @"Hebrew": @"Hebrew", @"Hebrew-QWERTY": @"Hebrew", @"Arabic": @"Arabic (102)",
+            @"Arabic-PC": @"Arabic (102)", @"Thai": @"Thai (TIS-820.2538)",
+            @"Thai-PattaChote": @"Thai (TIS-820.2538)",
+            @"Dvorak": @"Dvorak", @"DVORAK-QWERTYCMD": @"Dvorak",
+            @"Dvorak-Left": @"Dvorak", @"Dvorak-Right": @"Dvorak", @"Colemak": @"Colemak",
+        };
+    });
+    return keymaps[layout];
+}
+
+// What RenkuOS is told for a Mac input source (its ID, and its mode's for an
+// input method), or nil for one it has nothing for.
+static NSString* InputSourceLines(NSString* source, NSString* mode) {
+    if ([source hasPrefix:@"com.apple.inputmethod.Korean"]) {
+        // 2-set and the romaja input type over 2-beolsik; 3-set (final),
+        // 390 and 3-91 (3SetKorean is 3-beolsik final) over 3-beolsik
+        NSString* both = [source stringByAppendingString:mode];
+        BOOL three = [both containsString:@"3Set"] || [both containsString:@"390"]
+            || [both containsString:@"391"];
+        return [NSString stringWithFormat:@"keymap=US\nhangul=%d\n", three ? 3 : 2];
+    }
+    if ([source hasPrefix:@"com.apple.keylayout."]) {
+        NSString* keymap = InputSourceKeymap([source substringFromIndex:20]);
+        return keymap != nil ? [NSString stringWithFormat:@"keymap=%@\nhangul=0\n", keymap]
+                             : @"hangul=0\n";
+    }
+    // Japanese, Chinese, ...: typed over a US layout; Korean mode off
+    if ([source hasPrefix:@"com.apple.inputmethod."])
+        return @"keymap=US\nhangul=0\n";
+    return nil;
+}
+
+static void InputSend(void) {              // on gClipQueue
+    if (gClipFd < 0 || gInputLines == nil || [gInputLines isEqual:gInputSent])
+        return;
+    NSData* data = [gInputLines dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData* out = [NSMutableData dataWithData:[[NSString stringWithFormat:
+        @"clip 1\napplication/x-renku-input-source %lu\n", (unsigned long)data.length]
+        dataUsingEncoding:NSUTF8StringEncoding]];
+    [out appendData:data];
+    if (ClipSendAll(gClipFd, out.bytes, out.length))
+        gInputSent = gInputLines;
+    else
+        ClipClose();
+}
+
+// On the main thread (the Text Input Sources API wants it): the Mac's input
+// source now, to RenkuOS. A test names one instead (the test hook).
+static NSString* InputSourceChanged(NSString* source, NSString* mode) {
+    if (source == nil) {
+        TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+        if (current == NULL)
+            return nil;
+        source = (__bridge NSString*)TISGetInputSourceProperty(current, kTISPropertyInputSourceID);
+        mode = (__bridge NSString*)TISGetInputSourceProperty(current, kTISPropertyInputModeID);
+        source = [source copy];
+        mode = [mode copy];
+        CFRelease(current);
+    }
+    NSString* lines = InputSourceLines(source, mode ?: @"");
+    if (lines != nil && gClipQueue != NULL)
+        dispatch_async(gClipQueue, ^{
+            gInputLines = lines;
+            InputSend();
+        });
+    return lines;
+}
+
+static void SetUpInputSource(void) {
+    const char* off = getenv("QEMU_INPUT_SOURCE");
+    if (gClipQueue == NULL || (off != NULL && strcmp(off, "0") == 0))
+        return;
+    [[NSDistributedNotificationCenter defaultCenter]
+        addObserverForName:(__bridge NSString*)kTISNotifySelectedKeyboardInputSourceChanged
+                    object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification* note) { InputSourceChanged(nil, nil); }];
+    dispatch_async(dispatch_get_main_queue(), ^{ InputSourceChanged(nil, nil); });
+}
+
 static void ClipTick(void);
 
 static void ClipConnect(void) {            // on gClipQueue
@@ -1158,7 +1288,9 @@ static void ClipConnect(void) {            // on gClipQueue
         return;
     }
     gClipFd = fd;
+    gInputSent = nil;
     [NSThread detachNewThreadWithBlock:^{ ClipRead(fd); }];
+    InputSend();
     // The Mac's clipboard goes over first when it changed since the last
     // connection (always on the first): not when RenkuOS was started again
     // or resumed with nothing new here, whose own clipboard is the newer.
@@ -2098,6 +2230,8 @@ static void SetUpSeamless(void) {
 //   click <x> <y>            a click at a point of the guest's screen, as a
 //                            seamless window passes it on
 //   cpu                      "ok <user s> <system s>" QEMU has used
+//   inputsource <id> [<mode>] the Mac's input source changed to that one:
+//                            "ok <what RenkuOS is told, ; between lines>"
 static NSString* TestCommand(NSString* line) {
     NSArray<NSString*>* words = [line componentsSeparatedByString:@" "];
     NSString* command = words.firstObject;
@@ -2201,6 +2335,14 @@ static NSString* TestCommand(NSString* line) {
         return [NSString stringWithFormat:@"ok %lu %.0f %.0f", gDamageCalls, gDamageArea,
             frame.size.width * frame.size.height];
     }
+    if ([command isEqual:@"inputsource"] && words.count >= 2) {
+        NSString* lines = InputSourceChanged(words[1], words.count >= 3 ? words[2] : @"");
+        return lines != nil
+            ? [@"ok " stringByAppendingString:[[lines stringByTrimmingCharactersInSet:
+                  NSCharacterSet.newlineCharacterSet] stringByReplacingOccurrencesOfString:@"\n"
+                                                                               withString:@";"]]
+            : @"no input source RenkuOS knows";
+    }
     if ([command isEqual:@"cpu"]) {
         struct rusage usage;
         getrusage(RUSAGE_SELF, &usage);
@@ -2277,6 +2419,7 @@ __attribute__((constructor)) static void Init(void) {
     SetUpDropping();
     SetUpScrolling();
     SetUpSeamless();
+    SetUpInputSource();
     SetUpTestHook();
 
     const char* disable = getenv("QEMU_NOTCH_DISABLE");

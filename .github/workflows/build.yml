@@ -115,6 +115,7 @@ jobs:
             ${{ runner.temp }}/e2e/*.log
             ${{ runner.temp }}/e2e/serial.log.*
             ${{ runner.temp }}/e2e/*.ppm
+            ${{ runner.temp }}/e2e/fail-*.txt
             ${{ runner.temp }}/e2e/reports/
           if-no-files-found: ignore
 
