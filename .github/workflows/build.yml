@@ -13,15 +13,22 @@ name: Build ISO
 
 on:
   workflow_dispatch:
+    inputs:
+      iso_run:
+        description: "Only the window test, on the live ISO of this earlier run (its id)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 env:
   RENKU_WORK_DIR: /opt/renku-arm64-work
 
 jobs:
   build:
+    if: inputs.iso_run == ''
     permissions:
       contents: write   # the build-deps release
     runs-on: ubuntu-24.04-arm
@@ -74,6 +81,7 @@ jobs:
 
   boot-smoke:
     needs: build
+    if: inputs.iso_run == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -115,14 +123,21 @@ jobs:
   # runner offers no hypervisor to a guest of its own.
   window-e2e:
     needs: build
+    if: always() && (needs.build.result == 'success' || inputs.iso_run != '')
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: inputs.iso_run == ''
         with:
           name: renku-arm64-iso
           path: out
+      - name: The ISO of run ${{ inputs.iso_run }}
+        if: inputs.iso_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ inputs.iso_run }}" -R "${{ github.repository }}" -n renku-arm64-iso -D out
       - name: Install QEMU
         run: brew install qemu
       - name: QEMU's window, end to end
