@@ -1,0 +1,220 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_balloon: tell the host how much memory RenkuOS can spare
+
+The balloon (0061) gave back free memory by itself, and inflated when the
+host asked, but the host had no way to know how far it could ask: a
+balloon that takes more than RenkuOS can spare leaves it nothing for its
+own applications.
+
+The driver now offers the statistics queue (VIRTIO_BALLOON_F_STATS_VQ):
+its buffer goes to the host at once, and each time the host gives it back
+(QEMU: guest-stats-polling-interval) the balloon thread fills it with
+RenkuOS's memory as get_system_info() has it and hands it over again --
+total, free, available (free and cached: what the balloon can take, since
+it inflates from both) and cached, plus page faults. QEMU shows them as
+the balloon's guest-stats. The launcher uses them to give the Mac memory
+back when the Mac runs short of it, as far as RenkuOS can spare it.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0072 applied.
+
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
+index 7bd273f5..89c3c18a 100644
+--- a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
+@@ -62,6 +62,9 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+ 	fArea(-1),
+ 	fThread(-1),
+ 	fActualSize(0),
++	fStats(NULL),
++	fStatsArea(-1),
++	fStatsWanted(false),
+ 	fFreedSinceReport(0),
+ 	fReported(false),
+ 	fRunning(true)
+@@ -89,6 +92,18 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+ 		return;
+ 	}
+ 
++	fStatsArea = create_area("virtio_balloon stats", (void**)&fStats,
++		B_ANY_KERNEL_ADDRESS, B_PAGE_SIZE, B_CONTIGUOUS,
++		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
++	if (fStatsArea < B_OK
++		|| get_memory_map(fStats, B_PAGE_SIZE, &fStatsEntry, 1) != B_OK) {
++		// no statistics, the rest works without
++		if (fStatsArea >= B_OK)
++			delete_area(fStatsArea);
++		fStatsArea = -1;
++		fStats = NULL;
++	}
++
+ 	// get the Virtio device from our parent's parent
+ 	device_node* parent = gDeviceManager->get_parent_node(node);
+ 	device_node* virtioParent = gDeviceManager->get_parent_node(parent);
+@@ -99,7 +114,8 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+ 	gDeviceManager->put_node(virtioParent);
+ 
+ 	fVirtio->negotiate_features(fVirtioDevice,
+-		VIRTIO_BALLOON_F_MUST_TELL_HOST | VIRTIO_BALLOON_F_REPORTING,
++		VIRTIO_BALLOON_F_MUST_TELL_HOST | VIRTIO_BALLOON_F_REPORTING
++			| (fStats != NULL ? VIRTIO_BALLOON_F_STATS_VQ : 0),
+ 		&fFeatures, &get_feature_name);
+ 
+ 	// The reporting queue comes after inflate, deflate and statistics: QEMU
+@@ -121,9 +137,9 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+ 	}
+ 
+ 	for (uint32 i = 0; i < fQueueCount; i++) {
+-		if (i == 2)
++		if (i == 2 && (fFeatures & VIRTIO_BALLOON_F_STATS_VQ) == 0)
+ 			continue;
+-				// statistics: never used
++				// statistics: not asked for
+ 		fStatus = fVirtio->queue_setup_interrupt(fVirtioQueues[i], _QueueCallback,
+ 			fVirtioQueues[i]);
+ 		if (fStatus != B_OK) {
+@@ -132,6 +148,12 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
+ 		}
+ 	}
+ 
++	// The statistics buffer goes to the host at once; it gives it back each
++	// time it wants new numbers (QEMU: guest-stats-polling-interval), and
++	// the thread fills it and hands it over again.
++	if ((fFeatures & VIRTIO_BALLOON_F_STATS_VQ) != 0)
++		_QueueStats();
++
+ 	fThread = spawn_kernel_thread(&_ThreadEntry, "virtio balloon thread",
+ 		B_LOW_PRIORITY, this);
+ 	if (fThread < 0) {
+@@ -157,6 +179,8 @@ VirtioBalloonDevice::~VirtioBalloonDevice()
+ 
+ 	if (fArea != -1)
+ 		delete_area(fArea);
++	if (fStatsArea != -1)
++		delete_area(fStatsArea);
+ }
+ 
+ 
+@@ -192,6 +216,12 @@ VirtioBalloonDevice::_Thread()
+ 		if (!fRunning)
+ 			break;
+ 
++		if (fStatsWanted) {
++			fStatsWanted = false;
++			if (fVirtio->queue_dequeue(fVirtioQueues[2], NULL, NULL))
++				_QueueStats();
++		}
++
+ 		uint32 desiredSize;
+ 		while (fRunning && (desiredSize = _DesiredSize()) != fActualSize) {
+ 			uint32 before = fActualSize;
+@@ -363,6 +393,47 @@ VirtioBalloonDevice::_ReportFreePages()
+ }
+ 
+ 
++/*!	The statistics buffer filled with how RenkuOS's memory is now and
++	handed to the host. Available is free and cached memory, which RenkuOS
++	gives up when asked to (the balloon inflates from it); cached is what
++	files take, used or not.
++*/
++void
++VirtioBalloonDevice::_QueueStats()
++{
++	system_info info;
++	if (get_system_info(&info) != B_OK)
++		memset(&info, 0, sizeof(info));
++	uint64 used = min_c(info.used_pages, info.max_pages);
++	uint64 cached = min_c(info.cached_pages, info.max_pages - used);
++	const struct {
++		uint16 tag;
++		uint64 value;
++	} values[] = {
++		{ VIRTIO_BALLOON_S_SWAP_IN, 0 },
++		{ VIRTIO_BALLOON_S_SWAP_OUT, 0 },
++		{ VIRTIO_BALLOON_S_MINFLT, info.page_faults },
++		{ VIRTIO_BALLOON_S_MEMFREE,
++			(info.max_pages - used - cached) * B_PAGE_SIZE },
++		{ VIRTIO_BALLOON_S_MEMTOT, info.max_pages * B_PAGE_SIZE },
++		{ VIRTIO_BALLOON_S_AVAIL, (info.max_pages - used) * B_PAGE_SIZE },
++		{ VIRTIO_BALLOON_S_CACHES, cached * B_PAGE_SIZE },
++	};
++	const size_t count = sizeof(values) / sizeof(values[0]);
++	for (size_t i = 0; i < count; i++) {
++		fStats[i].tag = B_HOST_TO_LENDIAN_INT16(values[i].tag);
++		fStats[i].val = B_HOST_TO_LENDIAN_INT64(values[i].value);
++	}
++
++	physical_entry entry = fStatsEntry;
++	entry.size = count * sizeof(virtio_balloon_stat);
++	status_t status = fVirtio->queue_request_v(fVirtioQueues[2], &entry, 1, 0,
++		NULL);
++	if (status != B_OK)
++		ERROR("statistics not queued (%s)\n", strerror(status));
++}
++
++
+ status_t
+ VirtioBalloonDevice::_Transfer(::virtio_queue queue,
+ 	const physical_entry* entries, size_t readCount, size_t writtenCount)
+@@ -403,6 +474,12 @@ VirtioBalloonDevice::_QueueCallback(void* driverCookie, void* cookie)
+ 	VirtioBalloonDevice* device = (VirtioBalloonDevice*)driverCookie;
+ 
+ 	SpinLocker locker(device->fInterruptLock);
++	if (cookie == device->fVirtioQueues[2]) {
++		// the host gave the statistics back: it wants new numbers
++		device->fStatsWanted = true;
++		device->fConfigCondition.NotifyAll();
++		return;
++	}
+ 	device->fQueueCondition.NotifyAll();
+ }
+ 
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
+index d7962b24..0a195cb2 100644
+--- a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
+@@ -11,6 +11,8 @@
+ #include <virtio.h>
+ #include <vm/vm_page.h>
+ 
++#include "virtio_balloon.h"
++
+ 
+ // #define TRACE_VIRTIO_BALLOON
+ #ifdef TRACE_VIRTIO_BALLOON
+@@ -55,6 +57,7 @@ private:
+ 			void				_Inflate(uint32 count);
+ 			void				_Deflate(uint32 count);
+ 			void				_ReportFreePages();
++			void				_QueueStats();
+ 			status_t			_Transfer(::virtio_queue queue,
+ 									const physical_entry* entries,
+ 									size_t readCount, size_t writtenCount);
+@@ -79,6 +82,13 @@ private:
+ 			thread_id			fThread;
+ 			uint32				fActualSize;
+ 
++			// statistics (VIRTIO_BALLOON_F_STATS_VQ): one buffer, the
++			// host's until it wants new numbers
++			physical_entry		fStatsEntry;
++			virtio_balloon_stat* fStats;
++			area_id				fStatsArea;
++	volatile bool				fStatsWanted;
++
+ 			page_num_t			fFreedSinceReport;
+ 			bool				fReported;
+ 
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
+index 93d1da7d..0a900950 100644
+--- a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
++++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
+@@ -56,7 +56,9 @@ struct virtio_balloon_config {
+ #define VIRTIO_BALLOON_S_MINFLT   3   /* Number of minor faults */
+ #define VIRTIO_BALLOON_S_MEMFREE  4   /* Total amount of free memory */
+ #define VIRTIO_BALLOON_S_MEMTOT   5   /* Total amount of memory */
+-#define VIRTIO_BALLOON_S_NR       6
++#define VIRTIO_BALLOON_S_AVAIL    6   /* Available memory as in /proc */
++#define VIRTIO_BALLOON_S_CACHES   7   /* Disk caches */
++#define VIRTIO_BALLOON_S_NR       8
+ 
+ struct virtio_balloon_stat {
+ 	uint16_t tag;

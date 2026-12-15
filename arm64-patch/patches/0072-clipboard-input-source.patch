@@ -1,0 +1,252 @@
+From: RENKU arm64
+Subject: [PATCH] renku_clipboard: the keymap and Korean input follow the Mac's input source
+
+Picking another input source on the Mac (a French layout, Dvorak, the
+Korean 2-set input) changed nothing in RenkuOS: QEMU sends where a key is,
+and RenkuOS went on with its own keymap and its own Korean mode.
+
+The qemu-notch dylib now sends the Mac's input source, when it changes and
+when it connects, over renku_clipboard's connection (0065), as an item of a
+clip message of its own, application/x-renku-input-source -- a message with
+no text and no picture changes no clipboard, so an image or a launcher from
+before this ignores it either way. Its lines:
+
+  keymap=<name>   that keymap from /boot/system/data/Keymaps made current
+                  with `keymap -l` (as Keymap preferences does: saved as
+                  ~/config/settings/Key_map), unless it is already
+  hangul=2|3      RENKU Apps' Korean input method (koreanime) selected, in
+                  Korean mode, 2-beolsik or 3-beolsik final
+  hangul=0        koreanime, if it is the method in use, in English mode
+
+koreanime is told through its looper in input_server, found by scripting
+as its Deskbar indicator finds it, with the messages the indicator and its
+own locale filter send (KoKo/KoEn, KoL2/KoL3, KoLc: "the language is
+Korean", which selects it). Which keymap a Mac input source is, is the
+dylib's, so that it can be corrected without a new image. Each change is
+in the syslog ("renku_clipboard: keymap ...", "... Korean input method").
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0071 applied.
+
+diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
+index b6bdeb2b..5ff14e54 100644
+--- a/src/bin/renku_clipboard/renku_clipboard.cpp
++++ b/src/bin/renku_clipboard/renku_clipboard.cpp
+@@ -22,6 +22,21 @@
+  * applications paste; one copied in RenkuOS goes to the Mac as PNG, made by
+  * the PNG translator. What this set itself is not sent back.
+  *
++ * The Mac's input source comes the same way, as an item of its own that
++ * older ends ignore (a message with no text and no picture changes no
++ * clipboard, on either side): application/x-renku-input-source, lines of
++ *
++ *	keymap=<name>		a keymap in /boot/system/data/Keymaps, made the
++ *				current one (as Keymap preferences does) unless it
++ *				is already
++ *	hangul=<0|2|3>		RENKU Apps' Korean input method, koreanime: 2 or 3
++ *				selects it, in Korean mode with 2-beolsik or
++ *				3-beolsik final; 0 puts it in English mode, if it
++ *				is the method in use (it is not deselected)
++ *
++ * The qemu-notch dylib sends it when the Mac's input source changes, and
++ * when it connects; which keymap a Mac input source is, is the dylib's.
++ *
+  * From a Terminal, as pbcopy and pbpaste are on the Mac:
+  *
+  *	renku_clipboard --copy		the clipboard's text from standard input
+@@ -30,6 +45,11 @@
+ 
+ 
+ #include <Application.h>
++#include <Entry.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Messenger.h>
++#include <Path.h>
+ #include <Bitmap.h>
+ #include <BitmapStream.h>
+ #include <ByteOrder.h>
+@@ -51,6 +71,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
++#include <sys/wait.h>
++#include <syslog.h>
+ #include <unistd.h>
+ 
+ #include <string>
+@@ -66,6 +88,18 @@ static const uint32 kMsgFromMac = 'rcFm';
+ static const uint32 kMsgConnected = 'rcCn';
+ 
+ static const char* kRunArrayType = "application/x-vnd.Be-text_run_array";
++static const char* kInputSourceType = "application/x-renku-input-source";
++
++// koreanime's looper in input_server, and what its Deskbar indicator and
++// its own locale filter send it (renkuos-koreanime, src/Indicator.h and
++// src/KoreanInputMethod.cpp): Korean and English mode, the two layouts,
++// and "the language is Korean now", which selects the method
++static const char* kKoreanimeLooper = "koreanime";
++static const uint32 kKoreanimeKorean = 'KoKo';
++static const uint32 kKoreanimeEnglish = 'KoEn';
++static const uint32 kKoreanimeLayout2 = 'KoL2';
++static const uint32 kKoreanimeLayout3 = 'KoL3';
++static const uint32 kKoreanimeLanguageChanged = 'KoLc';
+ 
+ 
+ struct Item {
+@@ -201,6 +235,7 @@ private:
+ 
+ 			void				_SendClipboard();
+ 			void				_SetClipboard(BMessage* message);
++			void				_SetInputSource(const std::string& lines);
+ 			bool				_Send(const std::vector<Item>& items);
+ 
+ 			pthread_mutex_t		fLock;
+@@ -532,6 +567,8 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ 			rtf.assign((const char*)data, size);
+ 		else if (strcmp(type, "image/png") == 0)
+ 			png.assign((const char*)data, size);
++		else if (strcmp(type, kInputSourceType) == 0)
++			_SetInputSource(std::string((const char*)data, size));
+ 	}
+ 	if (!rtf.empty()) {
+ 		std::string rtfText;
+@@ -575,6 +612,139 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ }
+ 
+ 
++// #pragma mark - the Mac's input source
++
++
++static bool
++same_file(const char* a, const char* b)
++{
++	BFile one(a, B_READ_ONLY);
++	BFile two(b, B_READ_ONLY);
++	off_t size;
++	off_t otherSize;
++	if (one.InitCheck() != B_OK || two.InitCheck() != B_OK
++		|| one.GetSize(&size) != B_OK || two.GetSize(&otherSize) != B_OK
++		|| size != otherSize || size > 65536)
++		return false;
++	std::string first(size, 0);
++	std::string second(size, 0);
++	return one.Read(&first[0], size) == size
++		&& two.Read(&second[0], size) == size && first == second;
++}
++
++
++/*!	The keymap \a name (a file in /boot/system/data/Keymaps) made the
++	current one, as Keymap preferences does: through `keymap -l`, which
++	saves it as ~/config/settings/Key_map and has input_server load it.
++	Nothing when it is the current one already.
++*/
++static void
++use_keymap(const std::string& name)
++{
++	if (name.empty() || name.find('/') != std::string::npos
++		|| name[0] == '.')
++		return;
++	BPath system;
++	if (find_directory(B_SYSTEM_DATA_DIRECTORY, &system) != B_OK
++		|| system.Append("Keymaps") != B_OK
++		|| system.Append(name.c_str()) != B_OK)
++		return;
++	BEntry entry(system.Path());
++	if (!entry.Exists()) {
++		syslog(LOG_INFO, "renku_clipboard: no keymap \"%s\"", name.c_str());
++		return;
++	}
++	BPath current;
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &current) == B_OK
++		&& current.Append("Key_map") == B_OK
++		&& same_file(system.Path(), current.Path()))
++		return;
++
++	pid_t child = fork();
++	if (child == 0) {
++		execl("/bin/keymap", "keymap", "-l", system.Path(), (char*)NULL);
++		_exit(127);
++	}
++	int status = -1;
++	if (child > 0) {
++		while (waitpid(child, &status, 0) < 0 && errno == EINTR)
++			;
++	}
++	syslog(LOG_INFO, "renku_clipboard: keymap \"%s\" %s", name.c_str(),
++		child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0
++			? "in use" : "could not be loaded");
++}
++
++
++static BMessenger
++koreanime_looper()
++{
++	BMessenger inputServer("application/x-vnd.Be-input_server");
++	BMessage request(B_GET_PROPERTY);
++	request.AddSpecifier("Messenger");
++	request.AddSpecifier("Looper", kKoreanimeLooper);
++	BMessage reply;
++	BMessenger looper;
++	if (inputServer.SendMessage(&request, &reply, 500000, 500000) == B_OK)
++		reply.FindMessenger("result", &looper);
++	return looper;
++}
++
++
++/*!	hangul=2 or 3: koreanime selected (as when the language becomes
++	Korean: it selects itself, a moment later, unless it is in use), in
++	Korean mode, with that layout. hangul=0: English mode; the method stays
++	selected, as the Mac's Korean input source does when another one is
++	picked, and keys go to the keymap untouched.
++*/
++static void
++use_hangul(int hangul)
++{
++	BMessenger method = koreanime_looper();
++	if (!method.IsValid()) {
++		if (hangul != 0)
++			syslog(LOG_INFO, "renku_clipboard: no Korean input method");
++		return;
++	}
++	if (hangul == 0) {
++		method.SendMessage(kKoreanimeEnglish);
++		syslog(LOG_INFO, "renku_clipboard: Korean input method in English mode");
++		return;
++	}
++	BMessage language(kKoreanimeLanguageChanged);
++	language.AddBool("korean", true);
++	method.SendMessage(&language);
++	method.SendMessage(hangul == 3 ? kKoreanimeLayout3 : kKoreanimeLayout2);
++	status_t status = method.SendMessage(kKoreanimeKorean);
++	syslog(LOG_INFO, "renku_clipboard: Korean input method, %s, in Korean "
++		"mode: %s", hangul == 3 ? "3-beolsik final" : "2-beolsik",
++		strerror(status));
++}
++
++
++void
++ClipboardApp::_SetInputSource(const std::string& lines)
++{
++	std::string keymap;
++	int hangul = -1;
++	size_t start = 0;
++	while (start < lines.size()) {
++		size_t end = lines.find('\n', start);
++		if (end == std::string::npos)
++			end = lines.size();
++		std::string line = lines.substr(start, end - start);
++		start = end + 1;
++		if (line.compare(0, 7, "keymap=") == 0)
++			keymap = line.substr(7);
++		else if (line == "hangul=0" || line == "hangul=2" || line == "hangul=3")
++			hangul = line[7] - '0';
++	}
++	use_keymap(keymap);
++	if (hangul >= 0)
++		use_hangul(hangul);
++}
++
++
+ static int
+ command_line(const char* command)
+ {
