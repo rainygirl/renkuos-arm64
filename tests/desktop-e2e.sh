@@ -529,12 +529,20 @@ fi
 # The trackpad scrolling device listens (0060); what it is sent is the
 # launcher's dylib's, which needs the window
 if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
-	rc=0
-	guest 'curl -s -m 2 telnet://127.0.0.1:2283 </dev/null' >/dev/null 2>&1 || rc=$?
+	# (input_server's devices start in turn, and its listener retries every
+	# 2 s until the network stack takes it: a few tries)
+	rc=7
+	for _ in 1 2 3 4 5 6; do
+		rc=0
+		guest 'curl -s -m 2 telnet://127.0.0.1:2283 </dev/null' >/dev/null 2>&1 || rc=$?
+		[ "$rc" != 7 ] && break
+		sleep 5
+	done
 	if [ "$rc" != 7 ]; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"
+		guest 'ps | grep -i input_server; netstat 2>/dev/null | grep -i listen' 2>&1 | sed 's/^/      /' || true
 	fi
 else
 	skip_check "trackpad scrolling (0060)"
