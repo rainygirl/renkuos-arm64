@@ -249,6 +249,16 @@ whatever starts the launcher) use the microphone; asking does not show a
 dialog. `RENKU_MIC=1` asks macOS for it -- the dialog appears once, and the
 next launch has the microphone -- and `RENKU_MIC=0` never gives RenkuOS one.
 
+## Sound device
+
+`RENKU_AUDIO_DEVICE=virtio` gives RenkuOS QEMU's virtio-sound instead of the
+emulated Intel HDA (`0070`, a new driver): a quarter of the latency
+(102 ms from the mixer to the output, HDA 258 ms), no clicks when the guest
+is busy, and about a third less of QEMU's CPU time while sound plays --
+measured into a file, not yet through the Mac's speakers, which is why HDA
+is still the default. It has no volume of its own; RenkuOS's mixer sets
+it. The microphone works the same way as with HDA.
+
 ## Shared folder
 
 While the guest runs, its home folder (`/boot/home`) is mounted on the Mac

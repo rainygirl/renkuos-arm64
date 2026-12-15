@@ -74,7 +74,7 @@
 #     the guest plays), RENKU_MIC=1 gives the guest an input without asking
 #     macOS anything; none and wav feed it silence.
 #   - RENKU_AUDIO_DEVICE=virtio gives the guest a virtio-sound device
-#     (virtio-sound-pci, arm64-patch's virtio_sound driver) instead of the
+#     (virtio-sound-pci, arm64-patch 0070's virtio_sound driver) instead of the
 #     emulated Intel HDA: an output stream, and an input stream whenever HDA
 #     would have been hda-duplex. HDA stays the default.
 #

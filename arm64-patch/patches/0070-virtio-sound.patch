@@ -1,0 +1,1813 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_sound: an audio driver for QEMU's virtio-sound
+
+QEMU's emulated Intel HDA, the only sound device RenkuOS had under QEMU,
+costs a VM exit for every register the hda driver touches and plays through
+two 3072-frame buffers at 96 kHz: a quarter of a second between the mixer
+and the speakers, and clicks when the guest is busy. src/add-ons/kernel/
+drivers/audio/virtio held only a stub that recognized virtio-sound and did
+nothing with it.
+
+virtio_sound is now a device-manager multi_audio driver
+(drivers/audio/hmulti/virtio_sound, /dev/audio/hmulti/virtio_sound/1):
+the control, event, tx and rx queues of VIRTIO 1.2 section 5.14, the
+device's PCM streams through PCM_INFO / SET_PARAMS / PREPARE / START /
+STOP / RELEASE, an output stream and an input stream where the device has
+one. It offers 2 channels at 44.1 and 48 kHz, 16-bit or float (the
+multi_audio media add-on would otherwise pick the device's highest rate
+and widest format, 384 kHz 32-bit), and exchanges buffers as hda does: a
+ring of 3 slots of 960 frames (20 ms at 48 kHz), touched through physical
+addresses only. Slots of one QEMU audio tick (10 ms) or less broke the
+mixer's timing; ~/config/settings/kernel/drivers/virtio_sound
+("buffer_frames N", "buffers N") changes them at the next media_server
+start. The played time is frames over rate, anchored to the device's
+earliest completions. QEMU's virtio-snd has no volume controls, so none are
+listed: the system mixer sets the volume.
+
+Measured headless with a wav audiodev, against HDA on the same guest:
+mixer-to-output latency 101.7 ms (HDA 257.7 ms); a 1 kHz sine with four
+CPU burners in the guest played with 0 gaps and 0 clicks (HDA: 15 clicks);
+QEMU's own CPU time 2-2.2 % of a core idle and 4.5-5.6 % playing (HDA 3-4.5
+% and 7-7.9 %, though at the 96 kHz 32-bit HDA is run at). Capture ran at
+47881 Hz with no errors.
+
+The launcher attaches it with RENKU_AUDIO_DEVICE=virtio
+(virtio-sound-pci, disable-legacy=on, a second stream where it would have
+given HDA a line-in); HDA stays the default.
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index e9b351de..1b624288 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -190,7 +190,7 @@ AddNewDriversToPackage display :
+ 	;
+ AddNewDriversToPackage audio hmulti :
+ 	intel_lpe@x86,x86_64
+-#	virtio_sound
++	virtio_sound
+ 	jh7110_i2stx@riscv64
+ 	jh7110_pwmdac@riscv64
+ 	;
+diff --git a/src/add-ons/kernel/drivers/audio/virtio/Jamfile b/src/add-ons/kernel/drivers/audio/virtio/Jamfile
+index 53fc7791..aba2dafe 100644
+--- a/src/add-ons/kernel/drivers/audio/virtio/Jamfile
++++ b/src/add-ons/kernel/drivers/audio/virtio/Jamfile
+@@ -1,7 +1,9 @@
+ SubDir HAIKU_TOP src add-ons kernel drivers audio virtio ;
+ 
++SubDirC++Flags -fno-rtti ;
++
+ UsePrivateKernelHeaders ;
+-UsePrivateHeaders drivers virtio ;
++UsePrivateHeaders audio drivers virtio ;
+ 
+ KernelAddon virtio_sound :
+ 	virtio_sound.cpp
+diff --git a/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp b/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
+index 21393c2b..2f8910e6 100644
+--- a/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
++++ b/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
+@@ -1,58 +1,1424 @@
+ /*
+- *  Copyright 2024, Diego Roux, diegoroux04 at proton dot me
+- *  Distributed under the terms of the MIT License.
++ * Copyright 2024, Diego Roux, diegoroux04 at proton dot me
++ * Copyright 2026, The RenkuOS authors.
++ * Distributed under the terms of the MIT License.
+  */
+ 
++
++//!	virtio-sound (VIRTIO 1.2, 5.14) as a multi_audio device.
++// One output and, when the device has one, one input PCM stream, both with
++// two channels. The device has no gain controls; the system mixer sets the
++// volume.
++//
++// Buffers: the media add-on writes into (and reads from) a ring of
++// bufferCount slots of bufferFrames frames each, as with hda. A slot goes to
++// the device as one I/O message on the tx (or rx) queue, and is never touched
++// while the device owns it: QEMU reads a tx message only when it plays it
++// (hw/audio/virtio-snd.c), not when it is queued.
++//
++// Playback: bufferCount - 1 slots are queued at any time; the add-on fills
++// the remaining one. Each buffer_exchange() queues the slot filled since the
++// last one and waits for the oldest queued slot to complete. The device
++// completes a tx message once it has taken all of its frames, so the
++// completions give the played position and time.
++//
++// Recording: every slot but the one handed to the add-on is queued; an
++// exchange hands out the oldest completed slot and queues the one handed out
++// before it again.
++
++
++#include <KernelExport.h>
++#include <driver_settings.h>
++#include <device_manager.h>
++#include <kernel.h>
++#include <lock.h>
++#include <util/AutoLock.h>
++#include <vm/vm.h>
+ #include <virtio.h>
+ 
++#include <hmulti_audio.h>
++
++#include <new>
++
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ 
+-#define VIRTIO_SOUND_DRIVER_MODULE_NAME 	"drivers/audio/hmulti/virtio_sound/driver_v1"
+-#define VIRTIO_SOUND_DEVICE_MODULE_NAME 	"drivers/audio/hmulti/virtio_sound/device_v1"
+-#define VIRTIO_SOUND_DEVICE_ID_GEN 			"virtio_sound/device_id"
++#define DRIVER_NAME "virtio_sound"
++#define VIRTIO_SOUND_DRIVER_MODULE_NAME \
++	"drivers/audio/hmulti/virtio_sound/driver_v1"
++#define VIRTIO_SOUND_DEVICE_MODULE_NAME \
++	"drivers/audio/hmulti/virtio_sound/device_v1"
++#define VIRTIO_SOUND_DEVICE_ID_GENERATOR "virtio_sound/device_id"
++
++#define TRACE_ALWAYS(x...)	dprintf(DRIVER_NAME ": " x)
++//#define TRACE_VIRTIO_SOUND
++#ifdef TRACE_VIRTIO_SOUND
++#	define TRACE(x...)		dprintf(DRIVER_NAME ": " x)
++#else
++#	define TRACE(x...)
++#endif
++
++
++// #pragma mark - virtio-sound interface (VIRTIO 1.2, 5.14)
++
++
++enum {
++	VIRTIO_SND_VQ_CONTROL = 0,
++	VIRTIO_SND_VQ_EVENT,
++	VIRTIO_SND_VQ_TX,
++	VIRTIO_SND_VQ_RX,
++	VIRTIO_SND_VQ_MAX
++};
++
++enum {
++	VIRTIO_SND_D_OUTPUT = 0,
++	VIRTIO_SND_D_INPUT
++};
++
++enum {
++	VIRTIO_SND_R_JACK_INFO = 1,
++	VIRTIO_SND_R_JACK_REMAP,
++	VIRTIO_SND_R_PCM_INFO = 0x0100,
++	VIRTIO_SND_R_PCM_SET_PARAMS,
++	VIRTIO_SND_R_PCM_PREPARE,
++	VIRTIO_SND_R_PCM_RELEASE,
++	VIRTIO_SND_R_PCM_START,
++	VIRTIO_SND_R_PCM_STOP,
++	VIRTIO_SND_R_CHMAP_INFO = 0x0200,
++
++	VIRTIO_SND_EVT_JACK_CONNECTED = 0x1000,
++	VIRTIO_SND_EVT_JACK_DISCONNECTED,
++	VIRTIO_SND_EVT_PCM_PERIOD_ELAPSED = 0x1100,
++	VIRTIO_SND_EVT_PCM_XRUN,
++
++	VIRTIO_SND_S_OK = 0x8000,
++	VIRTIO_SND_S_BAD_MSG,
++	VIRTIO_SND_S_NOT_SUPP,
++	VIRTIO_SND_S_IO_ERR
++};
++
++enum {
++	VIRTIO_SND_PCM_FMT_S8 = 3,
++	VIRTIO_SND_PCM_FMT_U8 = 4,
++	VIRTIO_SND_PCM_FMT_S16 = 5,
++	VIRTIO_SND_PCM_FMT_S32 = 17,
++	VIRTIO_SND_PCM_FMT_FLOAT = 19
++};
++
++enum {
++	VIRTIO_SND_PCM_RATE_5512 = 0,
++	VIRTIO_SND_PCM_RATE_8000,
++	VIRTIO_SND_PCM_RATE_11025,
++	VIRTIO_SND_PCM_RATE_16000,
++	VIRTIO_SND_PCM_RATE_22050,
++	VIRTIO_SND_PCM_RATE_32000,
++	VIRTIO_SND_PCM_RATE_44100,
++	VIRTIO_SND_PCM_RATE_48000,
++	VIRTIO_SND_PCM_RATE_64000,
++	VIRTIO_SND_PCM_RATE_88200,
++	VIRTIO_SND_PCM_RATE_96000,
++	VIRTIO_SND_PCM_RATE_176400,
++	VIRTIO_SND_PCM_RATE_192000,
++	VIRTIO_SND_PCM_RATE_384000
++};
++
++struct virtio_snd_config {
++	uint32	jacks;
++	uint32	streams;
++	uint32	chmaps;
++} _PACKED;
++
++struct virtio_snd_hdr {
++	uint32	code;
++} _PACKED;
++
++struct virtio_snd_event {
++	virtio_snd_hdr hdr;
++	uint32	data;
++} _PACKED;
++
++struct virtio_snd_query_info {
++	virtio_snd_hdr hdr;
++	uint32	start_id;
++	uint32	count;
++	uint32	size;
++} _PACKED;
++
++struct virtio_snd_pcm_info {
++	uint32	hda_fn_nid;
++	uint32	features;
++	uint64	formats;
++	uint64	rates;
++	uint8	direction;
++	uint8	channels_min;
++	uint8	channels_max;
++	uint8	padding[5];
++} _PACKED;
++
++struct virtio_snd_pcm_hdr {
++	virtio_snd_hdr hdr;
++	uint32	stream_id;
++} _PACKED;
++
++struct virtio_snd_pcm_set_params {
++	virtio_snd_pcm_hdr hdr;
++	uint32	buffer_bytes;
++	uint32	period_bytes;
++	uint32	features;
++	uint8	channels;
++	uint8	format;
++	uint8	rate;
++	uint8	padding;
++} _PACKED;
++
++struct virtio_snd_pcm_xfer {
++	uint32	stream_id;
++} _PACKED;
++
++struct virtio_snd_pcm_status {
++	uint32	status;
++	uint32	latency_bytes;
++} _PACKED;
++
++static_assert(sizeof(virtio_snd_pcm_info) == 32, "pcm_info layout");
++static_assert(sizeof(virtio_snd_pcm_set_params) == 24, "set_params layout");
++
++
++// #pragma mark - driver data
++
++
++#define MAX_STREAMS				10		// QEMU's limit, and room for PCM_INFO
++#define CHANNELS				2
++#define MIN_BUFFERS				2
++#define DEFAULT_BUFFERS			3
++#define MAX_BUFFERS				8
++#define MIN_BUFFER_FRAMES		64
++#define MAX_BUFFER_FRAMES		8192
++#define EVENT_BUFFERS			4
++#define CONTROL_TIMEOUT			1000000
++#define EXCHANGE_TIMEOUT		500000
++
++// layout of the control page
++#define CONTROL_REQUEST_OFFSET	0
++#define CONTROL_RESPONSE_OFFSET	512
++#define CONTROL_PAGE_SIZE		B_PAGE_SIZE
++
++
++// Per-slot message header and status, in kernel memory the device reaches.
++struct slot_header {
++	virtio_snd_pcm_xfer		xfer;
++	uint32					pad;
++	virtio_snd_pcm_status	status;
++};
++
++struct header_page {
++	slot_header				slots[2][MAX_BUFFERS];	// [playback, record]
++	virtio_snd_event		events[EVENT_BUFFERS];
++};
++
++
++struct vsnd_stream {
++	bool					present;
++	bool					record;
++	uint32					id;
++	uint64					formats;
++	uint64					rates;
++	uint8					channelsMin;
++	uint8					channelsMax;
++
++	// the ring the add-on reads or writes
++	area_id					area;
++	uint8*					buffer;
++	phys_addr_t				bufferPhysical;
++	size_t					areaSize;
++	uint32					bufferCount;
++	uint32					bufferFrames;
++	uint32					frameSize;
++	uint32					slotBytes;
++
++	bool					running;
++
++	// owned by the interrupt handler, under positionLock
++	int64					framesCount;
++	bigtime_t				realTime;
++	// the clock reported to the add-on (see update_clock())
++	uint32					rateHz;
++	bool					clockValid;
++	bigtime_t				clockOffset;
++	bigtime_t				maxEarly;
++	bigtime_t				maxLate;
++	uint32					clockSnaps;
++	uint32					queued;
++	uint32					nextCompletion;		// slot the device returns next
++	uint32					completions;
++	uint32					errors;
++	uint32					latencyBytes;
++	// recording: completed slots not yet handed out, oldest first
++	uint32					completedHead;
++	uint32					completedCount;
++	uint32					completedSlots[MAX_BUFFERS];
++	bigtime_t				slotTime[MAX_BUFFERS];
++
++	// exchange state, under the driver lock
++	uint32					fillSlot;	// playback: the slot the add-on fills
++	int32					heldSlot;	// recording: the slot it reads, or -1
++	int64					heldFrames;
++	bigtime_t				heldTime;
++	bigtime_t				startTime;
++};
++
++
++struct vsnd_driver {
++	device_node*			node;
++	::virtio_device			virtioDevice;
++	virtio_device_interface* virtio;
++	uint64					features;
++
++	virtio_queue			queues[VIRTIO_SND_VQ_MAX];
++	virtio_snd_config		config;
++
++	// control requests, one at a time
++	mutex					controlLock;
++	sem_id					controlSem;
++	area_id					controlArea;
++	uint8*					control;
++	phys_addr_t				controlPhysical;
++	uint32					controlUsedLength;
++
++	area_id					headerArea;
++	header_page*			headers;
++	phys_addr_t				headersPhysical;
++
++	// stream state, format, open count
++	mutex					lock;
++	spinlock				positionLock;
++	sem_id					playbackSem;	// one per playback completion
++	sem_id					recordSem;		// one per record completion
++	int32					openCount;
++
++	vsnd_stream				playback;
++	vsnd_stream				record;
++
++	uint32					multiFormat;	// B_FMT_*
++	uint32					multiRate;		// B_SR_*
++};
++
++
++static device_manager_info* sDeviceManager;
+ 
+ 
+-struct VirtIOSoundDriverInfo {
+-	device_node* 				node;
+-	::virtio_device 			virtio_dev;
+-	virtio_device_interface*	iface;
+-	uint32						features;
++static const struct {
++	uint32	multi;
++	uint8	virtio;
++	uint32	hz;
++} kRates[] = {
++	{ B_SR_8000, VIRTIO_SND_PCM_RATE_8000, 8000 },
++	{ B_SR_11025, VIRTIO_SND_PCM_RATE_11025, 11025 },
++	{ B_SR_16000, VIRTIO_SND_PCM_RATE_16000, 16000 },
++	{ B_SR_22050, VIRTIO_SND_PCM_RATE_22050, 22050 },
++	{ B_SR_32000, VIRTIO_SND_PCM_RATE_32000, 32000 },
++	{ B_SR_44100, VIRTIO_SND_PCM_RATE_44100, 44100 },
++	{ B_SR_48000, VIRTIO_SND_PCM_RATE_48000, 48000 },
++	{ B_SR_64000, VIRTIO_SND_PCM_RATE_64000, 64000 },
++	{ B_SR_88200, VIRTIO_SND_PCM_RATE_88200, 88200 },
++	{ B_SR_96000, VIRTIO_SND_PCM_RATE_96000, 96000 },
++	{ B_SR_176400, VIRTIO_SND_PCM_RATE_176400, 176400 },
++	{ B_SR_192000, VIRTIO_SND_PCM_RATE_192000, 192000 },
++	{ B_SR_384000, VIRTIO_SND_PCM_RATE_384000, 384000 },
+ };
+ 
+-struct VirtIOSoundHandle {
+-    VirtIOSoundDriverInfo*		info;
++static const struct {
++	uint32	multi;
++	uint8	virtio;
++	uint32	sampleSize;
++} kFormats[] = {
++	{ B_FMT_16BIT, VIRTIO_SND_PCM_FMT_S16, 2 },
++	{ B_FMT_32BIT, VIRTIO_SND_PCM_FMT_S32, 4 },
++	{ B_FMT_FLOAT, VIRTIO_SND_PCM_FMT_FLOAT, 4 },
+ };
+ 
+-static device_manager_info*		sDeviceManager;
+ 
++/*!	What the device runs at is resampled and converted by QEMU anyway, and
++	the multi_audio add-on picks the highest rate and widest integer format
++	offered: so offer only the common rates, and 16 bit (float can still be
++	chosen in Media preferences).
++*/
++static const uint32 kOfferedRates = B_SR_44100 | B_SR_48000;
++static const uint32 kOfferedFormats = B_FMT_16BIT | B_FMT_FLOAT;
++
++
++static int32
++rate_index(uint32 multiRate)
++{
++	for (uint32 i = 0; i < B_COUNT_OF(kRates); i++) {
++		if (kRates[i].multi == multiRate)
++			return i;
++	}
++	return -1;
++}
++
++
++static int32
++format_index(uint32 multiFormat)
++{
++	for (uint32 i = 0; i < B_COUNT_OF(kFormats); i++) {
++		if (kFormats[i].multi == multiFormat)
++			return i;
++	}
++	return -1;
++}
++
++
++static uint32
++multi_rates(const vsnd_stream& stream)
++{
++	uint32 rates = 0;
++	for (uint32 i = 0; i < B_COUNT_OF(kRates); i++) {
++		if ((stream.rates & (1ULL << kRates[i].virtio)) != 0)
++			rates |= kRates[i].multi;
++	}
++	return rates & kOfferedRates;
++}
++
++
++static uint32
++multi_formats(const vsnd_stream& stream)
++{
++	uint32 formats = 0;
++	for (uint32 i = 0; i < B_COUNT_OF(kFormats); i++) {
++		if ((stream.formats & (1ULL << kFormats[i].virtio)) != 0)
++			formats |= kFormats[i].multi;
++	}
++	return formats & kOfferedFormats;
++}
++
++
++static uint32
++current_rate_hz(vsnd_driver* driver)
++{
++	int32 index = rate_index(driver->multiRate);
++	return index >= 0 ? kRates[index].hz : 48000;
++}
++
++
++static uint32
++current_sample_size(vsnd_driver* driver)
++{
++	int32 index = format_index(driver->multiFormat);
++	return index >= 0 ? kFormats[index].sampleSize : 2;
++}
++
++
++/*!	About 20 ms, a multiple of 16 frames. QEMU takes data on its audio
++	timer, every 10 ms: with slots of up to a tick (480 frames at 48 kHz)
++	it completes two at once now and then, and the system mixer, 10 ms
++	buffers at a time, then misses slots (10 ms of silence every 50 ms or
++	so, measured); 13 to 16 ms slots still missed some with the guest's
++	CPUs busy, 20 ms ones none. Three slots: 101.7 ms from the system mixer
++	to the device at 48 kHz, against 257.7 ms with hda.
++*/
++static uint32
++default_buffer_frames(uint32 rate)
++{
++	uint32 frames = (rate / 50 + 15) & ~15u;
++	if (frames < MIN_BUFFER_FRAMES)
++		frames = MIN_BUFFER_FRAMES;
++	return frames;
++}
++
++
++// #pragma mark - control queue
++
++
++static void
++control_done(void* driverCookie, void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	void* request;
++	uint32 length;
++	while (driver->virtio->queue_dequeue(driver->queues[VIRTIO_SND_VQ_CONTROL],
++			&request, &length)) {
++		driver->controlUsedLength = length;
++		release_sem_etc(driver->controlSem, 1, B_DO_NOT_RESCHEDULE);
++	}
++}
++
++
++/*!	Sends one control request and waits for the device's answer. The
++	response (status header first) is left at CONTROL_RESPONSE_OFFSET.
++*/
++static status_t
++send_control(vsnd_driver* driver, const void* request, size_t requestSize,
++	size_t responseSize)
++{
++	MutexLocker locker(driver->controlLock);
++
++	if (requestSize > CONTROL_RESPONSE_OFFSET
++		|| CONTROL_RESPONSE_OFFSET + responseSize > CONTROL_PAGE_SIZE)
++		return B_BAD_VALUE;
++
++	// a late answer to a request that timed out
++	int32 count;
++	if (get_sem_count(driver->controlSem, &count) == B_OK && count > 0)
++		acquire_sem_etc(driver->controlSem, count, B_RELATIVE_TIMEOUT, 0);
++
++	memcpy(driver->control + CONTROL_REQUEST_OFFSET, request, requestSize);
++	memset(driver->control + CONTROL_RESPONSE_OFFSET, 0, responseSize);
++
++	physical_entry entries[2] = {
++		{ driver->controlPhysical + CONTROL_REQUEST_OFFSET, requestSize },
++		{ driver->controlPhysical + CONTROL_RESPONSE_OFFSET, responseSize },
++	};
++	status_t status = driver->virtio->queue_request_v(
++		driver->queues[VIRTIO_SND_VQ_CONTROL], entries, 1, 1, driver);
++	if (status != B_OK)
++		return status;
++
++	status = acquire_sem_etc(driver->controlSem, 1, B_RELATIVE_TIMEOUT,
++		CONTROL_TIMEOUT);
++	if (status != B_OK) {
++		TRACE_ALWAYS("control request %#" B_PRIx32 " got no answer: %s\n",
++			((const virtio_snd_hdr*)request)->code, strerror(status));
++		return status;
++	}
++
++	uint32 code = ((virtio_snd_hdr*)(driver->control
++		+ CONTROL_RESPONSE_OFFSET))->code;
++	if (code != VIRTIO_SND_S_OK) {
++		TRACE_ALWAYS("control request %#" B_PRIx32 " failed: %#" B_PRIx32 "\n",
++			((const virtio_snd_hdr*)request)->code, code);
++		return code == VIRTIO_SND_S_NOT_SUPP ? B_NOT_SUPPORTED : B_ERROR;
++	}
++	return B_OK;
++}
++
++
++static status_t
++pcm_command(vsnd_driver* driver, vsnd_stream& stream, uint32 code)
++{
++	virtio_snd_pcm_hdr request = {};
++	request.hdr.code = code;
++	request.stream_id = stream.id;
++	return send_control(driver, &request, sizeof(request),
++		sizeof(virtio_snd_hdr));
++}
++
++
++static status_t
++query_streams(vsnd_driver* driver)
++{
++	uint32 count = min_c(driver->config.streams, (uint32)MAX_STREAMS);
++	if (count == 0)
++		return B_DEVICE_NOT_FOUND;
++
++	virtio_snd_query_info request = {};
++	request.hdr.code = VIRTIO_SND_R_PCM_INFO;
++	request.start_id = 0;
++	request.count = count;
++	request.size = sizeof(virtio_snd_pcm_info);
++	status_t status = send_control(driver, &request, sizeof(request),
++		sizeof(virtio_snd_hdr) + count * sizeof(virtio_snd_pcm_info));
++	if (status != B_OK)
++		return status;
++
++	virtio_snd_pcm_info* infos = (virtio_snd_pcm_info*)(driver->control
++		+ CONTROL_RESPONSE_OFFSET + sizeof(virtio_snd_hdr));
++	for (uint32 i = 0; i < count; i++) {
++		const virtio_snd_pcm_info& info = infos[i];
++		TRACE_ALWAYS("stream %" B_PRIu32 ": %s, %u-%u channels, formats %#"
++			B_PRIx64 ", rates %#" B_PRIx64 "\n", i,
++			info.direction == VIRTIO_SND_D_OUTPUT ? "output" : "input",
++			info.channels_min, info.channels_max, info.formats, info.rates);
++
++		vsnd_stream& stream = info.direction == VIRTIO_SND_D_OUTPUT
++			? driver->playback : driver->record;
++		if (stream.present || info.direction > VIRTIO_SND_D_INPUT
++			|| info.channels_min > CHANNELS || info.channels_max < CHANNELS)
++			continue;
++
++		stream.present = true;
++		stream.id = i;
++		stream.formats = info.formats;
++		stream.rates = info.rates;
++		stream.channelsMin = info.channels_min;
++		stream.channelsMax = info.channels_max;
++		if (multi_formats(stream) == 0 || multi_rates(stream) == 0) {
++			TRACE_ALWAYS("stream %" B_PRIu32 ": no format or rate in common\n",
++				i);
++			stream.present = false;
++		}
++	}
++
++	return driver->playback.present ? B_OK : B_DEVICE_NOT_FOUND;
++}
++
++
++// #pragma mark - I/O queues
++
++
++static void
++event_done(void* driverCookie, void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	virtio_queue queue = driver->queues[VIRTIO_SND_VQ_EVENT];
++	void* request;
++	while (driver->virtio->queue_dequeue(queue, &request, NULL)) {
++		uint32 index = (addr_t)request - 1;
++		if (index >= EVENT_BUFFERS)
++			continue;
++		virtio_snd_event& event = driver->headers->events[index];
++		if (event.hdr.code == VIRTIO_SND_EVT_PCM_XRUN)
++			TRACE("stream %" B_PRIu32 ": xrun\n", event.data);
++
++		physical_entry entry = { driver->headersPhysical
++			+ offsetof(header_page, events) + index * sizeof(virtio_snd_event),
++			sizeof(virtio_snd_event) };
++		driver->virtio->queue_request(queue, NULL, &entry, request);
++	}
++}
++
++
++/*!	Sets stream.realTime, the time stream.framesCount is reached, for the
++	add-on's clock. The device completes messages on its audio timer (every
++	10 ms with QEMU), up to a whole buffer early or late, and several at
++	once while it fills its own buffer: such times would make the add-on's
++	clock jitter by a slot, and the add-on then places slots off and plays
++	silence. So the time reported is frames / rate plus an offset that
++	follows the earliest completions: a completion earlier than the clock
++	moves the clock there at once (the device takes data that early),
++	a later one only very slowly (drift between the clocks), and one that
++	comes more than two slots late (the device stalled) moves it there at
++	once too. Called with positionLock held.
++*/
++static void
++update_clock(vsnd_stream& stream)
++{
++	bigtime_t now = system_time();
++	bigtime_t nominal = stream.framesCount * 1000000 / stream.rateHz;
++	bigtime_t offset = now - nominal;
++	bigtime_t slot = (bigtime_t)stream.bufferFrames * 1000000 / stream.rateHz;
++
++	if (!stream.clockValid) {
++		stream.clockOffset = offset;
++		stream.clockValid = true;
++	} else {
++		bigtime_t deviation = offset - stream.clockOffset;
++		if (deviation < 0) {
++			stream.maxEarly = max_c(stream.maxEarly, -deviation);
++			stream.clockOffset = offset;
++			if (-deviation > slot / 2)
++				stream.clockSnaps++;
++		} else if (deviation > 2 * slot) {
++			stream.maxLate = max_c(stream.maxLate, deviation);
++			stream.clockOffset = offset;
++			stream.clockSnaps++;
++		} else {
++			stream.maxLate = max_c(stream.maxLate, deviation);
++			stream.clockOffset += deviation / 256;
++		}
++	}
++	stream.realTime = stream.clockOffset + nominal;
++}
++
++
++static void
++playback_done(void* driverCookie, void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	vsnd_stream& stream = driver->playback;
++	void* request;
++	uint32 completed = 0;
++
++	SpinLocker locker(driver->positionLock);
++	while (driver->virtio->queue_dequeue(driver->queues[VIRTIO_SND_VQ_TX],
++			&request, NULL)) {
++		uint32 slot = (addr_t)request - 1;
++		if (slot >= MAX_BUFFERS)
++			continue;
++		slot_header& header = driver->headers->slots[0][slot];
++		if (header.status.status != VIRTIO_SND_S_OK)
++			stream.errors++;
++		if (slot != stream.nextCompletion)
++			stream.errors++;
++		stream.nextCompletion = (slot + 1) % stream.bufferCount;
++		stream.latencyBytes = header.status.latency_bytes;
++		if (stream.queued > 0)
++			stream.queued--;
++		stream.framesCount += stream.bufferFrames;
++		update_clock(stream);
++		stream.completions++;
++		completed++;
++	}
++	locker.Unlock();
++
++	if (completed > 0)
++		release_sem_etc(driver->playbackSem, completed, B_DO_NOT_RESCHEDULE);
++}
++
++
++static void
++record_done(void* driverCookie, void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	vsnd_stream& stream = driver->record;
++	void* request;
++	uint32 length;
++	uint32 completed = 0;
++
++	SpinLocker locker(driver->positionLock);
++	while (driver->virtio->queue_dequeue(driver->queues[VIRTIO_SND_VQ_RX],
++			&request, &length)) {
++		uint32 slot = (addr_t)request - 1;
++		if (slot >= MAX_BUFFERS)
++			continue;
++		if (stream.queued > 0)
++			stream.queued--;
++		if (!stream.running)
++			continue;
++
++		// the status follows the data the device wrote
++		uint32 frames = 0;
++		if (length >= sizeof(virtio_snd_pcm_status))
++			frames = (length - sizeof(virtio_snd_pcm_status)) / stream.frameSize;
++		if (frames != stream.bufferFrames)
++			stream.errors++;
++		stream.framesCount += frames;
++		update_clock(stream);
++		stream.completions++;
++
++		uint32 index = (stream.completedHead + stream.completedCount)
++			% MAX_BUFFERS;
++		stream.completedSlots[index] = slot;
++		stream.slotTime[index] = stream.realTime;
++		stream.completedCount++;
++		completed++;
++	}
++	locker.Unlock();
++
++	if (completed > 0)
++		release_sem_etc(driver->recordSem, completed, B_DO_NOT_RESCHEDULE);
++}
++
++
++static status_t
++queue_slot(vsnd_driver* driver, vsnd_stream& stream, uint32 slot)
++{
++	int direction = stream.record ? 1 : 0;
++	slot_header& header = driver->headers->slots[direction][slot];
++	header.xfer.stream_id = stream.id;
++	header.status.status = 0;
++	header.status.latency_bytes = 0;
++
++	phys_addr_t headerPhysical = driver->headersPhysical
++		+ offsetof(header_page, slots)
++		+ (direction * MAX_BUFFERS + slot) * sizeof(slot_header);
++	physical_entry entries[3] = {
++		{ headerPhysical + offsetof(slot_header, xfer),
++			sizeof(virtio_snd_pcm_xfer) },
++		{ stream.bufferPhysical + slot * stream.slotBytes, stream.slotBytes },
++		{ headerPhysical + offsetof(slot_header, status),
++			sizeof(virtio_snd_pcm_status) },
++	};
++
++	{
++		InterruptsSpinLocker locker(driver->positionLock);
++		stream.queued++;
++	}
++
++	status_t status;
++	if (stream.record) {
++		// header to the device, data and status from it
++		status = driver->virtio->queue_request_v(
++			driver->queues[VIRTIO_SND_VQ_RX], entries, 1, 2,
++			(void*)(addr_t)(slot + 1));
++	} else {
++		status = driver->virtio->queue_request_v(
++			driver->queues[VIRTIO_SND_VQ_TX], entries, 2, 1,
++			(void*)(addr_t)(slot + 1));
++	}
++	if (status != B_OK) {
++		InterruptsSpinLocker locker(driver->positionLock);
++		stream.queued--;
++		TRACE_ALWAYS("%s: cannot queue slot %" B_PRIu32 ": %s\n",
++			stream.record ? "record" : "playback", slot, strerror(status));
++	}
++	return status;
++}
++
++
++// #pragma mark - streams
++
++
++static void
++free_ring(vsnd_stream& stream)
++{
++	if (stream.area >= 0)
++		delete_area(stream.area);
++	stream.area = -1;
++	stream.buffer = NULL;
++	stream.bufferCount = 0;
++}
++
++
++/*!	(Re)allocates the ring of \a stream for \a count slots of \a frames
++	frames. Like hda's, the ring is a kernel area the add-on maps through
++	the addresses get_buffers() hands out; the kernel itself only touches
++	it by physical address.
++*/
++static status_t
++setup_ring(vsnd_driver* driver, vsnd_stream& stream, uint32 count,
++	uint32 frames)
++{
++	uint32 frameSize = CHANNELS * current_sample_size(driver);
++	size_t size = ROUNDUP((size_t)count * frames * frameSize, B_PAGE_SIZE);
++
++	if (stream.area < 0 || stream.areaSize != size) {
++		free_ring(stream);
++		void* address;
++		stream.area = create_area(stream.record
++				? "virtio_sound record" : "virtio_sound playback", &address,
++			B_ANY_KERNEL_ADDRESS, size, B_CONTIGUOUS,
++			B_READ_AREA | B_WRITE_AREA);
++		if (stream.area < 0)
++			return stream.area;
++		stream.buffer = (uint8*)address;
++		stream.areaSize = size;
++
++		physical_entry entry;
++		status_t status = get_memory_map(address, size, &entry, 1);
++		if (status != B_OK) {
++			free_ring(stream);
++			return status;
++		}
++		stream.bufferPhysical = entry.address;
++	}
++
++	stream.bufferCount = count;
++	stream.bufferFrames = frames;
++	stream.frameSize = frameSize;
++	stream.slotBytes = frames * frameSize;
++	vm_memset_physical(stream.bufferPhysical, 0, stream.areaSize);
++	return B_OK;
++}
++
++
++static status_t
++stream_set_params(vsnd_driver* driver, vsnd_stream& stream)
++{
++	virtio_snd_pcm_set_params request = {};
++	request.hdr.hdr.code = VIRTIO_SND_R_PCM_SET_PARAMS;
++	request.hdr.stream_id = stream.id;
++	request.buffer_bytes = stream.slotBytes * stream.bufferCount;
++	request.period_bytes = stream.slotBytes;
++	request.features = 0;
++	request.channels = CHANNELS;
++	request.format = kFormats[format_index(driver->multiFormat)].virtio;
++	request.rate = kRates[rate_index(driver->multiRate)].virtio;
++	return send_control(driver, &request, sizeof(request),
++		sizeof(virtio_snd_hdr));
++}
++
++
++/*!	Waits until the device has returned every message of \a stream: after
++	PCM_RELEASE it completes them all (5.14.6.6.5.1), but the interrupt can
++	come a little after the control answer.
++*/
++static void
++wait_for_idle(vsnd_driver* driver, vsnd_stream& stream)
++{
++	for (int i = 0; i < 500; i++) {
++		uint32 queued;
++		{
++			InterruptsSpinLocker locker(driver->positionLock);
++			queued = stream.queued;
++		}
++		if (queued == 0)
++			return;
++		snooze(1000);
++	}
++	TRACE_ALWAYS("%s: %" B_PRIu32 " messages still queued\n",
++		stream.record ? "record" : "playback", stream.queued);
++}
++
++
++static void
++stream_stop(vsnd_driver* driver, vsnd_stream& stream)
++{
++	if (!stream.running)
++		return;
++
++	pcm_command(driver, stream, VIRTIO_SND_R_PCM_STOP);
++	{
++		InterruptsSpinLocker locker(driver->positionLock);
++		stream.running = false;
++	}
++	pcm_command(driver, stream, VIRTIO_SND_R_PCM_RELEASE);
++	wait_for_idle(driver, stream);
++
++	bigtime_t elapsed = system_time() - stream.startTime;
++	TRACE_ALWAYS("%s: stopped after %" B_PRId64 " frames in %" B_PRId64
++		" us (%" B_PRId64 " Hz), %" B_PRIu32 " messages, %" B_PRIu32
++		" errors; completions up to %" B_PRId64 " us early and %" B_PRId64
++		" us late, %" B_PRIu32 " clock jumps\n",
++		stream.record ? "record" : "playback", stream.framesCount,
++		elapsed, elapsed > 0 ? stream.framesCount * 1000000 / elapsed : 0,
++		stream.completions, stream.errors, stream.maxEarly, stream.maxLate,
++		stream.clockSnaps);
++
++	sem_id sem = stream.record ? driver->recordSem : driver->playbackSem;
++	int32 count;
++	if (get_sem_count(sem, &count) == B_OK && count > 0)
++		acquire_sem_etc(sem, count, B_RELATIVE_TIMEOUT, 0);
++	// wake an exchange that still waits
++	release_sem_etc(sem, 1, 0);
++}
++
++
++static status_t
++stream_start(vsnd_driver* driver, vsnd_stream& stream)
++{
++	if (stream.running)
++		return B_OK;
++	if (stream.bufferCount < MIN_BUFFERS)
++		return B_NO_INIT;
++
++	sem_id sem = stream.record ? driver->recordSem : driver->playbackSem;
++	int32 count;
++	if (get_sem_count(sem, &count) == B_OK && count > 0)
++		acquire_sem_etc(sem, count, B_RELATIVE_TIMEOUT, 0);
++
++	status_t status = stream_set_params(driver, stream);
++	if (status == B_OK)
++		status = pcm_command(driver, stream, VIRTIO_SND_R_PCM_PREPARE);
++	if (status != B_OK)
++		return status;
++
++	{
++		InterruptsSpinLocker locker(driver->positionLock);
++		stream.framesCount = 0;
++		stream.realTime = system_time();
++		stream.rateHz = current_rate_hz(driver);
++		stream.clockValid = false;
++		stream.maxEarly = stream.maxLate = 0;
++		stream.clockSnaps = 0;
++		stream.queued = 0;
++		stream.nextCompletion = 0;
++		stream.completions = 0;
++		stream.errors = 0;
++		stream.latencyBytes = 0;
++		stream.completedHead = 0;
++		stream.completedCount = 0;
++		stream.running = true;
++	}
++	stream.startTime = system_time();
++	stream.heldSlot = -1;
++	stream.heldFrames = 0;
++	stream.heldTime = stream.startTime;
++	vm_memset_physical(stream.bufferPhysical, 0, stream.areaSize);
++
++	// playback: every slot but the last one, which the add-on fills first;
++	// recording: all of them
++	uint32 queue = stream.record ? stream.bufferCount : stream.bufferCount - 1;
++	for (uint32 slot = 0; slot < queue && status == B_OK; slot++)
++		status = queue_slot(driver, stream, slot);
++	stream.fillSlot = stream.bufferCount - 1;
++
++	if (status == B_OK)
++		status = pcm_command(driver, stream, VIRTIO_SND_R_PCM_START);
++	if (status != B_OK) {
++		InterruptsSpinLocker locker(driver->positionLock);
++		stream.running = false;
++		locker.Unlock();
++		pcm_command(driver, stream, VIRTIO_SND_R_PCM_RELEASE);
++		wait_for_idle(driver, stream);
++		return status;
++	}
++
++	TRACE_ALWAYS("%s: started, %" B_PRIu32 " x %" B_PRIu32 " frames, %"
++		B_PRIu32 " Hz, %" B_PRIu32 " bytes per frame\n",
++		stream.record ? "record" : "playback", stream.bufferCount,
++		stream.bufferFrames, current_rate_hz(driver), stream.frameSize);
++	return B_OK;
++}
++
++
++static void
++stop_all(vsnd_driver* driver)
++{
++	stream_stop(driver, driver->playback);
++	stream_stop(driver, driver->record);
++}
++
++
++// #pragma mark - multi_audio
++
++
++static status_t
++get_description(vsnd_driver* driver, multi_description* data)
++{
++	data->interface_version = B_CURRENT_INTERFACE_VERSION;
++	data->interface_minimum = B_CURRENT_INTERFACE_VERSION;
++
++	strlcpy(data->friendly_name, "Virtio Sound", sizeof(data->friendly_name));
++	strlcpy(data->vendor_info, "Virtio", sizeof(data->vendor_info));
++
++	bool record = driver->record.present;
++	data->output_channel_count = CHANNELS;
++	data->output_bus_channel_count = CHANNELS;
++	data->input_channel_count = record ? CHANNELS : 0;
++	data->input_bus_channel_count = record ? CHANNELS : 0;
++	data->aux_bus_channel_count = 0;
++
++	multi_channel_info channels[4 * CHANNELS];
++	int32 count = 0;
++	const struct {
++		channel_kind	kind;
++		uint32			connectors;
++		bool			present;
++	} kGroups[] = {
++		{ B_MULTI_OUTPUT_CHANNEL, 0, true },
++		{ B_MULTI_INPUT_CHANNEL, 0, record },
++		{ B_MULTI_OUTPUT_BUS, B_CHANNEL_MINI_JACK_STEREO, true },
++		{ B_MULTI_INPUT_BUS, B_CHANNEL_MINI_JACK_STEREO, record },
++	};
++	for (uint32 group = 0; group < B_COUNT_OF(kGroups); group++) {
++		if (!kGroups[group].present)
++			continue;
++		for (int32 i = 0; i < CHANNELS; i++) {
++			multi_channel_info& channel = channels[count];
++			memset(&channel, 0, sizeof(channel));
++			channel.channel_id = count;
++			channel.kind = kGroups[group].kind;
++			channel.designations = (i == 0 ? B_CHANNEL_LEFT : B_CHANNEL_RIGHT)
++				| B_CHANNEL_STEREO_BUS;
++			channel.connectors = kGroups[group].connectors;
++			count++;
++		}
++	}
++	if (data->request_channel_count >= count)
++		memcpy(data->channels, channels, sizeof(multi_channel_info) * count);
++
++	data->output_rates = multi_rates(driver->playback);
++	data->input_rates = record ? multi_rates(driver->record) : 0;
++	if (record) {
++		// one rate for both directions
++		data->output_rates &= data->input_rates;
++		data->input_rates = data->output_rates;
++	}
++	data->max_cvsr_rate = 0;
++	data->min_cvsr_rate = 0;
++	data->output_formats = multi_formats(driver->playback);
++	data->input_formats = record ? multi_formats(driver->record) : 0;
++	if (record) {
++		data->output_formats &= data->input_formats;
++		data->input_formats = data->output_formats;
++	}
++	data->lock_sources = B_MULTI_LOCK_INTERNAL;
++	data->timecode_sources = 0;
++	data->interface_flags = B_MULTI_INTERFACE_PLAYBACK
++		| (record ? B_MULTI_INTERFACE_RECORD : 0);
++	data->start_latency = 10000;
++	data->control_panel[0] = '\0';
++	return B_OK;
++}
++
++
++static status_t
++get_enabled_channels(vsnd_driver* driver, multi_channel_enable* data)
++{
++	int32 count = CHANNELS + (driver->record.present ? CHANNELS : 0);
++	for (int32 i = 0; i < count; i++)
++		B_SET_CHANNEL(data->enable_bits, i, true);
++	data->lock_source = B_MULTI_LOCK_INTERNAL;
++	return B_OK;
++}
++
++
++static status_t
++get_global_format(vsnd_driver* driver, multi_format_info* data)
++{
++	MutexLocker locker(driver->lock);
++	data->output_latency = 0;
++	data->input_latency = 0;
++	data->timecode_kind = 0;
++	data->output.format = driver->multiFormat;
++	data->output.rate = driver->multiRate;
++	data->input.format = driver->record.present ? driver->multiFormat : 0;
++	data->input.rate = driver->record.present ? driver->multiRate : 0;
++	return B_OK;
++}
++
++
++static status_t
++set_global_format(vsnd_driver* driver, multi_format_info* data)
++{
++	{
++		MutexLocker locker(driver->lock);
++
++		uint32 rate = data->output.rate;
++		uint32 format = data->output.format;
++		if (rate_index(rate) < 0
++			|| (multi_rates(driver->playback) & rate) == 0) {
++			rate = driver->multiRate;
++		}
++		if (format_index(format) < 0
++			|| (multi_formats(driver->playback) & format) == 0) {
++			format = driver->multiFormat;
++		}
++
++		if (rate != driver->multiRate || format != driver->multiFormat) {
++			stop_all(driver);
++			driver->multiRate = rate;
++			driver->multiFormat = format;
++			// the rings are sized for the old format
++			free_ring(driver->playback);
++			free_ring(driver->record);
++			TRACE_ALWAYS("format %#" B_PRIx32 ", %" B_PRIu32 " Hz\n", format,
++				current_rate_hz(driver));
++		}
++	}
++	return get_global_format(driver, data);
++}
++
++
++static status_t
++list_mix_controls(vsnd_driver* driver, multi_mix_control_info* data)
++{
++	data->control_count = 0;
++	return B_OK;
++}
++
++
++static status_t
++list_mix_connections(vsnd_driver* driver, multi_mix_connection_info* data)
++{
++	return B_ERROR;
++}
++
++
++static status_t
++list_mix_channels(vsnd_driver* driver, multi_mix_channel_info* data)
++{
++	return B_ERROR;
++}
++
++
++static status_t
++get_mix(vsnd_driver* driver, multi_mix_value_info* data)
++{
++	return B_OK;
++}
++
++
++static status_t
++set_mix(vsnd_driver* driver, multi_mix_value_info* data)
++{
++	return B_OK;
++}
++
++
++static status_t
++fill_descs(vsnd_stream& stream, buffer_desc** userDescs)
++{
++	uint32 sampleSize = stream.frameSize / CHANNELS;
++	for (uint32 i = 0; i < stream.bufferCount; i++) {
++		buffer_desc descs[CHANNELS];
++		for (int32 channel = 0; channel < CHANNELS; channel++) {
++			descs[channel].base = (char*)stream.buffer
++				+ i * stream.slotBytes + channel * sampleSize;
++			descs[channel].stride = stream.frameSize;
++		}
++		if (!IS_USER_ADDRESS(userDescs[i])
++			|| user_memcpy(userDescs[i], descs, sizeof(descs)) != B_OK) {
++			return B_BAD_ADDRESS;
++		}
++	}
++	return B_OK;
++}
++
++
++/*!	The slot count is the driver's own; the slot length follows the request
++	within limits.
++*/
++static status_t
++get_buffers(vsnd_driver* driver, multi_buffer_list* data)
++{
++	MutexLocker locker(driver->lock);
++
++	uint32 frames = data->request_playback_buffer_size;
++	if (frames < MIN_BUFFER_FRAMES || frames > MAX_BUFFER_FRAMES)
++		frames = default_buffer_frames(current_rate_hz(driver));
++	uint32 count = DEFAULT_BUFFERS;
++
++	// settings/kernel/drivers/virtio_sound: "buffer_frames 1024", "buffers 3"
++	void* settings = load_driver_settings(DRIVER_NAME);
++	if (settings != NULL) {
++		uint32 value = strtoul(get_driver_parameter(settings, "buffer_frames",
++			"0", "0"), NULL, 10);
++		if (value >= MIN_BUFFER_FRAMES && value <= MAX_BUFFER_FRAMES)
++			frames = value;
++		value = strtoul(get_driver_parameter(settings, "buffers", "0", "0"),
++			NULL, 10);
++		if (value >= MIN_BUFFERS && value <= MAX_BUFFERS)
++			count = value;
++		unload_driver_settings(settings);
++	}
++	bool record = driver->record.present;
++
++	if (data->request_playback_buffers < (int32)count
++		|| data->request_playback_channels < CHANNELS
++		|| (record && (data->request_record_buffers < (int32)count
++			|| data->request_record_channels < CHANNELS))) {
++		return B_BAD_VALUE;
++	}
++
++	stop_all(driver);
++
++	status_t status = setup_ring(driver, driver->playback, count, frames);
++	if (status == B_OK && record)
++		status = setup_ring(driver, driver->record, count, frames);
++	if (status != B_OK) {
++		TRACE_ALWAYS("cannot set up buffers: %s\n", strerror(status));
++		return status;
++	}
++
++	data->flags = B_MULTI_BUFFER_PLAYBACK | (record ? B_MULTI_BUFFER_RECORD : 0);
++	data->return_playback_buffers = count;
++	data->return_playback_channels = CHANNELS;
++	data->return_playback_buffer_size = frames;
++	data->return_record_buffers = record ? count : 0;
++	data->return_record_channels = record ? CHANNELS : 0;
++	data->return_record_buffer_size = record ? frames : 0;
++
++	status = fill_descs(driver->playback, data->playback_buffers);
++	if (status == B_OK && record)
++		status = fill_descs(driver->record, data->record_buffers);
++	return status;
++}
++
++
++/*!	Recording part of an exchange: queues the slot handed out last time
++	again and hands out the oldest completed one. Called with the driver
++	lock held.
++*/
++static void
++exchange_record(vsnd_driver* driver, multi_buffer_info& info)
++{
++	vsnd_stream& stream = driver->record;
++	if (!stream.running) {
++		info.record_buffer_cycle = -1;
++		info.recorded_real_time = 0;
++		info.recorded_frames_count = 0;
++		return;
++	}
++
++	int32 next = -1;
++	int64 frames = 0;
++	bigtime_t time = 0;
++	uint32 dropped[MAX_BUFFERS];
++	uint32 droppedCount = 0;
++	{
++		InterruptsSpinLocker locker(driver->positionLock);
++		// keep at most half the ring waiting: the rest goes back to the device
++		while (stream.completedCount > stream.bufferCount / 2) {
++			dropped[droppedCount++]
++				= stream.completedSlots[stream.completedHead];
++			stream.completedHead = (stream.completedHead + 1) % MAX_BUFFERS;
++			stream.completedCount--;
++		}
++		if (stream.completedCount > 0) {
++			next = stream.completedSlots[stream.completedHead];
++			time = stream.slotTime[stream.completedHead];
++			stream.completedHead = (stream.completedHead + 1) % MAX_BUFFERS;
++			stream.completedCount--;
++			frames = stream.heldFrames + stream.bufferFrames
++				* (droppedCount + 1);
++		}
++	}
++
++	for (uint32 i = 0; i < droppedCount; i++)
++		queue_slot(driver, stream, dropped[i]);
++
++	if (next >= 0) {
++		if (stream.heldSlot >= 0)
++			queue_slot(driver, stream, stream.heldSlot);
++		stream.heldSlot = next;
++		stream.heldFrames = frames;
++		stream.heldTime = time;
++	}
++
++	info.record_buffer_cycle = stream.heldSlot;
++	info.recorded_real_time = stream.heldTime;
++	info.recorded_frames_count = stream.heldFrames;
++}
++
++
++static status_t
++buffer_exchange(vsnd_driver* driver, multi_buffer_info* data)
++{
++	multi_buffer_info info;
++	if (!IS_USER_ADDRESS(data)
++		|| user_memcpy(&info, data, sizeof(info)) != B_OK) {
++		return B_BAD_ADDRESS;
++	}
++
++	vsnd_stream& playback = driver->playback;
++	bool first = false;
++	{
++		MutexLocker locker(driver->lock);
++		if (!playback.running) {
++			status_t status = stream_start(driver, playback);
++			if (status != B_OK)
++				return status;
++			first = true;
++		}
++		if (driver->record.present && driver->record.bufferCount > 0
++			&& !driver->record.running) {
++			if (stream_start(driver, driver->record) != B_OK)
++				TRACE_ALWAYS("record: cannot start\n");
++		}
++
++		if (!first) {
++			// the add-on is done with the slot it was given
++			queue_slot(driver, playback, playback.fillSlot);
++			playback.fillSlot = (playback.fillSlot + 1) % playback.bufferCount;
++		}
++	}
++
++	if (!first) {
++		status_t status = acquire_sem_etc(driver->playbackSem, 1,
++			B_CAN_INTERRUPT | B_RELATIVE_TIMEOUT, EXCHANGE_TIMEOUT);
++		if (status != B_OK) {
++			if (status == B_TIMED_OUT) {
++				TRACE_ALWAYS("playback: no completion, %" B_PRIu32
++					" queued\n", playback.queued);
++			}
++			return status;
++		}
++	}
++
++	MutexLocker locker(driver->lock);
++
++	{
++		InterruptsSpinLocker spinLocker(driver->positionLock);
++		info.playback_buffer_cycle
++			= (playback.fillSlot + 1) % max_c(playback.bufferCount, 1u);
++		info.played_real_time = playback.realTime;
++		info.played_frames_count = playback.framesCount;
++	}
++
++	exchange_record(driver, info);
++	locker.Unlock();
++
++	if (user_memcpy(data, &info, sizeof(info)) != B_OK)
++		return B_BAD_ADDRESS;
++	return B_OK;
++}
++
++
++static status_t
++buffer_force_stop(vsnd_driver* driver)
++{
++	MutexLocker locker(driver->lock);
++	stop_all(driver);
++	return B_OK;
++}
++
++
++#define cookie_type vsnd_driver
++#include "../generic/multi.c"
++
++
++// #pragma mark - device module API
++
++
++static status_t
++virtio_sound_init_device(void* driverCookie, void** _deviceCookie)
++{
++	*_deviceCookie = driverCookie;
++	return B_OK;
++}
++
++
++static void
++virtio_sound_uninit_device(void* deviceCookie)
++{
++}
++
++
++static status_t
++virtio_sound_open(void* deviceCookie, const char* path, int openMode,
++	void** _cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)deviceCookie;
++	MutexLocker locker(driver->lock);
++	driver->openCount++;
++	*_cookie = driver;
++	return B_OK;
++}
+ 
+-const char*
+-get_feature_name(uint32 feature)
++
++static status_t
++virtio_sound_close(void* cookie)
+ {
+-	// TODO: Implement this.
+-	return NULL;
++	return B_OK;
+ }
+ 
+ 
++static status_t
++virtio_sound_free(void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	MutexLocker locker(driver->lock);
++	if (--driver->openCount == 0)
++		stop_all(driver);
++	return B_OK;
++}
++
++
++static status_t
++virtio_sound_read(void* cookie, off_t position, void* buffer, size_t* _length)
++{
++	*_length = 0;
++	return B_NOT_ALLOWED;
++}
++
++
++static status_t
++virtio_sound_write(void* cookie, off_t position, const void* buffer,
++	size_t* _length)
++{
++	*_length = 0;
++	return B_NOT_ALLOWED;
++}
++
++
++static status_t
++virtio_sound_control(void* cookie, uint32 op, void* buffer, size_t length)
++{
++	return multi_audio_control_generic((vsnd_driver*)cookie, op, buffer,
++		length);
++}
++
++
++// #pragma mark - driver module API
++
++
+ static float
+-SupportsDevice(device_node* parent)
++virtio_sound_supports_device(device_node* parent)
+ {
+-	uint16 deviceType;
+ 	const char* bus;
+-
+-	if (sDeviceManager->get_attr_string(parent, B_DEVICE_BUS, &bus, false) != B_OK
++	uint16 deviceType;
++	if (sDeviceManager->get_attr_string(parent, B_DEVICE_BUS, &bus, false)
++			!= B_OK
+ 		|| sDeviceManager->get_attr_uint16(parent, VIRTIO_DEVICE_TYPE_ITEM,
+ 			&deviceType, true) != B_OK) {
+ 		return 0.0f;
+ 	}
+ 
+-	if (strcmp(bus, "virtio") != 0)
+-		return 0.0f;
+-
+-	if (deviceType != VIRTIO_DEVICE_ID_SOUND)
++	if (strcmp(bus, "virtio") != 0 || deviceType != VIRTIO_DEVICE_ID_SOUND)
+ 		return 0.0f;
+ 
+ 	return 1.0f;
+@@ -60,10 +1426,10 @@ SupportsDevice(device_node* parent)
+ 
+ 
+ static status_t
+-RegisterDevice(device_node* node)
++virtio_sound_register_device(device_node* node)
+ {
+ 	device_attr attrs[] = {
+-		{ B_DEVICE_PRETTY_NAME, B_STRING_TYPE, {.string = "Virtio Sound"} },
++		{ B_DEVICE_PRETTY_NAME, B_STRING_TYPE, { .string = "Virtio Sound" } },
+ 		{ NULL }
+ 	};
+ 
+@@ -72,40 +1438,235 @@ RegisterDevice(device_node* node)
+ }
+ 
+ 
++static void
++free_driver(vsnd_driver* driver)
++{
++	free_ring(driver->playback);
++	free_ring(driver->record);
++	if (driver->headerArea >= 0)
++		delete_area(driver->headerArea);
++	if (driver->controlArea >= 0)
++		delete_area(driver->controlArea);
++	if (driver->controlSem >= 0)
++		delete_sem(driver->controlSem);
++	if (driver->playbackSem >= 0)
++		delete_sem(driver->playbackSem);
++	if (driver->recordSem >= 0)
++		delete_sem(driver->recordSem);
++	mutex_destroy(&driver->controlLock);
++	mutex_destroy(&driver->lock);
++	delete driver;
++}
++
++
+ static status_t
+-InitDriver(device_node* node, void** cookie)
++alloc_kernel_page(const char* name, size_t size, area_id* _area,
++	void** _address, phys_addr_t* _physical)
+ {
+-	VirtIOSoundDriverInfo* info = (VirtIOSoundDriverInfo*)malloc(sizeof(VirtIOSoundDriverInfo));
++	*_area = create_area(name, _address, B_ANY_KERNEL_ADDRESS,
++		ROUNDUP(size, B_PAGE_SIZE), B_CONTIGUOUS,
++		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
++	if (*_area < 0)
++		return *_area;
++	memset(*_address, 0, ROUNDUP(size, B_PAGE_SIZE));
++
++	physical_entry entry;
++	status_t status = get_memory_map(*_address, size, &entry, 1);
++	if (status != B_OK)
++		return status;
++	*_physical = entry.address;
++	return B_OK;
++}
++
++
++static status_t
++setup_device(vsnd_driver* driver)
++{
++	device_node* parent = sDeviceManager->get_parent_node(driver->node);
++	sDeviceManager->get_driver(parent, (driver_module_info**)&driver->virtio,
++		(void**)&driver->virtioDevice);
++	sDeviceManager->put_node(parent);
++
++	status_t status = driver->virtio->negotiate_features(driver->virtioDevice,
++		VIRTIO_FEATURE_RING_INDIRECT_DESC, &driver->features, NULL);
++	if (status != B_OK) {
++		TRACE_ALWAYS("feature negotiation failed: %s\n", strerror(status));
++		return status;
++	}
++
++	status = driver->virtio->read_device_config(driver->virtioDevice, 0,
++		&driver->config, sizeof(driver->config));
++	if (status != B_OK)
++		return status;
++	TRACE_ALWAYS("%" B_PRIu32 " jacks, %" B_PRIu32 " streams, %" B_PRIu32
++		" channel maps\n", driver->config.jacks, driver->config.streams,
++		driver->config.chmaps);
++
++	status = alloc_kernel_page("virtio_sound control", CONTROL_PAGE_SIZE,
++		&driver->controlArea, (void**)&driver->control,
++		&driver->controlPhysical);
++	if (status == B_OK) {
++		status = alloc_kernel_page("virtio_sound headers", sizeof(header_page),
++			&driver->headerArea, (void**)&driver->headers,
++			&driver->headersPhysical);
++	}
++	if (status != B_OK)
++		return status;
++
++	status = driver->virtio->alloc_queues(driver->virtioDevice,
++		VIRTIO_SND_VQ_MAX, driver->queues, NULL);
++	if (status != B_OK) {
++		TRACE_ALWAYS("queue allocation failed: %s\n", strerror(status));
++		return status;
++	}
++
++	status = driver->virtio->setup_interrupt(driver->virtioDevice, NULL,
++		driver);
++	if (status != B_OK) {
++		TRACE_ALWAYS("interrupt setup failed: %s\n", strerror(status));
++		driver->virtio->free_queues(driver->virtioDevice);
++		return status;
++	}
++
++	driver->virtio->queue_setup_interrupt(driver->queues[VIRTIO_SND_VQ_CONTROL],
++		control_done, driver);
++	driver->virtio->queue_setup_interrupt(driver->queues[VIRTIO_SND_VQ_EVENT],
++		event_done, driver);
++	driver->virtio->queue_setup_interrupt(driver->queues[VIRTIO_SND_VQ_TX],
++		playback_done, driver);
++	driver->virtio->queue_setup_interrupt(driver->queues[VIRTIO_SND_VQ_RX],
++		record_done, driver);
++
++	for (uint32 i = 0; i < EVENT_BUFFERS; i++) {
++		physical_entry entry = { driver->headersPhysical
++			+ offsetof(header_page, events) + i * sizeof(virtio_snd_event),
++			sizeof(virtio_snd_event) };
++		driver->virtio->queue_request(driver->queues[VIRTIO_SND_VQ_EVENT],
++			NULL, &entry, (void*)(addr_t)(i + 1));
++	}
++
++	status = query_streams(driver);
++	if (status != B_OK) {
++		TRACE_ALWAYS("no usable output stream\n");
++		driver->virtio->free_interrupts(driver->virtioDevice);
++		driver->virtio->free_queues(driver->virtioDevice);
++		return status;
++	}
++
++	// 16 bit, 48 kHz if offered, as with hda
++	const uint32 kFormatPreference[] = { B_FMT_16BIT, B_FMT_FLOAT, B_FMT_32BIT };
++	for (uint32 i = 0; i < B_COUNT_OF(kFormatPreference); i++) {
++		if ((multi_formats(driver->playback) & kFormatPreference[i]) != 0) {
++			driver->multiFormat = kFormatPreference[i];
++			break;
++		}
++	}
++	const uint32 kRatePreference[] = { B_SR_48000, B_SR_44100, B_SR_96000,
++		B_SR_32000, B_SR_22050, B_SR_16000, B_SR_8000 };
++	for (uint32 i = 0; i < B_COUNT_OF(kRatePreference); i++) {
++		if ((multi_rates(driver->playback) & kRatePreference[i]) != 0) {
++			driver->multiRate = kRatePreference[i];
++			break;
++		}
++	}
++	if (driver->multiFormat == 0 || driver->multiRate == 0) {
++		driver->virtio->free_interrupts(driver->virtioDevice);
++		driver->virtio->free_queues(driver->virtioDevice);
++		return B_NOT_SUPPORTED;
++	}
+ 
+-	if (info == NULL)
++	TRACE_ALWAYS("playback on stream %" B_PRIu32 "%s\n", driver->playback.id,
++		driver->record.present ? ", recording too" : "");
++	return B_OK;
++}
++
++
++static status_t
++virtio_sound_init_driver(device_node* node, void** _cookie)
++{
++	vsnd_driver* driver = new(std::nothrow) vsnd_driver;
++	if (driver == NULL)
+ 		return B_NO_MEMORY;
++	memset(driver, 0, sizeof(*driver));
++
++	driver->node = node;
++	driver->controlArea = driver->headerArea = -1;
++	driver->playback.area = driver->record.area = -1;
++	driver->playback.record = false;
++	driver->record.record = true;
++	driver->playback.heldSlot = driver->record.heldSlot = -1;
++	mutex_init(&driver->controlLock, "virtio_sound control");
++	mutex_init(&driver->lock, "virtio_sound");
++	B_INITIALIZE_SPINLOCK(&driver->positionLock);
++	driver->controlSem = create_sem(0, "virtio_sound control");
++	driver->playbackSem = create_sem(0, "virtio_sound playback");
++	driver->recordSem = create_sem(0, "virtio_sound record");
+ 
+-	info->node = node;
+-	*cookie = info;
++	status_t status = B_OK;
++	if (driver->controlSem < 0)
++		status = driver->controlSem;
++	else if (driver->playbackSem < 0)
++		status = driver->playbackSem;
++	else if (driver->recordSem < 0)
++		status = driver->recordSem;
++	if (status == B_OK)
++		status = setup_device(driver);
+ 
++	if (status != B_OK) {
++		TRACE_ALWAYS("init failed: %s\n", strerror(status));
++		free_driver(driver);
++		return status;
++	}
++
++	*_cookie = driver;
+ 	return B_OK;
+ }
+ 
+ 
+ static void
+-UninitDriver(void* cookie)
++virtio_sound_uninit_driver(void* cookie)
++{
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	mutex_lock(&driver->lock);
++	stop_all(driver);
++	mutex_unlock(&driver->lock);
++
++	driver->virtio->free_interrupts(driver->virtioDevice);
++	driver->virtio->free_queues(driver->virtioDevice);
++	free_driver(driver);
++}
++
++
++static status_t
++virtio_sound_register_child_devices(void* cookie)
+ {
+-	free(cookie);
++	vsnd_driver* driver = (vsnd_driver*)cookie;
++	int32 id = sDeviceManager->create_id(VIRTIO_SOUND_DEVICE_ID_GENERATOR);
++	if (id < 0)
++		return id;
++
++	char name[64];
++	snprintf(name, sizeof(name), "audio/hmulti/virtio_sound/%" B_PRId32,
++		id + 1);
++	return sDeviceManager->publish_device(driver->node, name,
++		VIRTIO_SOUND_DEVICE_MODULE_NAME);
+ }
+ 
+ 
+-struct driver_module_info sVirtioSoundDriver = {
++driver_module_info sVirtioSoundDriver = {
+ 	{
+ 		VIRTIO_SOUND_DRIVER_MODULE_NAME,
+ 		0,
+ 		NULL
+ 	},
+ 
+-	.supports_device = SupportsDevice,
+-	.register_device = RegisterDevice,
+-
+-	.init_driver = InitDriver,
+-	.uninit_driver = UninitDriver,
++	virtio_sound_supports_device,
++	virtio_sound_register_device,
++	virtio_sound_init_driver,
++	virtio_sound_uninit_driver,
++	virtio_sound_register_child_devices,
++	NULL,	// rescan
++	NULL,	// removed
+ };
+ 
+ 
+@@ -115,6 +1676,21 @@ struct device_module_info sVirtioSoundDevice = {
+ 		0,
+ 		NULL
+ 	},
++
++	virtio_sound_init_device,
++	virtio_sound_uninit_device,
++	NULL,	// removed
++
++	virtio_sound_open,
++	virtio_sound_close,
++	virtio_sound_free,
++	virtio_sound_read,
++	virtio_sound_write,
++	NULL,	// io
++	virtio_sound_control,
++
++	NULL,	// select
++	NULL	// deselect
+ };
+ 
+ 
+@@ -126,9 +1702,6 @@ module_info* modules[] = {
+ 
+ 
+ module_dependency module_dependencies[] = {
+-	{
+-		B_DEVICE_MANAGER_MODULE_NAME,
+-		(module_info**)&sDeviceManager
+-	},
++	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info**)&sDeviceManager },
+ 	{}
+ };

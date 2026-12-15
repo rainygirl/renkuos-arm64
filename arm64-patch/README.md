@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0069
+### Beyond audio: 0005-0070
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -133,6 +133,7 @@ in the image rather than worked around in it:
 | `0067-seamless-window-shapes` | Where RenkuOS's windows are, for seamless mode on the Mac (`--seamless`): app_server answers `AS_GET_WINDOW_SHAPE` (`'RSws'`) with a window's frame, its decorator's footprint (tab and border) and whether it is shown, focused or the desktop's (`Desktop::WriteWindowShape()`, libbe's `BPrivate::get_window_shape()`); `renku_windows`, started at login, tells up to four connections on port 2286 (peers 10.0.2.2 and 127.0.0.1) the current workspace's windows, front to back, whenever they change. The qemu-notch dylib cuts each out of QEMU's picture of the screen as a Mac window of its own, RenkuOS's tab and border included, and sends clicks and keys back through QMP. Each window's line also names its application (signature, name) and title, minimized windows are listed too, and the Mac may ask for an application's icon (a 128x128 PNG) and bring a window to the front: titles on the Mac windows, the front application's icon as QEMU's Dock icon, RenkuOS's applications and windows in its Dock menu. |
 | `0068-ui-scale-follows-density` | The UI scale follows the display's pixel density. app_server picks the scale from the EDID once, at start (`0037`); `renku_resize` (`0050`) works it out again after each switch to the size QEMU proposes, and where it changed and the scale is Automatic (`ui_scale` "auto", or no size chosen), sizes the system fonts by it and restarts Tracker and Deskbar. A window moved to another monitor, or full screen on another one (the qemu-notch dylib then proposes that display's native resolution), changes the density; resizing a window does not. |
 | `0069-trackpad-gestures` | The Mac trackpad's pinch, smart zoom and swipe: `renku_scroll` (`0060`) takes `zoom in`/`zoom out`/`zoom reset` (Command and + - 0, sent to the window in front as the keyboard would) and `workspace +1`/`-1` (`activate_workspace()`, none past the first or the last); the qemu-notch dylib sends them for the gestures QEMU's view ignores. |
+| `0070-virtio-sound` | An audio driver for QEMU's virtio-sound, where only a stub was: a device-manager multi_audio driver (`/dev/audio/hmulti/virtio_sound/1`) with the control, event, tx and rx queues and the PCM commands of VIRTIO 1.2 5.14; output and input, 2 channels at 44.1/48 kHz, 16-bit or float, 3 slots of 960 frames (`~/config/settings/kernel/drivers/virtio_sound` changes them). Against HDA, measured into a wav: 101.7 ms latency (257.7), no clicks under load (15), less of QEMU's CPU. The launcher attaches it with `RENKU_AUDIO_DEVICE=virtio`; HDA stays the default. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
