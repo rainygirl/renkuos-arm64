@@ -19,7 +19,8 @@ set -euo pipefail
 
 DATA="$HOME/Library/Application Support/Renku"
 REPO=rainygirl/renkuos-arm64
-RAW="https://raw.githubusercontent.com/$REPO/main"
+# (RENKU_RAW: where the launcher files come from instead, for a test)
+RAW="${RENKU_RAW:-https://raw.githubusercontent.com/$REPO/main}"
 ISO="$DATA/renku-arm64-live.iso"
 OVERLAY="$DATA/renku-arm64-live-overlay.qcow2"
 TAG_FILE="$DATA/renku-arm64-live.tag"
@@ -38,7 +39,8 @@ if [ "${1:-}" = "--status" ]; then
     exec "$DATA/run-qemu-renku-arm64.sh" --live --status
 fi
 
-if pgrep -f "qemu-system-aarch64.*renku-arm64-live-overlay" >/dev/null; then
+# (this folder's overlay: another one, of a test or a checkout, is not this)
+if pgrep -fx "(.*/)?qemu-system-aarch64 .*-drive file=$(printf '%s' "$OVERLAY" | sed 's/[][\.*^$]/\\&/g'),.*" >/dev/null; then
   echo "RenkuOS live session is already running."
   exit 0
 fi
