@@ -1,0 +1,106 @@
+From: RENKU arm64
+Subject: [PATCH] renku_scroll: one listening thread per input_server
+
+0106 was not enough: a soak of desktop-e2e (Build ISO run 49925886110)
+again found nothing listening on 2283 with two "renku scroll" threads in
+input_server. Two threads binding the port in turn can leave none of
+them listening: TCP's EndpointManager::_BindToAddress() lets a socket
+with SO_REUSEADDR bind a port once a local connection on it, closing,
+has been waited for five times, without looking at the port's other
+users, the listener included -- and each of the tests' connections to
+2283 from 127.0.0.1 leaves such a closing connection. Start() and
+Stop() now hold a lock, so input_server's threads starting the device
+at once start one thread, and of the "renku scroll" threads of an
+input_server only the first listens; another one waits until it ends
+(a second instance can come from a second image of the add-on, so
+threads, not a variable, tell).
+---
+diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+index 2b851324..c76c80e9 100644
+--- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
++++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+@@ -26,8 +26,10 @@
+ 
+ #include <InputServerDevice.h>
+ #include <InterfaceDefs.h>
++#include <Locker.h>
+ #include <Message.h>
+ #include <OS.h>
++#include <Autolock.h>
+ 
+ #include <arpa/inet.h>
+ #include <poll.h>
+@@ -65,6 +67,7 @@ private:
+ 			void				_Shortcut(char key);
+ 
+ 			input_device_ref	fRef;
++			BLocker				fLock;
+ 			thread_id			fThread;
+ 			int					fListener;
+ 	volatile bool				fRunning;
+@@ -73,6 +76,7 @@ private:
+ 
+ RenkuScrollDevice::RenkuScrollDevice()
+ 	:
++	fLock("renku scroll device"),
+ 	fThread(-1),
+ 	fListener(-1),
+ 	fRunning(false)
+@@ -101,6 +105,9 @@ RenkuScrollDevice::InitCheck()
+ status_t
+ RenkuScrollDevice::Start(const char* name, void* cookie)
+ {
++	// (input_server can start a device from more than one of its threads:
++	// one thread of this device at most)
++	BAutolock locker(fLock);
+ 	if (fThread >= 0)
+ 		return B_OK;
+ 	fRunning = true;
+@@ -117,6 +124,7 @@ RenkuScrollDevice::Start(const char* name, void* cookie)
+ status_t
+ RenkuScrollDevice::Stop(const char* name, void* cookie)
+ {
++	BAutolock locker(fLock);
+ 	if (fThread < 0)
+ 		return B_OK;
+ 	// (the thread looks at fRunning at least twice a second: a shutdown()
+@@ -147,10 +155,39 @@ RenkuScrollDevice::_ThreadEntry(void* data)
+ }
+ 
+ 
++/*!	Whether another thread of this device, in this input_server, came
++	first: then this one leaves the port to it. input_server has been seen
++	running two of them ("renku scroll" twice), and two threads binding the
++	port in turn ended with none listening: the network stack lets a socket
++	with SO_REUSEADDR bind a port whose other user is a local connection
++	closing -- as each of the tests' own connections to it is -- without
++	looking at the rest, the listener included. Threads, not a variable,
++	because a second instance can come from a second image of this add-on.
++*/
++static bool
++another_listener_first()
++{
++	thread_info me;
++	if (get_thread_info(find_thread(NULL), &me) != B_OK)
++		return false;
++	int32 cookie = 0;
++	thread_info info;
++	while (get_next_thread_info(me.team, &cookie, &info) == B_OK) {
++		if (info.thread < me.thread && strcmp(info.name, me.name) == 0)
++			return true;
++	}
++	return false;
++}
++
++
+ void
+ RenkuScrollDevice::_Thread()
+ {
+ 	while (fRunning) {
++		if (another_listener_first()) {
++			snooze(500000);
++			continue;
++		}
+ 		// (the network stack may not be up yet when input_server starts)
+ 		int listener = socket(AF_INET, SOCK_STREAM, 0);
+ 		if (listener < 0) {

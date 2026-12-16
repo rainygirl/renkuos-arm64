@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0106
+### 오디오 너머: 0005-0107
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -166,6 +166,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0104-airos-screen-saver-filter` | air/OS 0eea51b2b0의 screen_saver: input_server 필터가 libscreensaver 전체(libgame, libmedia 포함) 대신 설정 코드만 빌드합니다. |
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 | `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
+| `0107-renku-scroll-one-listener` | input_server마다 듣는 `renku_scroll` 스레드는 하나입니다. `Start()`/`Stop()`이 잠금을 잡고, "renku scroll" 스레드 가운데 가장 먼저 생긴 것만 포트 2283에 bind합니다. 둘이 번갈아 bind하면 아무도 듣지 않게 되는 일이 있었습니다. TCP가 `SO_REUSEADDR` 소켓에, 포트의 닫히는 로컬 연결을 기다린 뒤 리스너는 보지 않고 bind를 허락하기 때문입니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
