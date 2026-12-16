@@ -547,6 +547,45 @@ else
 		--distro-compatibility compatible --use-gcc-pipe -j"$JOBS" )
 fi
 
+# ---------------------------------------------------------------------------
+log "Making the cross-compiler link programs against libgcc_s, as RenkuOS's own gcc does"
+# ---------------------------------------------------------------------------
+# The cross-compiler is configured --disable-shared (there is no libroot to
+# link a libgcc_s against when it is built), so its libgcc.a carries the
+# unwinder (unwind-dw2*.o, which the gcc on RenkuOS keeps in libgcc_eh.a and
+# libgcc_s.so.1) and its driver links plain -lgcc, never -lgcc_s. A C++
+# program it links (R SMB, anything built against tools/fetch-devel-sdk.sh)
+# took libstdc++.so's _Unwind_* from libgcc.a: a hidden copy of the unwinder
+# of its own, with which crtbeginS registered the program's .eh_frame. The
+# throw, in libstdc++, unwinds with libgcc_s.so.1's unwinder, which never
+# heard of the program's frames: _Unwind_RaiseException found no FDE for
+# main(), and every throw ended in std::terminate -- even
+# try { throw 1; } catch (...) {}. Haiku's own build is not affected: it
+# links -nostdlib, with libgcc_s.so.1 and gcc_syslibs_devel's libgcc.a.
+# So, like RenkuOS's own gcc: the unwinder moves from libgcc.a to libgcc_eh.a,
+# and a link takes -lgcc_s before -lgcc (a specs file next to libgcc.a
+# overrides the driver's built-in libgcc spec). Done on every build, as
+# SKIP_CROSS_TOOLS (and Build ISO's cache) reuses a toolchain built before.
+# tests/cxx-exceptions.sh checks a program it links.
+CROSS_BIN="$GEN/cross-tools-arm64/bin/aarch64-unknown-haiku"
+GCC_LIB_DIR="$(dirname "$("$CROSS_BIN-gcc" -print-libgcc-file-name)")"
+EH_OBJECTS=(emutls.o unwind-dw2.o unwind-dw2-fde.o unwind-sjlj.o unwind-c.o)
+if grep -qx unwind-dw2.o <<<"$("$CROSS_BIN-ar" t "$GCC_LIB_DIR/libgcc.a")"; then
+	EH_TMP="$(mktemp -d)"
+	( cd "$EH_TMP" && "$CROSS_BIN-ar" x "$GCC_LIB_DIR/libgcc.a" "${EH_OBJECTS[@]}" \
+		&& rm -f "$GCC_LIB_DIR/libgcc_eh.a" \
+		&& "$CROSS_BIN-ar" rcs "$GCC_LIB_DIR/libgcc_eh.a" "${EH_OBJECTS[@]}" ) \
+		|| die "could not move the unwinder out of $GCC_LIB_DIR/libgcc.a"
+	"$CROSS_BIN-ar" ds "$GCC_LIB_DIR/libgcc.a" "${EH_OBJECTS[@]}"
+	rm -rf "$EH_TMP"
+	echo "moved ${EH_OBJECTS[*]} from libgcc.a to libgcc_eh.a"
+fi
+printf '%s\n' '*libgcc:' \
+	'%{static|static-libgcc|static-pie:-lgcc -lgcc_eh;:-lgcc_s -lgcc}' '' \
+	> "$GCC_LIB_DIR/specs"
+grep -q -- ' -lgcc_s -lgcc ' <<<"$("$CROSS_BIN-g++" -### -x c++ /dev/null -o /dev/null 2>&1)" \
+	|| die "the cross-compiler does not link -lgcc_s with $GCC_LIB_DIR/specs"
+
 if [ "$RENKU_LIVE_BUILD" = "1" ] && [[ " $PKGMAN_PUBLISHED " == *" $RCHROMIUM_HPKG "* ]]; then
 	# published at the pinned version: on the image as is, through
 	# RENKU_PKGMAN_DIR (see above); no re-vendoring
