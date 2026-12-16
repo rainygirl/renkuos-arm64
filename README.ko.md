@@ -158,6 +158,8 @@ Cmd-Tab과 스와이프로 다른 앱 전환 가능)에 들어가고, dylib가 �
 
 ## 심리스
 
+![MacBook Air에서 브라우저(흐리게 처리) 앞에 독립된 창으로 뜬 RenkuOS의 Terminal과 Deskbar](docs/seamless.png)
+
 `--seamless`로 시작하거나 아무 때나 View > Seamless(Control-Command-S)를 고르면
 RenkuOS의 창 하나하나가 맥의 창 사이에 놓인 독립된 창이 됩니다(`0067`). 노란
 탭과 테두리는 RenkuOS의 것 그대로이고 그 둘레에 맥의 것은 아무것도 없으며,

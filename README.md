@@ -166,6 +166,8 @@ reports, and whether a QEMU runs, without starting one.
 
 ## Seamless
 
+![RenkuOS's Terminal and Deskbar as windows of their own on a MacBook Air, in front of a browser (blurred)](docs/seamless.png)
+
 `--seamless`, or View > Seamless (Control-Command-S) at any time, turns each
 of RenkuOS's windows into a window of its own among the Mac's (`0067`): its
 yellow tab and border are RenkuOS's own, with nothing of the Mac's around
