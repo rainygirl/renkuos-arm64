@@ -2061,7 +2061,25 @@ static NSString* SeamMenuBarNameNow(void) {
 
 static void SeamShowIdentity(void) {
     id icon = gSeamFrontApp != nil ? gSeamIcons[gSeamFrontApp] : nil;
-    NSApp.applicationIconImage = gSeamOn && [icon isKindOfClass:[NSImage class]] ? icon : nil;
+    NSImage* image = gSeamOn && [icon isKindOfClass:[NSImage class]] ? icon : nil;
+    if (NSApp.applicationIconImage != image || image == nil) {
+        NSApp.applicationIconImage = image;
+        // (the Dock may not draw a tile again on its own while the app is
+        // not in front)
+        [NSApp.dockTile display];
+    }
+    // what the Dock shows, in the launcher's log (once a change)
+    static NSString* said;
+    NSString* now = !gSeamOn ? @"QEMU's"
+        : gSeamFrontApp == nil ? @"QEMU's (no RenkuOS window has the focus)"
+        : icon == nil ? [NSString stringWithFormat:@"QEMU's until %@'s icon comes", gSeamFrontApp]
+        : image == nil ? [NSString stringWithFormat:@"QEMU's (%@ has no icon)", gSeamFrontApp]
+        : [NSString stringWithFormat:@"%@'s (%.0fx%.0f)", gSeamFrontApp, image.size.width,
+            image.size.height];
+    if (![now isEqual:said]) {
+        said = now;
+        fprintf(stderr, "qemu-notch: Dock icon: %s\n", now.UTF8String);
+    }
     SeamMenuBarName(gSeamOn ? gSeamFrontName : nil);
 }
 
