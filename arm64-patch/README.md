@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0080
+### Beyond audio: 0005-0081
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -144,6 +144,7 @@ in the image rather than worked around in it:
 | `0078-no-crash-dialog-at-shutdown` | An application that crashed during a shutdown got debug_server's dialog, and the shutdown waited for a click: QEMU never quit (seen in CI with renku_windows). The registrar makes a port named "system:shutting down" while it shuts down; debug_server, finding it, kills a crashed team without asking (its report still goes to the Mac, 0075). renku_windows and renku_clipboard end with `_exit()` once they quit: their connection threads still used the application's lock while `main()`'s destructor took it away. |
 | `0079-clipboard-files` | Files and folders on the clipboard, both ways. renku_clipboard (0065) sends Tracker's copied entries (its `r<dev>_<ino>` refs) as a tar archive, `application/x-renku-files`, up to 256 MB, with their paths as text when nothing else is; files coming from the Mac are put in `~/config/cache/renku-clipboard/` and on the clipboard as Tracker's copy, so a Tracker window pastes them. `--files` prints what is copied, `--copy-files` copies paths. The dylib does the same with the Finder's file URLs, unpacking into `~/Library/Caches/RenkuOS/Clipboard`. |
 | `0080-window-menus-for-mac` | renku_windows (0067) reads a window's menu bar through its own scripting (`MenuBar`, `Menu`, `MenuItem`: label, enabled, marked, two submenu levels) and invokes an item for the Mac (`menus <token>`, `menu <token> <path>`), so in seamless mode the Mac's menu bar shows the front window's menus and choosing one there chooses it in RenkuOS. |
+| `0081-drag-files-out` | renku_windows puts an unseen window of its own under the Mac's pointer once a press in a seamless window has left them all (`drag <x> <y>`); a drag carrying refs (Tracker's) coming over it is reported to the Mac (`dragged`), which starts a drag of file promises and lets go of RenkuOS's button, and fetches each item as a tar archive (`fetch`) once the Finder takes it. `renku_windows --drag-test <path>` drags a path as Tracker would, for the window test. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

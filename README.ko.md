@@ -169,7 +169,8 @@ Deskbar도 다른 창과 똑같이 하나의 창입니다. 모니터가 여럿�
 (모니터 사이 빈 곳에 놓인 창은 보이지 않습니다). 맥의 메뉴 막대에는 앞에 있는
 RenkuOS 창의 메뉴가 QEMU의 앱 메뉴와 View 사이에 나타나고(`0080`), 거기서 항목을
 고르면 RenkuOS에서 그 항목이 실행됩니다(`RENKU_SEAMLESS_MENUS=0`이면 QEMU의
-메뉴를 그대로 둡니다). Control-Command-S를 한 번 더 누르면
+메뉴를 그대로 둡니다). Tracker 창에서 파일이나 폴더를 끌어 Finder, 맥 데스크탑,
+파일을 받는 맥 앱에 놓으면 그리로 복사됩니다(`0081`, 항목 하나에 256 MB까지). Control-Command-S를 한 번 더 누르면
 QEMU 창으로 돌아옵니다. `RENKU_SEAMLESS=0`이면 이 기능을 뺍니다.
 
 맥 창마다 RenkuOS 창의 제목이 붙습니다(Mission Control, Window 메뉴). QEMU의

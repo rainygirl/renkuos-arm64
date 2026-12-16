@@ -178,7 +178,9 @@ the sharpest, so a window can be moved from one to another (a window left
 in a gap between displays is not seen). The Mac's menu bar shows the menus
 of the RenkuOS window in front (`0080`), between QEMU's application menu
 and View; choosing an item there chooses it in RenkuOS
-(`RENKU_SEAMLESS_MENUS=0` keeps QEMU's menus). Control-Command-S again
+(`RENKU_SEAMLESS_MENUS=0` keeps QEMU's menus). Files and folders dragged
+out of a Tracker window onto the Finder, the Desktop or any Mac app that
+takes files are copied there (`0081`, up to 256 MB an item). Control-Command-S again
 brings QEMU's window back.
 `RENKU_SEAMLESS=0` leaves it out.
 

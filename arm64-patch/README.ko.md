@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0080
+### 오디오 너머: 0005-0081
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -141,6 +141,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0078-no-crash-dialog-at-shutdown` | 종료 도중 죽은 앱에 debug_server가 대화상자를 띄우면 종료가 클릭을 기다리느라 QEMU가 꺼지지 않았습니다(CI에서 renku_windows로 확인). registrar가 종료하는 동안 "system:shutting down"이라는 포트를 만들고, debug_server는 그 포트가 있으면 묻지 않고 그 팀을 끝냅니다(보고서는 그대로 맥으로, 0075). renku_windows와 renku_clipboard는 종료할 때 `_exit()`로 끝납니다. `main()`의 소멸자가 앱의 잠금을 치우는 동안에도 연결 스레드가 그 잠금을 쓰고 있었기 때문입니다. |
 | `0079-clipboard-files` | 파일과 폴더도 클립보드로 양쪽으로 오갑니다. renku_clipboard(0065)는 Tracker가 복사한 항목(`r<dev>_<ino>` ref)을 tar 묶음 `application/x-renku-files`로(256 MB까지) 보내고, 다른 글이 없으면 경로를 글로도 보냅니다. 맥에서 온 파일은 `~/config/cache/renku-clipboard/`에 풀어 Tracker의 복사로 클립보드에 올리므로 Tracker 창에 붙여 넣을 수 있습니다. `--files`는 복사된 것을 보여 주고 `--copy-files`는 경로를 복사합니다. dylib은 Finder의 파일 URL로 같은 일을 하고 `~/Library/Caches/RenkuOS/Clipboard`에 풉니다. |
 | `0080-window-menus-for-mac` | renku_windows(0067)가 창 자신의 스크립팅(`MenuBar`, `Menu`, `MenuItem`: 이름, 활성, 표시, 하위 메뉴 두 단계)으로 메뉴 막대를 읽고 항목을 실행합니다(`menus <토큰>`, `menu <토큰> <경로>`). 심리스에서 맥의 메뉴 막대가 앞 창의 메뉴를 보여 주고, 거기서 고른 항목이 RenkuOS에서 실행됩니다. |
+| `0081-drag-files-out` | 심리스 창에서 누른 채 모든 창 밖으로 나가면 renku_windows가 보이지 않는 자기 창을 맥 포인터 아래에 둡니다(`drag <x> <y>`). ref를 담은 끌기(Tracker의 것)가 그 위를 지나면 맥에 알리고(`dragged`), 맥은 파일 약속으로 끌기를 시작하며 RenkuOS의 버튼을 놓고, Finder가 받는 순간 각 항목을 tar로 가져옵니다(`fetch`). `renku_windows --drag-test <경로>`는 창 시험을 위해 Tracker처럼 경로를 끕니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
