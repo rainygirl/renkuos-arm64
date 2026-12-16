@@ -4784,10 +4784,10 @@ index 00000000..724d6b99
 +#endif	// SMBFS_CONNECTION_H
 diff --git a/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp
 new file mode 100644
-index 00000000..d0e69bf8
+index 00000000..d80ebc61
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp
-@@ -0,0 +1,804 @@
+@@ -0,0 +1,807 @@
 +/*
 + * Copyright 2026, Haiku, Inc. All rights reserved.
 + * Distributed under the terms of the MIT License.
@@ -5236,12 +5236,15 @@ index 00000000..d0e69bf8
 +	int fd = smb2_get_fd(fConnection.Context());
 +	int value = 1;
 +	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &value, sizeof(value));
++#ifdef TCP_KEEPIDLE
++	// (RenkuOS's TCP has no per-socket keep-alive times: its defaults then)
 +	value = 60;
 +	setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &value, sizeof(value));
 +	value = 20;
 +	setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &value, sizeof(value));
 +	value = 3;
 +	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &value, sizeof(value));
++#endif
 +
 +	return true;
 +}
