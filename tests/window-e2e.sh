@@ -8,6 +8,8 @@
 #     of an idle desktop, stays a small part of the screen (0063's damage
 #     rectangles), and QEMU's CPU time is reported;
 #   - a file dropped on a folder window lands in that folder (0062);
+#   - files copied go both ways through the dylib, on a pasteboard of the
+#     test's own (0079);
 #   - seamless (0067): RenkuOS's windows become the Mac's, the Deskbar and a
 #     folder window among them; each shows what the guest's screen shows
 #     there (compared with a QMP screendump); a new RenkuOS window gets a
@@ -50,7 +52,7 @@ export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_SEAMLESS_PORT="$SEAM_PORT"
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
 export RENKU_PRINTERS=0 RENKU_TO_MAC=0 RENKU_MAC_FOLDER=0 RENKU_UPDATE=0 RENKU_SNAPSHOT=0
 export RENKU_NOTIFY_CMD=/usr/bin/true RENKU_REPORT_DIR="$E2E_DIR/reports"
-export RENKU_CLIPBOARD_PASTEBOARD="renku-window-e2e-$$"
+export RENKU_CLIPBOARD_PASTEBOARD="renku-window-e2e-$$" RENKU_CLIPBOARD_DIR="$E2E_DIR/clipboard-files"
 export RENKU_NOTCH_TEST="$SOCKS/notch"
 if [ "$(sysctl -n kern.hv_support 2>/dev/null || echo 0)" != 1 ]; then
 	TCG=1
@@ -314,6 +316,45 @@ if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
 	fi
 else
 	note "(no input source on this image: 0072)"
+fi
+
+# Files copied (0079), through the dylib: one copied in the Finder is on
+# RenkuOS's clipboard as Tracker's copy; one copied in Tracker is on the Mac's
+# pasteboard, unpacked into RENKU_CLIPBOARD_DIR
+if guest 'renku_clipboard --files' >/dev/null 2>&1; then
+	board_files() {	# set <path> | get
+		osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+			var b = $.NSPasteboard.pasteboardWithName(a[0]);
+			if (a[1] == "set") { b.clearContents; b.writeObjects($([$.NSURL.fileURLWithPath(a[2])])); return ""; }
+			var u = b.readObjectsForClassesOptions($([$.NSURL]), $());
+			var r = []; for (var i = 0; i < u.count; i++) r.push(ObjC.unwrap(u.objectAtIndex(i).path));
+			return r.join("\n"); }' "$RENKU_CLIPBOARD_PASTEBOARD" "$@" 2>/dev/null
+	}
+	printf 'from the mac, a file\n' > "$E2E_DIR/mac-copied.txt"
+	board_files set "$E2E_DIR/mac-copied.txt" >/dev/null
+	files_in() {
+		local path
+		path="$(guest 'renku_clipboard --files' 2>/dev/null | grep 'mac-copied.txt$' | head -1)"
+		[ -n "$path" ] && [ "$(guest "cat '$path'" 2>/dev/null)" = "from the mac, a file" ]
+	}
+	in_ok=0; out_ok=0
+	wait_for 60 files_in && in_ok=1
+	guest 'printf "from renku, a file\n" > ~/renku-copied.txt && renku_clipboard --copy-files ~/renku-copied.txt' || true
+	files_out() {
+		local path
+		path="$(board_files get | grep 'renku-copied.txt$' | head -1)"
+		[ -n "$path" ] && [ "$(cat "$path" 2>/dev/null)" = "from renku, a file" ]
+	}
+	wait_for 60 files_out && out_ok=1
+	if [ "$in_ok" = 1 ] && [ "$out_ok" = 1 ]; then
+		pass "files copied go both ways, for Tracker's Paste and the Finder's"
+	else
+		fail "files copied do not go both ways (into RenkuOS: $in_ok, to the Mac: $out_ok)"
+		echo "      on the Mac: $(board_files get | tr '\n' ' ')"
+		guest 'renku_clipboard --files; grep renku_clipboard /var/log/syslog | tail -3' 2>&1 | sed 's/^/      /' || true
+	fi
+else
+	echo "skip  files on the clipboard (0079) -- an image from before it"
 fi
 
 # --- seamless -----------------------------------------------------------------

@@ -31,6 +31,7 @@
 #     up, PDF on IPP and the default, from tests/cups-standin.py standing in
 #     for the Mac's CUPS; with E2E_PRINT_BIN (a guest program that prints a
 #     page to the default printer) the page reaches it as a PDF;
+#   - files copied go both ways, for Tracker's Paste and the Finder's (0079);
 #   - the keymap and Korean input follow the Mac's input source, sent as
 #     the dylib sends it (tests/input-source-peer.py; 0072);
 #   - the Mac's languages and time zone (RENKU_MAC_LOCALE) taken where
@@ -94,6 +95,7 @@ CLIP_BOARD="renku-e2e-$$"
 CLIP_PEER_PORT="$(free_port)"
 if [ "$(uname -s)" = Darwin ]; then
 	export RENKU_CLIPBOARD_PASTEBOARD="$CLIP_BOARD" RENKU_CLIPBOARD_PORT="$CLIP_PEER_PORT"
+	export RENKU_CLIPBOARD_DIR="$E2E_DIR/clipboard-files"	# the files RenkuOS copies (0079)
 	# the Mac's own input source stays out of it: the test sends its own
 	export RENKU_INPUT_SOURCE=0
 else
@@ -641,7 +643,9 @@ if guest 'test -x /bin/renku_clipboard'; then
 		pasteboard set "$mac_text"
 	else
 		: > "$E2E_DIR/clipboard-peer"
-		python3 -I "$DIR/tests/clipboard-peer.py" "$CLIP_PEER_PORT" "$mac_text" "$E2E_DIR/clipboard-peer" &
+		printf 'from the mac, a file\n' > "$E2E_DIR/mac-copied.txt"
+		python3 -I "$DIR/tests/clipboard-peer.py" "$CLIP_PEER_PORT" "$mac_text" "$E2E_DIR/clipboard-peer" \
+			"$E2E_DIR/mac-copied.txt" &
 		CLIP_PEER=$!
 		pasteboard() { tail -n 1 "$E2E_DIR/clipboard-peer"; }
 	fi
@@ -658,12 +662,61 @@ if guest 'test -x /bin/renku_clipboard'; then
 		[ "$got_out" = "$renku_text" ] && break
 		sleep 1
 	done
-	[ -n "${CLIP_PEER:-}" ] && kill "$CLIP_PEER" 2>/dev/null || true
 	if [ "$got_in" = "$mac_text" ] && [ "$got_out" = "$renku_text" ]; then
 		pass "the clipboard goes both ways"
 	else
 		fail "the clipboard does not go both ways (in RenkuOS: '$got_in', on the Mac: '$got_out')"
 	fi
+
+	# Files (0079): one copied on the Mac is on RenkuOS's clipboard as
+	# Tracker's copy, and one copied in Tracker reaches the Mac
+	if guest 'renku_clipboard --files' >/dev/null 2>&1; then
+		if [ "$(uname -s)" = Darwin ]; then
+			printf 'from the mac, a file\n' > "$E2E_DIR/mac-copied.txt"
+			osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+				var b = $.NSPasteboard.pasteboardWithName(a[0]); b.clearContents;
+				b.writeObjects($([$.NSURL.fileURLWithPath(a[1])])); return ""; }' \
+				"$CLIP_BOARD" "$E2E_DIR/mac-copied.txt"
+			mac_files() {
+				osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+					var b = $.NSPasteboard.pasteboardWithName(a[0]);
+					var u = b.readObjectsForClassesOptions($([$.NSURL]), $());
+					var r = []; for (var i = 0; i < u.count; i++) r.push(ObjC.unwrap(u.objectAtIndex(i).path));
+					return r.join("\n"); }' "$CLIP_BOARD" 2>/dev/null
+			}
+		else
+			mac_files() { ls -d "$E2E_DIR"/clipboard-peer.files/*/* 2>/dev/null | tail -n 1; }
+		fi
+		files_in() {
+			local path
+			path="$(guest 'renku_clipboard --files' 2>/dev/null | grep 'mac-copied.txt$' | head -1)"
+			[ -n "$path" ] && [ "$(guest "cat '$path'" 2>/dev/null)" = "from the mac, a file" ]
+		}
+		guest 'printf "from renku, a file\n" > ~/renku-copied.txt && renku_clipboard --copy-files ~/renku-copied.txt' || true
+		files_out() {
+			local path
+			path="$(mac_files | grep 'renku-copied.txt$' | head -1)"
+			[ -n "$path" ] && [ "$(cat "$path" 2>/dev/null)" = "from renku, a file" ]
+		}
+		in_ok=0; out_ok=0
+		wait_for 60 files_out && out_ok=1
+		# (the Mac's file goes in once the pasteboard changes: set it again)
+		[ "$(uname -s)" = Darwin ] && osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+			var b = $.NSPasteboard.pasteboardWithName(a[0]); b.clearContents;
+			b.writeObjects($([$.NSURL.fileURLWithPath(a[1])])); return ""; }' \
+			"$CLIP_BOARD" "$E2E_DIR/mac-copied.txt" >/dev/null
+		wait_for 60 files_in && in_ok=1
+		if [ "$in_ok" = 1 ] && [ "$out_ok" = 1 ]; then
+			pass "files copied go both ways, for Tracker's Paste and the Finder's"
+		else
+			fail "files copied do not go both ways (into RenkuOS: $in_ok, to the Mac: $out_ok)"
+			guest 'renku_clipboard --files; ls -R ~/config/cache/renku-clipboard; grep renku_clipboard /var/log/syslog | tail -3' 2>&1 | sed 's/^/      /' || true
+			echo "      on the Mac: $(mac_files | tr '\n' ' ')"
+		fi
+	else
+		skip_check "files on the clipboard (0079)"
+	fi
+	[ -n "${CLIP_PEER:-}" ] && kill "$CLIP_PEER" 2>/dev/null || true
 else
 	skip_check "the clipboard (0065)"
 fi

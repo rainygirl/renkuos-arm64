@@ -144,9 +144,12 @@
 #   on port 2285, forwarded from a port of 127.0.0.1 picked here, and the
 #   dylib -- in QEMU, so it can use NSPasteboard, which tells nobody about a
 #   change: it looks at its change count twice a second -- sends each side's
-#   changes to the other. RENKU_CLIPBOARD=0 turns it off; for a test,
+#   changes to the other. Files too (0079): what the Finder copies can be
+#   pasted in Tracker, and the other way, as one tar archive of them (at
+#   most 256 MB); RenkuOS's come to ~/Library/Caches/RenkuOS/Clipboard
+#   (the last copy only). RENKU_CLIPBOARD=0 turns it off; for a test,
 #   RENKU_CLIPBOARD_PASTEBOARD is a named pasteboard to use instead of the
-#   Mac's own. (--clipboard, which used to turn on a sync over SSH, is
+#   Mac's own, RENKU_CLIPBOARD_DIR another folder for files. (--clipboard, which used to turn on a sync over SSH, is
 #   accepted and changes nothing.)
 #
 # Keyboard (with the clipboard, arm64-patch 0072):
@@ -1247,6 +1250,7 @@ fi
 if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$CLIP_PORT" ]; then
 	ENV_ARGS+=(QEMU_CLIPBOARD_PORT="$CLIP_PORT")
 	[ -z "${RENKU_CLIPBOARD_PASTEBOARD:-}" ] || ENV_ARGS+=(QEMU_CLIPBOARD_PASTEBOARD="$RENKU_CLIPBOARD_PASTEBOARD")
+	[ -z "${RENKU_CLIPBOARD_DIR:-}" ] || ENV_ARGS+=(QEMU_CLIPBOARD_DIR="$RENKU_CLIPBOARD_DIR")
 	[ "${RENKU_INPUT_SOURCE:-1}" = "1" ] || ENV_ARGS+=(QEMU_INPUT_SOURCE=0)
 fi
 

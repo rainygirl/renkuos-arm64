@@ -1,0 +1,385 @@
+From: RENKU arm64
+Subject: [PATCH] renku_clipboard: files copied go to the Mac, and come from it
+
+renku_clipboard (0065) carried text, styled text and images. Files copied
+in Tracker now go to the Mac too, and files copied in the Finder can be
+pasted in Tracker.
+
+- What Tracker copies (or cuts: the Mac takes a copy) is on the clipboard
+  as refs named after their node ("r<device>_<node>", with a mode
+  "m<device>_<node>", FSClipboard's own names). renku_clipboard sends them
+  as one item, application/x-renku-files: a tar archive of them, each under
+  its own name (/bin/tar), at most 256 MB, plus their paths as text/plain.
+- An application/x-renku-files from the Mac is unpacked into
+  ~/config/cache/renku-clipboard/<time> (the last copy only), and what is at
+  its top is put on the clipboard as Tracker's copy of it (kCopySelectionTo):
+  Tracker's Paste copies it where it is asked to.
+- `renku_clipboard --files` prints the paths of the files on the clipboard,
+  `renku_clipboard --copy-files <path>...` copies them as Tracker would (for
+  tests and scripts).
+
+The launcher's dylib does the Mac's half (tools/qemu-notch).
+
+---
+diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
+index 061bb9a8..323f413d 100644
+--- a/src/bin/renku_clipboard/renku_clipboard.cpp
++++ b/src/bin/renku_clipboard/renku_clipboard.cpp
+@@ -22,6 +22,13 @@
+  * applications paste; one copied in RenkuOS goes to the Mac as PNG, made by
+  * the PNG translator. What this set itself is not sent back.
+  *
++ * Files (0079): what Tracker copies (refs named after their node, as its
++ * FSClipboard puts them) goes to the Mac as application/x-renku-files, one
++ * tar archive of them, at most 256 MB, plus their paths as text/plain. Files
++ * copied in the Finder come the same way: unpacked into ~/config/cache/
++ * renku-clipboard (the last copy only), they are put on the clipboard as
++ * Tracker's own copy, for its Paste.
++ *
+  * The Mac's input source comes the same way, as an item of its own that
+  * older ends ignore (a message with no text and no picture changes no
+  * clipboard, on either side): application/x-renku-input-source, lines of
+@@ -57,6 +64,10 @@
+ #include <DataIO.h>
+ #include <Message.h>
+ #include <String.h>
++#include <Directory.h>
++#include <Entry.h>
++#include <FindDirectory.h>
++#include <Path.h>
+ #include <TextView.h>
+ #include <TranslationUtils.h>
+ #include <TranslatorFormats.h>
+@@ -70,7 +81,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <dirent.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/wait.h>
+ #include <syslog.h>
+ #include <unistd.h>
+@@ -84,6 +97,11 @@
+ 
+ static const int kPort = 2285;
+ static const size_t kMaxItem = 64 * 1024 * 1024;
++static const size_t kMaxFiles = 256 * 1024 * 1024;
++	// copied files, as one tar archive (application/x-renku-files)
++static const char* kFilesType = "application/x-renku-files";
++static const uint32 kTrackerCopy = 'Tcsl';
++	// Tracker's kCopySelectionTo: what Tracker's Paste does with a ref
+ static const uint32 kMsgFromMac = 'rcFm';
+ static const uint32 kMsgConnected = 'rcCn';
+ 
+@@ -219,6 +237,156 @@ bitmap_to_png(BBitmap* bitmap, std::string& png)
+ // #pragma mark - the application
+ 
+ 
++// #pragma mark - files
++
++
++/*!	Runs \a argv (a full path first) and waits for it: whether it exited 0. */
++static bool
++run(const std::vector<std::string>& args)
++{
++	std::vector<char*> argv;
++	for (size_t i = 0; i < args.size(); i++)
++		argv.push_back(const_cast<char*>(args[i].c_str()));
++	argv.push_back(NULL);
++	pid_t child = fork();
++	if (child < 0)
++		return false;
++	if (child == 0) {
++		execv(argv[0], argv.data());
++		_exit(127);
++	}
++	int status;
++	while (waitpid(child, &status, 0) < 0) {
++		if (errno != EINTR)
++			return false;
++	}
++	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
++}
++
++
++static bool
++read_file(const char* path, std::string& data, size_t limit)
++{
++	FILE* file = fopen(path, "rb");
++	if (file == NULL)
++		return false;
++	data.clear();
++	char buffer[65536];
++	size_t got;
++	bool ok = true;
++	while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0) {
++		if (data.size() + got > limit) {
++			ok = false;
++			break;
++		}
++		data.append(buffer, got);
++	}
++	fclose(file);
++	return ok;
++}
++
++
++/*!	The files Tracker copied (or cut: the Mac takes a copy), as one tar
++	archive of them, each under its own name. */
++static bool
++files_to_tar(const std::vector<BPath>& paths, std::string& tar)
++{
++	const char* out = "/tmp/renku-clipboard-out.tar";
++	std::vector<std::string> args;
++	args.push_back("/bin/tar");
++	args.push_back("-cf");
++	args.push_back(out);
++	for (size_t i = 0; i < paths.size(); i++) {
++		BPath parent;
++		if (paths[i].GetParent(&parent) != B_OK)
++			continue;
++		args.push_back("-C");
++		args.push_back(parent.Path());
++		args.push_back(paths[i].Leaf());
++	}
++	bool ok = args.size() > 3 && run(args) && read_file(out, tar, kMaxFiles);
++	unlink(out);
++	if (!ok) {
++		syslog(LOG_INFO, "renku_clipboard: the copied files did not go to "
++			"the Mac (more than %zu MB, or tar failed)", kMaxFiles >> 20);
++	}
++	return ok;
++}
++
++
++/*!	Puts \a paths on \a clip as Tracker's copy of them: a ref named after
++	each one's node, with the mode its Paste takes. */
++static void
++add_tracker_refs(BMessage* clip, const std::vector<BPath>& paths)
++{
++	for (size_t i = 0; i < paths.size(); i++) {
++		BEntry entry(paths[i].Path());
++		entry_ref ref;
++		node_ref node;
++		if (entry.GetRef(&ref) != B_OK || entry.GetNodeRef(&node) != B_OK)
++			continue;
++		char refName[64], modeName[64];
++		snprintf(refName, sizeof(refName), "r%" B_PRIdDEV "_%" B_PRIdINO,
++			node.device, node.node);
++		strlcpy(modeName, refName, sizeof(modeName));
++		modeName[0] = 'm';
++		clip->AddInt32(modeName, (int32)kTrackerCopy);
++		clip->AddRef(refName, &ref);
++	}
++}
++
++
++/*!	Unpacks files that came from the Mac into a folder of their own, in
++	~/config/cache/renku-clipboard (the last copy only), and returns what is
++	at its top. */
++static bool
++tar_to_files(const std::string& tar, std::vector<BPath>& paths)
++{
++	BPath cache;
++	if (find_directory(B_USER_CACHE_DIRECTORY, &cache) != B_OK
++		|| cache.Append("renku-clipboard") != B_OK)
++		return false;
++	std::vector<std::string> clean;
++	clean.push_back("/bin/rm");
++	clean.push_back("-rf");
++	clean.push_back(cache.Path());
++	run(clean);
++	char name[64];
++	snprintf(name, sizeof(name), "%" B_PRId64, system_time());
++	BPath folder(cache.Path(), name);
++	if (create_directory(folder.Path(), 0755) != B_OK)
++		return false;
++	BPath archive(cache.Path(), "in.tar");
++	FILE* file = fopen(archive.Path(), "wb");
++	if (file == NULL)
++		return false;
++	bool ok = fwrite(tar.data(), 1, tar.size(), file) == tar.size();
++	ok = fclose(file) == 0 && ok;
++	if (ok) {
++		std::vector<std::string> args;
++		args.push_back("/bin/tar");
++		args.push_back("-xf");
++		args.push_back(archive.Path());
++		args.push_back("-C");
++		args.push_back(folder.Path());
++		ok = run(args);
++	}
++	unlink(archive.Path());
++	if (!ok)
++		return false;
++	DIR* dir = opendir(folder.Path());
++	if (dir == NULL)
++		return false;
++	while (dirent* entry = readdir(dir)) {
++		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
++			continue;
++		paths.push_back(BPath(folder.Path(), entry->d_name));
++	}
++	closedir(dir);
++	return !paths.empty();
++}
++
++
+ class ClipboardApp : public BApplication {
+ public:
+ 								ClipboardApp();
+@@ -444,10 +612,10 @@ ClipboardApp::_ReadMessage(int socket, std::vector<Item>& items)
+ 		if (space == std::string::npos)
+ 			return false;
+ 		size_t length = strtoul(line.c_str() + space + 1, NULL, 10);
+-		if (length > kMaxItem)
+-			return false;
+ 		Item item;
+ 		item.type = line.substr(0, space);
++		if (length > (item.type == kFilesType ? kMaxFiles : kMaxItem))
++			return false;
+ 		if (!read_bytes(socket, item.data, length))
+ 			return false;
+ 		items.push_back(item);
+@@ -515,6 +683,22 @@ ClipboardApp::_SendClipboard()
+ 		clip->FindData("image/png", B_MIME_TYPE, &png, &pngSize);
+ 		hasBitmap = clip->FindMessage("image/bitmap", &bitmapArchive) == B_OK;
+ 	}
++	// files copied in Tracker: refs named after their node (FSClipboard)
++	std::vector<BPath> files;
++	if (clip != NULL) {
++		char* name;
++		type_code type;
++		int32 refCount;
++		for (int32 i = 0; clip->GetInfo(B_REF_TYPE, i, &name, &type,
++				&refCount) == B_OK; i++) {
++			entry_ref ref;
++			if (name[0] != 'r' || clip->FindRef(name, &ref) != B_OK)
++				continue;
++			BPath path(&ref);
++			if (path.InitCheck() == B_OK)
++				files.push_back(path);
++		}
++	}
+ 	if (text != NULL) {
+ 		Item item;
+ 		item.type = "text/plain";
+@@ -543,6 +727,21 @@ ClipboardApp::_SendClipboard()
+ 			items.push_back(item);
+ 		delete bitmap;
+ 	}
++	if (!files.empty()) {
++		Item item;
++		item.type = kFilesType;
++		if (files_to_tar(files, item.data)) {
++			items.push_back(item);
++			if (text == NULL) {
++				// their paths, for a paste as text
++				Item names;
++				names.type = "text/plain";
++				for (size_t i = 0; i < files.size(); i++)
++					names.data += std::string(files[i].Path()) + "\n";
++				items.push_back(names);
++			}
++		}
++	}
+ 	if (!items.empty() && _Send(items))
+ 		fSentCount = count;
+ }
+@@ -555,6 +754,7 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ 	std::string runs;
+ 	std::string rtf;
+ 	std::string png;
++	std::string tar;
+ 	const char* type;
+ 	for (int32 i = 0; message->FindString("type", i, &type) == B_OK; i++) {
+ 		const void* data;
+@@ -567,6 +767,8 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ 			rtf.assign((const char*)data, size);
+ 		else if (strcmp(type, "image/png") == 0)
+ 			png.assign((const char*)data, size);
++		else if (strcmp(type, kFilesType) == 0)
++			tar.assign((const char*)data, size);
+ 		else if (strcmp(type, kInputSourceType) == 0)
+ 			_SetInputSource(std::string((const char*)data, size));
+ 	}
+@@ -588,7 +790,11 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ 			hasBitmap = true;
+ 		delete bitmap;
+ 	}
+-	if (text.empty() && png.empty())
++	std::vector<BPath> files;
++	if (!tar.empty() && !tar_to_files(tar, files))
++		syslog(LOG_INFO, "renku_clipboard: the Mac's copied files could not "
++			"be unpacked");
++	if (text.empty() && png.empty() && files.empty())
+ 		return;
+ 
+ 	if (!be_clipboard->Lock())
+@@ -606,6 +812,8 @@ ClipboardApp::_SetClipboard(BMessage* message)
+ 		clip->AddData("image/png", B_MIME_TYPE, png.data(), png.size());
+ 	if (hasBitmap)
+ 		clip->AddMessage("image/bitmap", &bitmapArchive);
++	// files: as Tracker puts them, to be copied by its Paste
++	add_tracker_refs(clip, files);
+ 	be_clipboard->Commit();
+ 	fSetCount = be_clipboard->SystemCount();
+ 	be_clipboard->Unlock();
+@@ -746,14 +954,37 @@ ClipboardApp::_SetInputSource(const std::string& lines)
+ 
+ 
+ static int
+-command_line(const char* command)
++command_line(const char* command, int count = 0, char** paths = NULL)
+ {
+ 	// (no BApplication: the one that serves is single-launch, and its
+ 	// signature is in this file's resources)
+ 	BClipboard clipboard("system");
+ 	if (!clipboard.Lock())
+ 		return 1;
+-	if (strcmp(command, "--paste") == 0) {
++	if (strcmp(command, "--files") == 0) {
++		// the paths of the files on the clipboard (Tracker's refs)
++		char* name;
++		type_code type;
++		int32 refCount;
++		for (int32 i = 0; clipboard.Data()->GetInfo(B_REF_TYPE, i, &name,
++				&type, &refCount) == B_OK; i++) {
++			entry_ref ref;
++			if (name[0] == 'r'
++				&& clipboard.Data()->FindRef(name, &ref) == B_OK) {
++				BPath path(&ref);
++				if (path.InitCheck() == B_OK)
++					printf("%s\n", path.Path());
++			}
++		}
++	} else if (strcmp(command, "--copy-files") == 0) {
++		// what Tracker's Copy does with them
++		std::vector<BPath> files;
++		for (int i = 0; i < count; i++)
++			files.push_back(BPath(paths[i], NULL, true));
++		clipboard.Clear();
++		add_tracker_refs(clipboard.Data(), files);
++		clipboard.Commit();
++	} else if (strcmp(command, "--paste") == 0) {
+ 		const void* text;
+ 		ssize_t size;
+ 		if (clipboard.Data()->FindData("text/plain", B_MIME_TYPE, &text,
+@@ -779,10 +1010,14 @@ int
+ main(int argc, char** argv)
+ {
+ 	if (argc == 2 && (strcmp(argv[1], "--copy") == 0
+-			|| strcmp(argv[1], "--paste") == 0))
++			|| strcmp(argv[1], "--paste") == 0
++			|| strcmp(argv[1], "--files") == 0))
+ 		return command_line(argv[1]);
++	if (argc > 2 && strcmp(argv[1], "--copy-files") == 0)
++		return command_line(argv[1], argc - 2, argv + 2);
+ 	if (argc > 1) {
+-		fprintf(stderr, "usage: %s [--copy | --paste]\n", argv[0]);
++		fprintf(stderr, "usage: %s [--copy | --paste | --files"
++			" | --copy-files <path>...]\n", argv[0]);
+ 		return 1;
+ 	}
+ 

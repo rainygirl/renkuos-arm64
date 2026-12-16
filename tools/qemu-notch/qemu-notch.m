@@ -966,6 +966,103 @@ static NSInteger gClipSet = -1;            // on gClipQueue only
 static CFAbsoluteTime gClipTriedAt;        // on gClipQueue only
 static dispatch_source_t gClipTimer;
 static const size_t kClipMax = 64 * 1024 * 1024;
+static const size_t kClipFilesMax = 256 * 1024 * 1024;
+static NSString* const kClipFilesType = @"application/x-renku-files";
+
+// --- files on the clipboard (arm64-patch 0079) --------------------------------
+// Files copied in the Finder go to RenkuOS as one tar archive of them,
+// application/x-renku-files, at most 256 MB in all; RenkuOS puts them on its
+// clipboard as Tracker's own copy. Files copied in Tracker come the same way,
+// unpacked into a folder of their own (QEMU_CLIPBOARD_DIR, or ~/Library/
+// Caches/RenkuOS/Clipboard: the last copy only), whose files the pasteboard
+// then holds, for the Finder's Paste.
+static unsigned long long ClipSize(NSURL* url) {
+    NSNumber* directory = nil;
+    [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+    if (!directory.boolValue) {
+        NSNumber* size = nil;
+        [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        return size.unsignedLongLongValue;
+    }
+    unsigned long long total = 0;
+    NSDirectoryEnumerator* walk = [NSFileManager.defaultManager enumeratorAtURL:url
+        includingPropertiesForKeys:@[ NSURLFileSizeKey ] options:0 errorHandler:nil];
+    for (NSURL* file in walk) {
+        NSNumber* size = nil;
+        [file getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        total += size.unsignedLongLongValue;
+        if (total > kClipFilesMax)
+            break;
+    }
+    return total;
+}
+
+static NSData* ClipTar(NSArray<NSURL*>* urls) {
+    NSMutableArray<NSString*>* arguments = [NSMutableArray arrayWithObjects:@"-cf", @"-", nil];
+    unsigned long long total = 0;
+    for (NSURL* url in urls) {
+        total += ClipSize(url);
+        if (total > kClipFilesMax) {
+            NSLog(@"qemu-notch: the copied files are more than %zu MB, RenkuOS gets their names only",
+                  kClipFilesMax >> 20);
+            return nil;
+        }
+        [arguments addObjectsFromArray:@[ @"-C", url.URLByDeletingLastPathComponent.path,
+                                          url.lastPathComponent ]];
+    }
+    NSTask* task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tar"];
+    task.arguments = arguments;
+    // no ._ files for the Finder's metadata
+    NSMutableDictionary* environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    environment[@"COPYFILE_DISABLE"] = @"1";
+    task.environment = environment;
+    NSPipe* pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    if (![task launchAndReturnError:nil])
+        return nil;
+    NSData* data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [task waitUntilExit];
+    return task.terminationStatus == 0 && data.length <= kClipFilesMax ? data : nil;
+}
+
+static NSURL* ClipFolder(void) {
+    const char* set = getenv("QEMU_CLIPBOARD_DIR");
+    if (set != NULL && *set)
+        return [NSURL fileURLWithPath:@(set) isDirectory:YES];
+    NSURL* caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+                                                         inDomains:NSUserDomainMask].firstObject;
+    return [caches URLByAppendingPathComponent:@"RenkuOS/Clipboard" isDirectory:YES];
+}
+
+static NSArray<NSURL*>* ClipUntar(NSData* tar) {
+    NSFileManager* files = NSFileManager.defaultManager;
+    NSURL* top = ClipFolder();
+    [files removeItemAtURL:top error:nil];
+    NSURL* folder = [top URLByAppendingPathComponent:
+                         [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000]
+                                         isDirectory:YES];
+    if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil])
+        return nil;
+    NSTask* task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tar"];
+    // (bsdtar takes no "..", and no absolute path, from an archive)
+    task.arguments = @[ @"-xf", @"-", @"-C", folder.path ];
+    NSPipe* pipe = [NSPipe pipe];
+    task.standardInput = pipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    if (![task launchAndReturnError:nil])
+        return nil;
+    [pipe.fileHandleForWriting writeData:tar error:nil];
+    [pipe.fileHandleForWriting closeFile];
+    [task waitUntilExit];
+    if (task.terminationStatus != 0)
+        return nil;
+    NSArray<NSURL*>* placed = [files contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil
+                                                      options:0 error:nil];
+    return placed.count > 0 ? placed : nil;
+}
 
 static BOOL ClipSendAll(int fd, const void* data, size_t length) {
     const char* bytes = data;
@@ -994,9 +1091,21 @@ static NSArray<NSArray*>* ClipItems(void) {
     NSMutableArray<NSArray*>* items = [NSMutableArray array];
     NSPasteboard* board = gClipBoard;
     NSArray<NSPasteboardType>* types = board.types;
-    // files copied in the Finder: their names and icons are not the point
-    if ([types containsObject:NSPasteboardTypeFileURL])
+    // files copied in the Finder: the files themselves, and their names
+    if ([types containsObject:NSPasteboardTypeFileURL]) {
+        NSArray<NSURL*>* urls = [board readObjectsForClasses:@[ NSURL.class ]
+                                                     options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
+        if (urls.count == 0)
+            return items;
+        NSData* tar = ClipTar(urls);
+        if (tar != nil)
+            [items addObject:@[ kClipFilesType, tar ]];
+        NSMutableString* names = [NSMutableString string];
+        for (NSURL* url in urls)
+            [names appendFormat:@"%@\n", url.lastPathComponent];
+        [items addObject:@[ @"text/plain", [names dataUsingEncoding:NSUTF8StringEncoding] ]];
         return items;
+    }
     NSString* text = [board stringForType:NSPasteboardTypeString];
     if (text != nil) {
         [items addObject:@[ @"text/plain", [text dataUsingEncoding:NSUTF8StringEncoding] ]];
@@ -1044,9 +1153,21 @@ static void ClipSet(NSDictionary<NSString*, NSData*>* items) {    // on gClipQue
         NSData* text = items[@"text/plain"];
         NSData* rtf = items[@"text/rtf"];
         NSData* png = items[@"image/png"];
+        NSData* tar = items[kClipFilesType];
+        NSArray<NSURL*>* files = tar != nil ? ClipUntar(tar) : nil;
+        if (tar != nil && files == nil)
+            NSLog(@"qemu-notch: RenkuOS's copied files could not be unpacked");
+        NSPasteboard* board = gClipBoard;
+        if (files != nil) {
+            // the files alone: their paths in RenkuOS mean nothing here
+            [board clearContents];
+            [board writeObjects:files];
+            gClipSet = board.changeCount;
+            gClipSeen = gClipSet;
+            return;
+        }
         if (text == nil && png == nil)
             return;
-        NSPasteboard* board = gClipBoard;
         [board clearContents];
         if (text != nil) {
             NSString* string = [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding];
@@ -1102,7 +1223,7 @@ static void ClipRead(int fd) {             // a thread of its own
             }
             *space = 0;
             size_t length = strtoul(space + 1, NULL, 10);
-            if (length > kClipMax) {
+            if (length > (strcmp(line, kClipFilesType.UTF8String) == 0 ? kClipFilesMax : kClipMax)) {
                 ok = NO;
                 break;
             }
