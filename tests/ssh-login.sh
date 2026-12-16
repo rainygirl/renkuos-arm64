@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # SSH into the guest with a test's own key, put in through the share.
 # Sourced by tests/desktop-e2e.sh and tests/window-e2e.sh; not run on its own.
 #
