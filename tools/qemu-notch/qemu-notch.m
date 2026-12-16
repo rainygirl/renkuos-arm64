@@ -1484,6 +1484,13 @@ static void SetUpClipboard(void) {
 // its windows itself; the Mac's follow. Files dropped on one go where it
 // shows (renku_drop, as in the window). Leaving seamless puts QEMU's window
 // back. QEMU_SEAMLESS=1 enters it once renku_windows first answers.
+//
+// Where other RenkuOS windows cover part of one, the screen shows theirs
+// there, but on the Mac a Mac window may be between them, one may be moved,
+// and Mission Control shows it whole. renku_windows (0095) marks such a
+// window "covered" and, asked "pixels <token>", has it drawn whole, as a
+// PNG of its contents; that covers the part of it others cover here, while
+// the guest still says it is covered (QEMU_SEAMLESS_PIXELS=0: not asked).
 static int gSeamPort;
 static const char* gSeamQMPPath;
 static BOOL gSeamSwap;
@@ -1506,6 +1513,13 @@ static int (*gPixmanWidth)(void*), (*gPixmanHeight)(void*), (*gPixmanStride)(voi
 static void* (*gPixmanRef)(void*);
 static int (*gPixmanUnref)(void*);
 static IMP gSetNeedsDisplayInRect;
+// a covered window's own pixels (0095), main thread
+static BOOL gSeamPixelsOff;                // QEMU_SEAMLESS_PIXELS=0
+static BOOL gSeamPixels;                   // renku_windows marks covered windows
+static BOOL gSeamPixelsDead;               // ... but answers no "pixels"
+static int gSeamPixelsMisses;              // answers that did not come, in a row
+static const CFAbsoluteTime kSeamPixelsInterval = 0.2;  // per window, at most
+static const CFAbsoluteTime kSeamPixelsPatience = 10;   // for an answer
 
 static void SeamApply(NSArray* windows, int screenW, int screenH);
 static void SeamEnter(void);
@@ -1648,6 +1662,18 @@ static void SeamKey(unsigned short key, BOOL down) {
 @interface QNSeamWindow : NSWindow
 @property int32_t token;
 @property CGRect guestBounds;            // tab and border included
+@property CGRect guestContent;           // the contents only
+// its own pixels where other RenkuOS windows cover it (0095)
+@property BOOL covered;                  // as renku_windows says
+@property (strong) NSArray<NSValue*>* coverRects;   // what is in front, guest pixels
+@property (strong) id pixels;            // CGImageRef, the last "pixels" answer
+@property (strong) CALayer* pixelsLayer;
+@property BOOL pixelsAsked;              // an answer is due
+@property BOOL pixelsWanted;             // it changed since it was asked
+@property BOOL pixelsTimer;              // a later ask is on its way
+@property BOOL pixelsOff;                // "unsupported": not asked again
+@property int pixelsBusy;                // "busy" answers in a row
+@property CFAbsoluteTime pixelsAskedAt;
 @end
 @implementation QNSeamWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
@@ -1845,7 +1871,32 @@ static void SeamPaint(void) {
     gPixmanUnref(image);
 }
 
+static void SeamWantPixels(QNSeamWindow* window);
+
+// Whether what changed at \a guest may be the window's own: a part of its
+// contents that is not under a window in front of it.
+static BOOL SeamChangedOwn(QNSeamWindow* window, CGRect guest) {
+    if (CGRectIsInfinite(guest))
+        return YES;
+    CGRect hit = CGRectIntersection(guest, window.guestContent);
+    if (CGRectIsEmpty(hit))
+        return NO;
+    for (NSValue* front in window.coverRects) {
+        if (CGRectContainsRect(front.rectValue, hit))
+            return NO;              // a window in front of it changed
+    }
+    return YES;
+}
+
 static void SeamInvalidate(CGRect guest) {
+    // A covered window's own pixels are asked again when what shows of it
+    // changes: the window drew (and may have drawn under the others too).
+    if (gSeamPixels && !gSeamPixelsOff && !gSeamPixelsDead) {
+        for (QNSeamWindow* window in gSeamWindows.allValues) {
+            if (window.covered && !window.pixelsOff && SeamChangedOwn(window, guest))
+                SeamWantPixels(window);
+        }
+    }
     gSeamDirty = CGRectUnion(gSeamDirty, guest);
     if (gSeamPaintPending)
         return;
@@ -1948,6 +1999,218 @@ static void SeamIconArrived(NSString* signature, NSData* png) {
     gSeamIcons[signature] = image ?: [NSNull null];
     if ([signature isEqual:gSeamFrontApp])
         SeamShowIdentity();
+}
+
+// --- a covered window's own pixels (arm64-patch 0095) -----------------------
+// A window renku_windows marks covered is asked for its pixels ("pixels
+// <token>") when what shows of it changes, five times a second at most, one
+// question at a time; the answer, a PNG of its contents, is shown over the
+// parts windows in front of it cover in the guest (a layer of its own,
+// masked to them), until it is not covered any more. The rest still comes
+// from the guest's screen, as it changes. A PNG of another size than the
+// contents now (it was resized) is not shown. "unsupported" (a BDirectWindow)
+// stops the asking for that window; a renku_windows that does not answer at
+// all, for that connection.
+
+// Shows the window's last pixels where it is covered, or nothing.
+static void SeamShowPixels(QNSeamWindow* window) {
+    CGImageRef image = (__bridge CGImageRef)window.pixels;
+    CGRect content = window.guestContent;
+    CGRect bounds = window.guestBounds;
+    NSSize size = window.contentView.bounds.size;
+    BOOL show = gSeamOn && window.covered && image != NULL && bounds.size.width > 0
+        && bounds.size.height > 0 && window.coverRects.count > 0
+        && CGImageGetWidth(image) == (size_t)content.size.width
+        && CGImageGetHeight(image) == (size_t)content.size.height;
+    CALayer* layer = window.pixelsLayer;
+    if (!show && layer == nil)
+        return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!show) {
+        layer.hidden = YES;
+        layer.contents = nil;
+    } else {
+        if (layer == nil) {
+            layer = [CALayer layer];
+            layer.contentsGravity = kCAGravityResize;
+            layer.magnificationFilter = kCAFilterNearest;
+            layer.mask = [CAShapeLayer layer];
+            [window.contentView.layer addSublayer:layer];
+            window.pixelsLayer = layer;
+        }
+        // (layers' origin is their bottom left)
+        double fx = size.width / bounds.size.width, fy = size.height / bounds.size.height;
+        CGRect frame = CGRectMake((content.origin.x - bounds.origin.x) * fx,
+            (CGRectGetMaxY(bounds) - CGRectGetMaxY(content)) * fy,
+            content.size.width * fx, content.size.height * fy);
+        layer.frame = frame;
+        CGMutablePathRef path = CGPathCreateMutable();
+        for (NSValue* value in window.coverRects) {
+            CGRect r = CGRectIntersection(value.rectValue, content);
+            if (CGRectIsEmpty(r))
+                continue;
+            CGPathAddRect(path, NULL, CGRectMake((r.origin.x - content.origin.x) * fx,
+                (CGRectGetMaxY(content) - CGRectGetMaxY(r)) * fy,
+                r.size.width * fx, r.size.height * fy));
+        }
+        CAShapeLayer* mask = (CAShapeLayer*)layer.mask;
+        mask.frame = CGRectMake(0, 0, frame.size.width, frame.size.height);
+        mask.path = path;
+        CGPathRelease(path);
+        layer.contents = (__bridge id)image;
+        layer.hidden = NO;
+    }
+    [CATransaction commit];
+}
+
+static void SeamAskPixels(QNSeamWindow* window) {
+    window.pixelsWanted = NO;
+    window.pixelsAsked = YES;
+    CFAbsoluteTime at = CFAbsoluteTimeGetCurrent();
+    window.pixelsAskedAt = at;
+    SeamSendLine([NSString stringWithFormat:@"pixels %d\n", window.token]);
+    // an answer that does not come (a renku_windows from before 0095 says
+    // nothing to what it does not know; a connection that ended)
+    __weak QNSeamWindow* weak = window;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSeamPixelsPatience * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            QNSeamWindow* late = weak;
+            if (late == nil || !late.pixelsAsked || late.pixelsAskedAt != at)
+                return;
+            late.pixelsAsked = NO;
+            if (++gSeamPixelsMisses >= 3) {
+                gSeamPixelsDead = YES;
+                fprintf(stderr, "qemu-notch: renku_windows answers no \"pixels\"\n");
+                return;
+            }
+            if (late.pixelsWanted)
+                SeamWantPixels(late);
+        });
+}
+
+static void SeamWantPixels(QNSeamWindow* window) {
+    if (!gSeamOn || !gSeamPixels || gSeamPixelsOff || gSeamPixelsDead || window.pixelsOff
+            || !window.covered || gSeamWindows[@(window.token)] != window)
+        return;
+    window.pixelsWanted = YES;
+    if (window.pixelsAsked || window.pixelsTimer)
+        return;             // asked again once that is done
+    CFAbsoluteTime wait = window.pixelsAskedAt + kSeamPixelsInterval - CFAbsoluteTimeGetCurrent();
+    if (wait <= 0) {
+        SeamAskPixels(window);
+        return;
+    }
+    window.pixelsTimer = YES;
+    __weak QNSeamWindow* weak = window;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            QNSeamWindow* later = weak;
+            if (later == nil)
+                return;
+            later.pixelsTimer = NO;
+            if (later.pixelsWanted)
+                SeamWantPixels(later);
+        });
+}
+
+// renku_windows' answer (\a image: +1, decoded on SeamRead's thread, or NULL)
+static void SeamPixelsArrived(int32_t token, NSString* status, CGImageRef image) {
+    gSeamPixelsMisses = 0;
+    QNSeamWindow* window = (QNSeamWindow*)gSeamWindows[@(token)];
+    if (window == nil) {
+        if (image != NULL)
+            CGImageRelease(image);
+        return;
+    }
+    window.pixelsAsked = NO;
+    if ([status isEqual:@"ok"] && image != NULL) {
+        window.pixelsBusy = 0;
+        if (window.covered) {
+            window.pixels = (__bridge_transfer id)image;
+            image = NULL;
+            SeamShowPixels(window);
+        }
+    } else if ([status isEqual:@"unsupported"]) {
+        window.pixelsOff = YES;
+        window.pixels = nil;
+        SeamShowPixels(window);
+    } else if ([status isEqual:@"busy"] && window.pixels == nil && ++window.pixelsBusy < 3) {
+        window.pixelsWanted = YES;      // none yet: once more, a little later
+    }
+    if (image != NULL)
+        CGImageRelease(image);
+    if (window.pixelsWanted)
+        SeamWantPixels(window);
+}
+
+// A new connection, or none: no answer is due, and its renku_windows may
+// answer what the last did not.
+static void SeamPixelsReset(void) {
+    gSeamPixels = NO;
+    gSeamPixelsDead = NO;
+    gSeamPixelsMisses = 0;
+    for (QNSeamWindow* window in gSeamWindows.allValues) {
+        window.pixelsAsked = NO;
+        window.pixelsOff = NO;
+        window.pixelsBusy = 0;
+    }
+}
+
+// SeamRead's thread: the PNG's pixels as they are (no color matching: they
+// are the guest's sRGB bytes, as the screen's are), +1.
+static CGImageRef SeamDecodePixels(NSData* png) {
+    if (png.length == 0)
+        return NULL;
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithData:png];
+    if (rep == nil || rep.pixelsWide <= 0 || rep.pixelsHigh <= 0)
+        return NULL;
+    static CGColorSpaceRef space;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+    size_t w = rep.pixelsWide, h = rep.pixelsHigh, row = rep.bytesPerRow;
+    NSBitmapFormat format = rep.bitmapFormat;
+    BOOL plain = !rep.isPlanar && rep.bitsPerSample == 8 && rep.bitmapData != NULL
+        && (format & (NSBitmapFormatFloatingPointSamples | NSBitmapFormatSixteenBitLittleEndian
+            | NSBitmapFormatThirtyTwoBitLittleEndian | NSBitmapFormatSixteenBitBigEndian
+            | NSBitmapFormatThirtyTwoBitBigEndian)) == 0
+        && row >= w * (size_t)(rep.bitsPerPixel / 8);
+    CGImageAlphaInfo alpha = kCGImageAlphaNone;
+    if (plain && rep.samplesPerPixel == 3 && rep.bitsPerPixel == 24)
+        alpha = kCGImageAlphaNone;
+    else if (plain && rep.samplesPerPixel == 3 && rep.bitsPerPixel == 32)
+        alpha = (format & NSBitmapFormatAlphaFirst) ? kCGImageAlphaNoneSkipFirst
+            : kCGImageAlphaNoneSkipLast;
+    else if (plain && rep.samplesPerPixel == 4 && rep.bitsPerPixel == 32) {
+        BOOL first = (format & NSBitmapFormatAlphaFirst) != 0;
+        alpha = (format & NSBitmapFormatAlphaNonpremultiplied)
+            ? (first ? kCGImageAlphaFirst : kCGImageAlphaLast)
+            : (first ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaPremultipliedLast);
+    } else
+        plain = NO;
+    if (plain) {
+        CFDataRef data = CFDataCreate(NULL, rep.bitmapData, row * h);
+        CGDataProviderRef provider = data != NULL ? CGDataProviderCreateWithCFData(data) : NULL;
+        if (data != NULL)
+            CFRelease(data);
+        if (provider == NULL)
+            return NULL;
+        CGImageRef image = CGImageCreate(w, h, 8, rep.bitsPerPixel, row, space,
+            (CGBitmapInfo)alpha | kCGBitmapByteOrderDefault, provider, NULL, NO,
+            kCGRenderingIntentDefault);
+        CGDataProviderRelease(provider);
+        return image;
+    }
+    // any other layout: drawn into one of the screen's
+    CGImageRef source = rep.CGImage;
+    CGContextRef context = source != NULL ? CGBitmapContextCreate(NULL, w, h, 8, 0, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst) : NULL;
+    if (context == NULL)
+        return NULL;
+    CGContextDrawImage(context, CGRectMake(0, 0, w, h), source);
+    CGImageRef image = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    return image;
 }
 
 // --- dragging files out (arm64-patch 0081) ----------------------------------
@@ -2394,7 +2657,7 @@ static void SetUpDockMenu(void) {
 
 // What renku_windows said: the windows, the frontmost first, each
 // @[token, focus, frame (CGRect, guest pixels), @[decorator rects],
-//   signature, application, title, minimized].
+//   signature, application, title, minimized, covered (1, 0; -1: not said)].
 static void SeamApply(NSArray* windows, int screenW, int screenH) {
     gSeamScreenW = screenW;
     gSeamScreenH = screenH;
@@ -2412,6 +2675,12 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
     QNSeamWindow* focus = nil;
     BOOL active = NSApp.isActive;
     NSString* frontApp = nil;
+    // (renku_windows from 0095 on says which are covered, and answers "pixels")
+    BOOL pixels = NO;
+    for (NSArray* entry in windows)
+        pixels |= entry.count > 8 && [entry[8] intValue] >= 0;
+    gSeamPixels = pixels && !gSeamPixelsOff;
+    NSMutableArray<NSValue*>* inFront = [NSMutableArray array];
     for (NSArray* entry in windows) {
         if ([entry[7] boolValue])
             continue;                       // minimized: the Dock menu's
@@ -2421,6 +2690,20 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
         for (NSValue* rect in entry[3])
             bounds = CGRectUnion(bounds, rect.rectValue);
         QNSeamWindow* window = SeamWindowFor(token);
+        // what the windows in front of it cover of it
+        NSMutableArray<NSValue*>* cover = [NSMutableArray array];
+        for (NSValue* rect in inFront) {
+            if (CGRectIntersectsRect(rect.rectValue, frame))
+                [cover addObject:rect];
+        }
+        [inFront addObject:[NSValue valueWithRect:frame]];
+        [inFront addObjectsFromArray:entry[3]];
+        BOOL covered = gSeamPixels && entry.count > 8 && [entry[8] intValue] == 1;
+        if (!covered)
+            window.pixels = nil;            // seen whole again
+        window.covered = covered;
+        window.coverRects = cover;
+        window.guestContent = frame;
         [seen addObject:@(token)];
         BOOL moved = !CGRectEqualToRect(window.guestBounds, bounds);
         window.guestBounds = bounds;
@@ -2447,6 +2730,7 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
             window.contentView.layer.mask = mask;
             [window invalidateShadow];
         }
+        SeamShowPixels(window);
         if (![window.title isEqual:entry[6]]) {
             window.title = entry[6];
             [NSApp changeWindowsItem:window title:entry[6] filename:NO];
@@ -2484,6 +2768,7 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
 
 // --- renku_windows' connection
 static void SeamRead(int fd) {             // a thread of its own
+    dispatch_async(dispatch_get_main_queue(), ^{ SeamPixelsReset(); });
     FILE* in = fdopen(dup(fd), "r");
     char* line = NULL;
     size_t capacity = 0;
@@ -2496,6 +2781,35 @@ static void SeamRead(int fd) {             // a thread of its own
                 break;
             NSString* name = @(signature);
             dispatch_async(dispatch_get_main_queue(), ^{ SeamIconArrived(name, png); });
+            continue;
+        }
+        int pixelsToken;
+        size_t pixelsLength;
+        char pixelsStatus[16];
+        if (sscanf(line, "pixels %d %zu %15s", &pixelsToken, &pixelsLength, pixelsStatus) == 3) {
+            // (0095) a covered window's contents, a PNG; one too large is
+            // read past
+            const size_t most = 128u << 20;
+            NSMutableData* png = [NSMutableData dataWithLength:pixelsLength <= most ? pixelsLength : 0];
+            BOOL whole = YES;
+            if (pixelsLength > most) {
+                char skip[65536];
+                for (size_t left = pixelsLength; left > 0 && whole;) {
+                    size_t chunk = left < sizeof(skip) ? left : sizeof(skip);
+                    whole = fread(skip, 1, chunk, in) == chunk;
+                    left -= chunk;
+                }
+            } else if (pixelsLength > 0)
+                whole = fread(png.mutableBytes, 1, pixelsLength, in) == pixelsLength;
+            if (!whole)
+                break;
+            CGImageRef image = NULL;
+            @autoreleasepool {
+                image = SeamDecodePixels(png);
+            }
+            NSString* status = @(pixelsStatus);
+            int32_t token = pixelsToken;
+            dispatch_async(dispatch_get_main_queue(), ^{ SeamPixelsArrived(token, status, image); });
             continue;
         }
         int count, screenW, screenH;
@@ -2555,6 +2869,7 @@ static void SeamRead(int fd) {             // a thread of its own
                 continue;
             // then, after tabs: signature, application, title
             NSString* app = @"", *name = @"", *title = @"";
+            int covered = -1;               // (0095) other windows cover it
             char* tab = strchr(next, '\t');
             if (tab != NULL) {
                 NSArray* fields = [[[NSString stringWithUTF8String:tab + 1]
@@ -2565,16 +2880,19 @@ static void SeamRead(int fd) {             // a thread of its own
                     name = fields[1];
                     title = fields[2];
                 }
+                if (fields.count >= 4)
+                    covered = [fields[3] isEqual:@"1"] ? 1 : 0;
             }
             [windows addObject:@[@(token), @((focus & 1) != 0),
                 [NSValue valueWithRect:NSMakeRect(l, t, r - l + 1, b - t + 1)], rects,
-                app ?: @"", name ?: @"", title ?: @"", @((focus & 2) != 0)]];
+                app ?: @"", name ?: @"", title ?: @"", @((focus & 2) != 0), @(covered)]];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ SeamApply(windows, screenW, screenH); });
     }
     free(line);
     if (in != NULL)
         fclose(in);
+    dispatch_async(dispatch_get_main_queue(), ^{ SeamPixelsReset(); });
     dispatch_async(gSeamQueue, ^{
         if (gSeamFd == fd) {
             close(gSeamFd);
@@ -2790,6 +3108,8 @@ static void SetUpSeamless(void) {
     gSeamSwap = swap != NULL && strcmp(swap, "1") == 0;
     const char* start = getenv("QEMU_SEAMLESS");
     gSeamWanted = start != NULL && strcmp(start, "1") == 0;
+    const char* pixels = getenv("QEMU_SEAMLESS_PIXELS");
+    gSeamPixelsOff = pixels != NULL && strcmp(pixels, "0") == 0;
     gSeamQueue = dispatch_queue_create("qemu-notch seamless", DISPATCH_QUEUE_SERIAL);
     gSeamQMPQueue = dispatch_queue_create("qemu-notch seamless qmp", DISPATCH_QUEUE_SERIAL);
     static dispatch_source_t timer;
@@ -2846,6 +3166,9 @@ static void SetUpSeamless(void) {
 //                            points (bottom left origin), then the guest's
 //                            pixels (top left)
 //   picture <token> <ppm>    what that window shows, as a PPM (P6) file
+//                            (its own pixels where it is covered included)
+//   pixels <token>           "ok <covered 0|1> <shown 0|1> <PNG WxH or
+//                            none>": what is known of its own pixels (0095)
 //   dock                     "ok <signature in front> <icon WxH or none>",
 //                            then a line a Dock menu item: "<tag> <indent>
 //                            <state> <title>" (seamless only)
@@ -2968,6 +3291,23 @@ static NSString* TestCommand(NSString* line) {
         if (context == NULL)
             return @"no context";
         CGContextDrawImage(context, CGRectMake(0, 0, w, h), picture);
+        // and the window's own pixels over what is covered (0095)
+        CALayer* own = window.pixelsLayer;
+        NSSize size = window.contentView.bounds.size;
+        if (own != nil && !own.hidden && own.contents != nil && size.width > 0 && size.height > 0) {
+            double px = w / size.width, py = h / size.height;
+            CGContextSaveGState(context);
+            CGContextScaleCTM(context, px, py);
+            CGContextTranslateCTM(context, own.frame.origin.x, own.frame.origin.y);
+            CGPathRef path = ((CAShapeLayer*)own.mask).path;
+            if (path != NULL) {
+                CGContextAddPath(context, path);
+                CGContextClip(context);
+            }
+            CGContextDrawImage(context, CGRectMake(0, 0, own.frame.size.width, own.frame.size.height),
+                (__bridge CGImageRef)own.contents);
+            CGContextRestoreGState(context);
+        }
         CGContextRelease(context);
         NSMutableData* ppm = [[[NSString stringWithFormat:@"P6\n%zu %zu\n255\n", w, h]
             dataUsingEncoding:NSASCIIStringEncoding] mutableCopy];
@@ -2976,6 +3316,16 @@ static NSString* TestCommand(NSString* line) {
             [ppm appendBytes:pixel + i * 4 length:3];
         return [ppm writeToFile:words[2] atomically:YES]
             ? [NSString stringWithFormat:@"ok %zux%zu", w, h] : @"no";
+    }
+    if ([command isEqual:@"pixels"] && words.count >= 2) {
+        QNSeamWindow* window = (QNSeamWindow*)gSeamWindows[@(words[1].intValue)];
+        if (window == nil)
+            return @"no such window";
+        CGImageRef image = (__bridge CGImageRef)window.pixels;
+        return [NSString stringWithFormat:@"ok %d %d %@", window.covered ? 1 : 0,
+            window.pixelsLayer != nil && !window.pixelsLayer.hidden ? 1 : 0,
+            image != NULL ? [NSString stringWithFormat:@"%zux%zu", CGImageGetWidth(image),
+                CGImageGetHeight(image)] : @"none"];
     }
     if ([command isEqual:@"click"] && words.count >= 3 && gSeamScreenW > 1) {
         [NSApp activateIgnoringOtherApps:YES];     // as a click on a Mac window does

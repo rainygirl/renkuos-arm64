@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0094
+### Beyond audio: 0005-0095
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -158,6 +158,7 @@ in the image rather than worked around in it:
 | `0092-airos-memory` | Memory given back, from air/OS (MIT): empty slabs left by a burst go back over time, runtime_loader frees its large symbol caches after relocating, app_server returns freed bitmap pages and gives big bitmaps no growth reservation, and free memory is read from the page counters. |
 | `0093-airos-hardening` | User land hardening, from air/OS (MIT): non-executable stacks, RELRO and BIND_NOW for what this tree builds, RELRO made read-only after relocation (also in prebuilt packages that carry it), the stack canary's first byte zero, symlink expansion bounded, `_FORTIFY_SOURCE` headers (unused unless a program asks), and the key store (SMB passwords, 0088) private: 0700/0600, no symlinks, a damaged database kept rather than wiped. |
 | `0094-follow-mac-appearance` | renku_windows (0067) takes "appearance dark\|light" from the Mac and switches dark mode (0090) to match: the qemu-notch dylib sends it on connecting and when the Mac's appearance changes. `RENKU_FOLLOW_MAC_APPEARANCE=0` turns it off. |
+| `0095-seamless-window-pixels` | In seamless mode, a window another covers in RenkuOS shows its own pixels there on the Mac: app_server's window capture from air/OS (MIT; 0fec0a7d2b, 5da6c97a3b, fixes from 5a13342fa6 and 310947c190) redraws a covered window offscreen; renku_windows marks covered windows (a fourth field) and answers `pixels <token>` with a PNG of the contents, which the dylib asks for when what shows of the window changes (five times a second at most, one at a time) and lays over the covered parts. Left out: air/OS's green "being captured" tab. After a capture only what was due on screen is drawn again, so the Mac's asking does not keep itself going. `RENKU_SEAMLESS_PIXELS=0` turns it off. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

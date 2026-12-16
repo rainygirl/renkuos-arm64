@@ -17,6 +17,7 @@
 #     and the Mac's key window follows; the Mac's menu bar shows the
 #     front window's menus, and an item chosen there is chosen in RenkuOS
 #     (0080); files dragged out of one are fetched for the Finder (0081);
+#     a window another covers in RenkuOS shows its own pixels there (0095);
 #     with two displays RenkuOS's screen spans both; leaving
 #     seamless puts QEMU's window back;
 #   - closing the window saves the session, and the next start picks it up;
@@ -534,7 +535,11 @@ section "dragging out (0081)"
 # Mac's drag would drop is fetched from RenkuOS and unpacked
 if guest 'grep -q "drag-test" /bin/renku_windows' 2>/dev/null; then
 	guest 'mkdir -p /boot/home/drag-out && echo "renku drag out" > /boot/home/drag-out/note.txt' || true
-	guest 'cp /bin/renku_windows /tmp/renku-drag-test && /tmp/renku-drag-test --drag-test /boot/home/drag-out >/dev/null 2>&1 &' || true
+	# (only the test program in the background, its output away from ssh's:
+	# "cp && program &" puts the whole list there, and that shell holds
+	# ssh's channel until the program ends, which it does not)
+	guest 'cp /bin/renku_windows /tmp/renku-drag-test || exit 1
+		/tmp/renku-drag-test --drag-test /boot/home/drag-out </dev/null >/dev/null 2>&1 &' || true
 	drag_token() { notch windows | tail -n +2 | awk -F'\t' '$2 == "renku drag test" {split($1, f, " "); print f[1]; exit}'; }
 	has_drag_window() { [ -n "$(drag_token)" ]; }
 	if wait_for 60 has_drag_window; then
@@ -555,6 +560,57 @@ if guest 'grep -q "drag-test" /bin/renku_windows' 2>/dev/null; then
 	guest 'hey application/x-vnd.Renku-windows-drag-test quit' >/dev/null 2>&1 || true
 else
 	echo "skip  dragging out (0081) -- an image from before it"
+fi
+section "a covered window's own pixels (0095)"
+# two RenkuOS windows, red under blue, the blue one over part of the red one
+# (renku_windows --pixels-test): the red one's Mac window is red there too,
+# its own pixels -- the Mac's windows need not be stacked as RenkuOS's are
+if guest 'grep -q "pixels-test" /bin/renku_windows' 2>/dev/null; then
+	guest 'cp /bin/renku_windows /tmp/renku-pixels-test || exit 1
+		/tmp/renku-pixels-test --pixels-test </dev/null >/dev/null 2>&1 &' || true
+	# the guest's line for a title: token, contents' l t r b, covered
+	pixels_line() {
+		guest_windows 2>/dev/null | awk -F'\t' -v t="$1" \
+			'$4 == t {split($1, f, " "); print f[1], f[3], f[4], f[5], f[6], $5; exit}'
+	}
+	back_covered() { [ "$(pixels_line "renku pixels back" | cut -d' ' -f6)" = 1 ]; }
+	# the color at guest x y in what the back window's Mac window shows
+	back_color() {
+		local gx gy
+		read -r gx gy <<<"$(notch windows | awk -v t="$back" 'NR > 1 && $1 == t {print int($7), int($8); exit}')"
+		[ -n "$gx" ] && notch picture "$back" "$E2E_DIR/pixels-back.ppm" >/dev/null || return 1
+		python3 -I - "$E2E_DIR/pixels-back.ppm" $(( x - gx )) $(( y - gy )) <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+fields, pos = [], 0
+while len(fields) < 4:
+    while data[pos:pos+1].isspace(): pos += 1
+    end = pos
+    while not data[end:end+1].isspace(): end += 1
+    fields.append(data[pos:end]); pos = end
+w, h, x, y = int(fields[1]), int(fields[2]), int(sys.argv[2]), int(sys.argv[3])
+if not (0 <= x < w and 0 <= y < h): sys.exit(1)
+print(*data[pos + 1 + (y * w + x) * 3:pos + 4 + (y * w + x) * 3])
+PY
+	}
+	own_red() { read -r r _ b <<<"$(back_color)" && [ "${r:-0}" -gt 150 ] && [ "${b:-255}" -lt 100 ]; }
+	if wait_for 60 back_covered; then
+		read -r back bl bt br bb _ <<<"$(pixels_line "renku pixels back")"
+		read -r _ fl ft fr fb _ <<<"$(pixels_line "renku pixels front")"
+		# a point of the back window's contents under the front one's
+		x=$(( ( (bl > fl ? bl : fl) + (br < fr ? br : fr) ) / 2 ))
+		y=$(( ( (bt > ft ? bt : ft) + (bb < fb ? bb : fb) ) / 2 ))
+		if wait_for 60 own_red; then
+			pass "a window covered in RenkuOS shows its own pixels there on the Mac (at $x,$y)"
+		else
+			fail "the covered window shows $(back_color 2>&1 || echo nothing) at $x,$y, not its own red ($(notch pixels "$back"))"
+		fi
+	else
+		fail "the pixels test windows: $(guest_windows 2>&1 | cut -f1,4,5 | tr '\n' '|')"
+	fi
+	guest 'hey application/x-vnd.Renku-windows-pixels-test quit' >/dev/null 2>&1 || true
+else
+	echo "skip  a covered window's own pixels (0095) -- an image from before it"
 fi
 section "two displays"
 # two displays side by side, the second a Retina one: RenkuOS's screen spans

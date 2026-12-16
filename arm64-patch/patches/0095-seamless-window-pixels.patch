@@ -1,0 +1,1133 @@
+From: RENKU arm64
+Subject: [PATCH] Seamless: a covered window's own pixels (air/OS's window capture)
+
+In seamless mode (0067) each RenkuOS window is cut out of QEMU's picture of
+the screen. Where another RenkuOS window covers part of it in the guest, the
+Mac window showed the other one's pixels there, though on the Mac the two
+need not be stacked the same way (a Mac window between them, one moved,
+Mission Control's and the Dock's previews show it whole).
+
+app_server's window capture is from air/OS (https://github.com/airos-works/haiku),
+MIT License, Copyright 2026 air/OS:
+
+- 0fec0a7d2b "app_server: share a single window whole, and show it is
+  shared": BPrivate::read_window_bitmap() (AS_READ_WINDOW_BITMAP); when
+  other windows cover a window, app_server asks it for an update of its
+  whole content and draws that update into an offscreen bitmap the size of
+  the screens (Window::StartCapture(), a "capture update": GetDrawingEngine()
+  and the drawable region switch for it), and copies the window's part into
+  the caller's bitmap. Left out: the green "being captured" tab
+  (kWindowActionCaptureStart/Stop, Decorator::SetTabCaptured(), the
+  capture count and ClearWindowCaptures()) -- the Mac captures covered
+  windows all the time in seamless mode.
+- 5da6c97a3b "app_server: Support capturing only the selected window's own
+  pixels": the offscreen-only request, read_window_content_bitmap(),
+  B_NOT_SUPPORTED for a window that cannot draw offscreen.
+- 5a13342fa6 "app_server: survive bad client requests and off-screen window
+  captures" (#177), its capture part only: the drawable region during a
+  capture is the content clipped to the capture bitmap, the bitmap grows
+  beyond the screens by at most their size, _FinishCapture() checks the
+  copy's size after the destination offset.
+- 310947c190 (window previews of the mobile shell), its capture fix only:
+  the capture bitmap starts cleared. Not its minimized-window thumbnails.
+
+Adapted here:
+- the protocol codes are fixed ones next to this port's others ('RSwb',
+  'RSwc'), so an app_server from before answers B_ERROR, which
+  read_window_content_bitmap() takes for B_NOT_SUPPORTED; libbe talks to
+  app_server directly (as get_window_preview() does), not through
+  BPrivateScreen; no thumbnail flag on the wire;
+- a window on this tree's composited desktop (it has a buffer of its own)
+  or a BWindowScreen is not captured (B_NOT_SUPPORTED): its buffer already
+  holds its content, which renku_windows takes with get_window_preview();
+- the window and its ServerWindow are looked up with the token lock held,
+  under the window lock, as this tree's GetWindowPreview() does;
+- after a capture, only what was due on screen and went into the capture
+  instead is drawn on screen again, not the whole visible content as in
+  air/OS: a redraw after each capture is a change on the Mac's side, which
+  asks again, and the two would keep each other going;
+- decorators keep the screen's drawing engine (Window::ScreenDrawingEngine()):
+  a decorator made or restacked during a capture update would otherwise
+  draw with the capture's engine after it was freed.
+
+renku_windows (0067):
+- each window's line ends in a fourth field after the tabs, "1" when windows
+  in front of it (their frames, tabs and borders) cover some of its
+  contents, else "0"; the qemu-notch dylib from before reads three fields and
+  leaves it alone;
+- "pixels <token>" answers "pixels <token> <length> <status>" and that many
+  bytes, a PNG (B_RGB32, the contents' size in the screen's pixels, as QEMU's
+  picture), as "icon" does: status "ok", or with no bytes "gone", "busy"
+  (hidden, or it did not draw within 0.5 s) or "unsupported" (a
+  BDirectWindow: not to be asked again). get_window_preview() first, on a
+  composited desktop; read_window_content_bitmap() otherwise;
+- --pixels-test: two windows, red under blue, for tests/window-e2e.sh.
+
+The dylib asks for a covered window's pixels when what shows of it changes,
+five times a second at most and one question at a time, and shows them over
+the parts covered in the guest. (Made on 0001-0094: renku_windows' comment
+names 0094's "appearance" next to it.)
+---
+diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
+index 5f654cbd..1917fb78 100644
+--- a/headers/private/app/ServerProtocol.h
++++ b/headers/private/app/ServerProtocol.h
+@@ -431,6 +431,18 @@ enum {
+ 	AS_GET_WINDOW_SHAPE			= 'RSws',
+ };
+ 
++// RenkuOS (from air/OS): a window's content as the window draws it, the
++// parts other windows cover included, see BPrivate::read_window_bitmap().
++// Takes the window's server token (int32), a bitmap's server token (int32),
++// a timeout (bigtime_t) and whether to draw offscreen even when nothing
++// covers the window (bool); replies a status, and on B_OK whether the window
++// drew into the bitmap (bool). AS_CAPTURE_WINDOW_CONTENT is app_server's
++// own: to a ServerWindow, a capture of its window is waiting.
++enum {
++	AS_READ_WINDOW_BITMAP		= 'RSwb',
++	AS_CAPTURE_WINDOW_CONTENT	= 'RSwc',
++};
++
+ // bitmap allocation flags
+ enum {
+ 	kAllocator			= 0x1,
+diff --git a/headers/private/interface/WindowInfo.h b/headers/private/interface/WindowInfo.h
+index b9e07500..476ce8db 100644
+--- a/headers/private/interface/WindowInfo.h
++++ b/headers/private/interface/WindowInfo.h
+@@ -98,6 +98,25 @@ status_t get_window_preview(int32 windowToken, BBitmap* bitmap,
+ // other workspaces keep their last picture for get_window_preview().
+ status_t keep_window_previews(bool keep);
+ 
++// RenkuOS (from air/OS): the content of the window with the server token, as
++// the window draws it, the parts other windows cover included. When other
++// windows cover some of it, the window draws its content into the bitmap
++// (B_RGB32 or B_RGBA32, known to app_server; the window's content from its
++// top left, in the screen's pixels) and *_drawn is true. When none is
++// covered, or the window cannot draw offscreen (a BDirectWindow, or any
++// window on a composited desktop: see get_window_preview()), the bitmap is
++// left alone and *_drawn is false: read the screen instead. B_TIMED_OUT
++// when the window did not draw within the timeout (2 s at most), B_BUSY
++// when it is hidden or minimized or already being captured, B_BAD_VALUE
++// when there is no such window.
++status_t read_window_bitmap(int32 serverToken, BBitmap* bitmap,
++	bigtime_t timeout, bool* _drawn);
++// The same, but the window draws into the bitmap even when nothing covers
++// it. B_NOT_SUPPORTED where it cannot draw offscreen, or app_server cannot
++// do this at all.
++status_t read_window_content_bitmap(int32 serverToken, BBitmap* bitmap,
++	bigtime_t timeout);
++
+ }	// namespace BPrivate
+ 
+ 
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index 548c3479..738e86c2 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -16,7 +16,7 @@
+  *
+  *	windows <count> <screen width> <screen height>
+  *	<token> <flags> <left> <top> <right> <bottom> <n> <l t r b> * n
+- *		\t<signature>\t<application>\t<title>
++ *		\t<signature>\t<application>\t<title>\t<covered>
+  *	...
+  *
+  * one line a window, the frontmost first, the desktop's own left out; the
+@@ -24,7 +24,11 @@
+  * rectangles its tab and border; flags 1: it has the focus, 2: it is
+  * minimized (not on the screen: listed for the Mac's Dock menu). Then,
+  * after tabs (none inside them), its application's signature and name, and
+- * its title. The Mac may ask, a line each:
++ * its title; then (0095) whether other windows cover some of its contents
++ * here, "1" or "0" -- the Mac's window for it need not be behind them
++ * there, and asks for its pixels ("pixels" below). (A Mac from before reads
++ * three fields after the first tab, and leaves the fourth alone.) The Mac
++ * may ask, a line each:
+  *
+  *	icon <signature>	"icon <signature> <length>\n" and that many bytes:
+  *				the application's icon, a 128x128 PNG (length 0: none)
+@@ -49,10 +53,26 @@
+  *				(length 0: it could not be made)
+  *	appearance <dark|light>	(0094) the Mac's appearance: RenkuOS's dark
+  *				mode (Screen's, 0090) switched to match
++ *	pixels <token>		(0095) "pixels <token> <length> <status>\n" and
++ *				that many bytes: the window's contents (not its
++ *				tab and border) as the window draws them, the
++ *				parts other windows cover included, a PNG of the
++ *				frame's size in the screen's pixels -- the same
++ *				pixels as QEMU's picture of the screen. Status
++ *				"ok" (and length > 0), or, with length 0: "gone"
++ *				(no such window), "busy" (hidden, minimized, or it
++ *				did not draw in time: ask again later),
++ *				"unsupported" (it cannot draw offscreen, as a
++ *				BDirectWindow draws into the frame buffer itself:
++ *				do not ask again for it). A renku_windows from
++ *				before 0095 does not answer, and sends no
++ *				<covered> field.
+  *
+  * (renku_windows --drag-test <path>: a window that, pressed, drags that
+- * file, as Tracker would; for tests/window-e2e.sh, which runs a copy of
+- * this file: B_SINGLE_LAUNCH keeps this one to one instance.)
++ * file, as Tracker would; --pixels-test: two windows, red under blue, the
++ * blue one covering part of the red one. For tests/window-e2e.sh, which
++ * runs a copy of this file: B_SINGLE_LAUNCH keeps this one to one
++ * instance.)
+  *
+  * Clicks and keys reach RenkuOS as any other.
+  */
+@@ -92,6 +112,7 @@
+ #include <unistd.h>
+ 
+ #include <map>
++#include <new>
+ #include <vector>
+ #include <string>
+ 
+@@ -157,7 +178,7 @@ team_names(team_id team, std::string& signature, std::string& name)
+ 
+ static std::string
+ window_line(int32 token, uint32 flags, BRect frame, const BRegion* decorator,
+-	const client_window_info* info)
++	const client_window_info* info, bool covered)
+ {
+ 	char line[256];
+ 	int32 rects = decorator != NULL ? decorator->CountRects() : 0;
+@@ -175,7 +196,8 @@ window_line(int32 token, uint32 flags, BRect frame, const BRegion* decorator,
+ 	if (info != NULL)
+ 		team_names(info->team, signature, name);
+ 	text += "\t" + signature + "\t" + name + "\t"
+-		+ field(info != NULL ? info->name : "") + "\n";
++		+ field(info != NULL ? info->name : "")
++		+ (covered ? "\t1\n" : "\t0\n");
+ 	return text;
+ }
+ 
+@@ -193,6 +215,8 @@ describe_windows()
+ 
+ 	std::string lines;
+ 	int32 shown = 0;
++	BRegion inFront;
++		// what the windows listed so far cover, their tabs and borders too
+ 	for (int32 i = 0; i < count; i++) {
+ 		BRect frame;
+ 		BRegion decorator;
+@@ -219,8 +243,14 @@ describe_windows()
+ 			flags |= 2;
+ 		} else if ((shape & BPrivate::WINDOW_SHAPE_FOCUS) != 0)
+ 			flags |= 1;
++		bool covered = false;
++		if ((flags & 2) == 0) {
++			covered = inFront.Intersects(frame);
++			inFront.Include(frame);
++			inFront.Include(&decorator);
++		}
+ 		lines += window_line(tokens[i], flags, frame,
+-			(flags & 2) != 0 ? NULL : &decorator, info);
++			(flags & 2) != 0 ? NULL : &decorator, info, covered);
+ 		free(info);
+ 		shown++;
+ 	}
+@@ -409,6 +439,66 @@ application_icon(const char* signature)
+ }
+ 
+ 
++// #pragma mark - a window's own pixels (0095)
++
++
++/*!	The contents of the window with \a token, as it draws them, the parts
++	other windows cover included, as a PNG in \a png; returns the status
++	word the Mac is told ("ok" with \a png not empty).
++	The frame, and so the bitmap, is in the screen's pixels: app_server lays
++	windows out in them, at any UI scale (the scale only sizes fonts and
++	controls), and QEMU's picture of the screen has the same ones.
++*/
++static const char*
++window_pixels(int32 token, std::string& png)
++{
++	png.clear();
++	BRect frame;
++	uint32 shape;
++	if (BPrivate::get_window_shape(token, &frame, NULL, &shape) != B_OK
++		|| !frame.IsValid() || (shape & BPrivate::WINDOW_SHAPE_DESKTOP) != 0)
++		return "gone";
++	if ((shape & BPrivate::WINDOW_SHAPE_VISIBLE) == 0)
++		return "busy";
++	// as the window's line says it, and the Mac takes it
++	int32 width = (int32)frame.right - (int32)frame.left + 1;
++	int32 height = (int32)frame.bottom - (int32)frame.top + 1;
++	if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
++		return "busy";
++
++	BBitmap* bitmap = new(std::nothrow) BBitmap(
++		BRect(0, 0, width - 1, height - 1), B_RGB32);
++	if (bitmap == NULL || bitmap->InitCheck() != B_OK) {
++		delete bitmap;
++		return "busy";
++	}
++	// A composited desktop keeps each window's own picture; otherwise the
++	// window draws itself again, into the bitmap, for app_server.
++	status_t status = BPrivate::get_window_preview(token, bitmap);
++	if (status == B_NOT_SUPPORTED)
++		status = BPrivate::read_window_content_bitmap(token, bitmap, 500000);
++	if (status != B_OK) {
++		delete bitmap;
++		if (status == B_NOT_SUPPORTED)
++			return "unsupported";
++		if (status == B_BAD_VALUE || status == B_ENTRY_NOT_FOUND)
++			return "gone";
++		return "busy";
++	}
++
++	BBitmapStream stream(bitmap);
++	BMallocIO out;
++	status = BTranslatorRoster::Default()->Translate(&stream, NULL, NULL,
++		&out, B_PNG_FORMAT);
++	stream.DetachBitmap(&bitmap);
++	delete bitmap;
++	if (status != B_OK || out.BufferLength() == 0)
++		return "busy";
++	png.assign((const char*)out.Buffer(), out.BufferLength());
++	return "ok";
++}
++
++
+ // #pragma mark - dragging out (0081)
+ 
+ 
+@@ -529,6 +619,29 @@ private:
+ };
+ 
+ 
++/*!	For --pixels-test: draws its color itself, over a white view color, so
++	that what is captured is what the window drew. */
++class ColorView : public BView {
++public:
++	ColorView(BRect frame, rgb_color color)
++		:
++		BView(frame, "color", B_FOLLOW_ALL, B_WILL_DRAW),
++		fColor(color)
++	{
++		SetViewColor(255, 255, 255);
++	}
++
++	virtual void Draw(BRect updateRect)
++	{
++		SetHighColor(fColor);
++		FillRect(updateRect);
++	}
++
++private:
++	rgb_color fColor;
++};
++
++
+ class WindowsApp : public BApplication {
+ public:
+ 	WindowsApp()
+@@ -702,6 +815,16 @@ private:
+ 			if (send_all(socket, header, strlen(header)))
+ 				send_all(socket, png);
+ 			pthread_mutex_unlock(&fLock);
++		} else if (sscanf(line, "pixels %" B_SCNd32, &token) == 1) {
++			std::string png;
++			const char* status = window_pixels(token, png);
++			char header[96];
++			snprintf(header, sizeof(header), "pixels %" B_PRId32 " %zu %s\n",
++				token, png.size(), status);
++			pthread_mutex_lock(&fLock);
++			if (send_all(socket, header, strlen(header)))
++				send_all(socket, png);
++			pthread_mutex_unlock(&fLock);
+ 		} else if (sscanf(line, "front %" B_SCNd32, &token) == 1)
+ 			do_window_action(token, B_BRING_TO_FRONT, BRect(), false);
+ 		else if (strncmp(line, "drag ", 5) == 0) {
+@@ -846,6 +969,23 @@ main(int argc, char** argv)
+ 		app.Run();
+ 		return 0;
+ 	}
++	if (argc == 2 && strcmp(argv[1], "--pixels-test") == 0) {
++		BApplication app("application/x-vnd.Renku-windows-pixels-test");
++		BWindow* back = new BWindow(BRect(120, 160, 519, 459),
++			"renku pixels back", B_TITLED_WINDOW, B_NOT_RESIZABLE
++				| B_QUIT_ON_WINDOW_CLOSE);
++		back->AddChild(new ColorView(back->Bounds(),
++			make_color(220, 30, 30)));
++		BWindow* front = new BWindow(BRect(320, 300, 619, 559),
++			"renku pixels front", B_TITLED_WINDOW, B_NOT_RESIZABLE
++				| B_QUIT_ON_WINDOW_CLOSE);
++		front->AddChild(new ColorView(front->Bounds(),
++			make_color(30, 30, 220)));
++		back->Show();
++		front->Show();
++		app.Run();
++		return 0;
++	}
+ 	WindowsApp app;
+ 	app.Run();
+ 	// The listener, reader and watcher threads still use the application's
+diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
+index 91bd8788..e7ac6fe3 100644
+--- a/src/kits/interface/InterfaceDefs.cpp
++++ b/src/kits/interface/InterfaceDefs.cpp
+@@ -2013,6 +2013,64 @@ get_window_shape(int32 windowToken, BRect* _frame, BRegion* _decorator,
+ }
+ 
+ 
++/*!	RenkuOS (from air/OS): asks app_server for the window's content; see
++	read_window_bitmap() in WindowInfo.h.
++*/
++static status_t
++read_window_bitmap_from_server(int32 windowToken, BBitmap* bitmap,
++	bigtime_t timeout, bool offscreenOnly, bool* _drawn)
++{
++	if (_drawn != NULL)
++		*_drawn = false;
++	if (bitmap == NULL || bitmap->InitCheck() != B_OK)
++		return B_BAD_VALUE;
++
++	int32 bitmapToken = BBitmap::Private(bitmap).ServerToken();
++	if (bitmapToken < 0)
++		return B_BAD_VALUE;
++
++	BPrivate::AppServerLink link;
++	link.StartMessage(AS_READ_WINDOW_BITMAP);
++	link.Attach<int32>(windowToken);
++	link.Attach<int32>(bitmapToken);
++	link.Attach<bigtime_t>(timeout);
++	link.Attach<bool>(offscreenOnly);
++
++	int32 code;
++	status_t status = link.FlushWithReply(code);
++	if (status != B_OK)
++		return status;
++	bool drawn = false;
++	if (code == B_OK && link.Read<bool>(&drawn) == B_OK && _drawn != NULL)
++		*_drawn = drawn;
++	return code;
++}
++
++
++status_t
++read_window_bitmap(int32 serverToken, BBitmap* bitmap, bigtime_t timeout,
++	bool* _drawn)
++{
++	return read_window_bitmap_from_server(serverToken, bitmap, timeout, false,
++		_drawn);
++}
++
++
++status_t
++read_window_content_bitmap(int32 serverToken, BBitmap* bitmap,
++	bigtime_t timeout)
++{
++	bool drawn = false;
++	status_t status = read_window_bitmap_from_server(serverToken, bitmap,
++		timeout, true, &drawn);
++	// An app_server from before this replies B_ERROR to the message it does
++	// not know
++	if (status == B_ERROR || (status == B_OK && !drawn))
++		return B_NOT_SUPPORTED;
++	return status;
++}
++
++
+ /*!	RenkuOS: with \a keep, windows keep their last picture when they are
+ 	hidden or leave the current workspace, so that get_window_preview() can
+ 	still show it, until this application takes it back or quits. Windows
+diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
+index 9aab829a..6bdeaa9b 100644
+--- a/src/servers/app/Desktop.cpp
++++ b/src/servers/app/Desktop.cpp
+@@ -2757,6 +2757,90 @@ Desktop::WindowAction(int32 windowToken, int32 action)
+ }
+ 
+ 
++/*!	RenkuOS (from air/OS): the content of a window, drawn by the window
++	into \a bitmap, the parts other windows cover included; see
++	BPrivate::read_window_bitmap(). \a drawn is false when the caller can
++	read the screen instead: nothing covers the window (unless
++	\a offscreenOnly), or it cannot be drawn offscreen here -- a BDirectWindow
++	draws into the frame buffer itself, and on a composited desktop the
++	window's own buffer has its content (get_window_preview()). With
++	\a offscreenOnly, those are B_NOT_SUPPORTED.
++*/
++status_t
++Desktop::ReadWindowBitmap(int32 windowToken, ServerBitmap* bitmap,
++	bigtime_t timeout, bool offscreenOnly, bool& drawn)
++{
++	drawn = false;
++	if (bitmap == NULL || bitmap->Bits() == NULL
++		|| (bitmap->ColorSpace() != B_RGB32
++			&& bitmap->ColorSpace() != B_RGBA32)) {
++		return B_BAD_VALUE;
++	}
++
++	BReference<WindowCaptureRequest> request(
++		new(std::nothrow) WindowCaptureRequest(bitmap), true);
++	if (!request.IsSet() || request->done < B_OK)
++		return B_NO_MEMORY;
++
++	status_t status = B_OK;
++	{
++		// The window can't go away while the lock is held: ~ServerWindow()
++		// gives up the token before it removes the window, which needs the
++		// lock. The token lock keeps the ServerWindow until it is asked.
++		AutoWriteLocker locker(fWindowLock);
++		PthreadMutexLocker tokenLocker(BPrivate::gDefaultTokens.GetLock());
++
++		::ServerWindow* serverWindow;
++		if (BPrivate::gDefaultTokens.GetToken(windowToken, B_SERVER_TOKEN,
++				(void**)&serverWindow) != B_OK)
++			return B_BAD_VALUE;
++		::Window* window = serverWindow->Window();
++		if (window == NULL || window->IsOffscreenWindow())
++			return B_BAD_VALUE;
++		if (!window->IsVisible())
++			return B_BUSY;
++		if (serverWindow->HasDirectFrameBufferAccess()
++			|| window->BufferInterface() != NULL)
++			return offscreenOnly ? B_NOT_SUPPORTED : B_OK;
++		if (!offscreenOnly) {
++			BRegion covered;
++			window->GetContentRegion(&covered);
++			covered.Exclude(&window->VisibleContentRegion());
++			if (covered.CountRects() == 0)
++				return B_OK;
++		}
++
++		status = window->QueueCapture(request.Get());
++		if (status == B_OK
++			&& serverWindow->PostMessage(AS_CAPTURE_WINDOW_CONTENT, 0)
++				!= B_OK) {
++			window->CancelCapture(request.Get());
++			status = B_BUSY;
++		}
++	}
++	if (status != B_OK)
++		return status;
++
++	status = acquire_sem_etc(request->done, 1, B_RELATIVE_TIMEOUT,
++		std::min<bigtime_t>(std::max<bigtime_t>(timeout, 0), 2000000));
++	if (status != B_OK) {
++		// the window did not draw in time: give up the request, if the
++		// window is still there
++		AutoWriteLocker locker(fWindowLock);
++		PthreadMutexLocker tokenLocker(BPrivate::gDefaultTokens.GetLock());
++		::ServerWindow* serverWindow;
++		if (BPrivate::gDefaultTokens.GetToken(windowToken, B_SERVER_TOKEN,
++				(void**)&serverWindow) == B_OK
++			&& serverWindow->Window() != NULL) {
++			serverWindow->Window()->CancelCapture(request.Get());
++		}
++		return B_TIMED_OUT;
++	}
++	drawn = request->result == B_OK;
++	return request->result;
++}
++
++
+ void
+ Desktop::WriteWindowList(team_id team, BPrivate::LinkSender& sender)
+ {
+diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
+index ad9af588..9c51869b 100644
+--- a/src/servers/app/Desktop.h
++++ b/src/servers/app/Desktop.h
+@@ -268,6 +268,9 @@ public:
+ 			void				MinimizeApplication(team_id team);
+ 			void				BringApplicationToFront(team_id team);
+ 			void				WindowAction(int32 windowToken, int32 action);
++			status_t			ReadWindowBitmap(int32 windowToken,
++									ServerBitmap* bitmap, bigtime_t timeout,
++									bool offscreenOnly, bool& drawn);
+ 
+ 			void				WriteWindowList(team_id team,
+ 									BPrivate::LinkSender& sender);
+diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
+index 63d86f27..9e51f788 100644
+--- a/src/servers/app/ServerApp.cpp
++++ b/src/servers/app/ServerApp.cpp
+@@ -3676,6 +3676,29 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			break;
+ 		}
+ 
++		case AS_READ_WINDOW_BITMAP:
++		{
++			// RenkuOS (from air/OS): see BPrivate::read_window_bitmap().
++			int32 windowToken = -1;
++			int32 bitmapToken = -1;
++			bigtime_t timeout = 0;
++			bool offscreenOnly = false;
++			link.Read<int32>(&windowToken);
++			link.Read<int32>(&bitmapToken);
++			link.Read<bigtime_t>(&timeout);
++			link.Read<bool>(&offscreenOnly);
++
++			BReference<ServerBitmap> bitmap(GetBitmap(bitmapToken), true);
++			bool drawn = false;
++			status_t status = fDesktop->ReadWindowBitmap(windowToken,
++				bitmap.Get(), timeout, offscreenOnly, drawn);
++			fLink.StartMessage(status);
++			if (status == B_OK)
++				fLink.Attach<bool>(drawn);
++			fLink.Flush();
++			break;
++		}
++
+ 		case AS_BEGIN_WINDOW_DRAG:
+ 		{
+ 			// RenkuOS: the program drags one of its windows by a title bar
+diff --git a/src/servers/app/ServerWindow.cpp b/src/servers/app/ServerWindow.cpp
+index fc2cfb00..054527b9 100644
+--- a/src/servers/app/ServerWindow.cpp
++++ b/src/servers/app/ServerWindow.cpp
+@@ -1067,6 +1067,12 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			// at the fRedrawRequested member variable in _MessageLooper().
+ 			break;
+ 
++		case AS_CAPTURE_WINDOW_CONTENT:
++			// RenkuOS (from air/OS): another application waits for the whole
++			// content (Desktop::ReadWindowBitmap())
++			fWindow->StartCapture();
++			break;
++
+ 		case AS_SYNC:
+ 			DTRACE(("ServerWindow %s: Message AS_SYNC\n", Title()));
+ 			// the synchronisation works by the fact that the client
+diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
+index 92221024..93565272 100644
+--- a/src/servers/app/Window.cpp
++++ b/src/servers/app/Window.cpp
+@@ -16,8 +16,10 @@
+ 
+ #include "Window.h"
+ 
++#include <algorithm>
+ #include <new>
+ #include <stdio.h>
++#include <string.h>
+ 
+ #include <Autolock.h>
+ #include <Debug.h>
+@@ -28,6 +30,7 @@
+ #include <ViewPrivate.h>
+ #include <WindowPrivate.h>
+ 
++#include "BitmapHWInterface.h"
+ #include "ClickTarget.h"
+ #include "Compositor.h"
+ #include "Decorator.h"
+@@ -40,6 +43,7 @@
+ #include "PortLink.h"
+ #include "RoundedDecorator.h"
+ #include "ServerApp.h"
++#include "ServerBitmap.h"
+ #include "ServerWindow.h"
+ #include "WindowBehaviour.h"
+ #include "WindowBuffer.h"
+@@ -146,7 +150,9 @@ Window::Window(const BRect& frame, const char *name,
+ 	fUpdatingLock("window updating"),
+ 	fUpdatingSince(0),
+ 	fDeferredUpdate(kNoUpdateDeferred),
+-	fUpdateFrame(0)
++	fUpdateFrame(0),
++	fCaptureSessionPending(false),
++	fCaptureSession(false)
+ {
+ 	_InitWindowStack();
+ 
+@@ -209,6 +215,15 @@ Window::~Window()
+ 
+ 	if (fBufferInterface.IsSet())
+ 		fDrawingEngine->SetHWInterface(NULL);
++
++	if (fCaptureRequest.IsSet()) {
++		fCaptureRequest->result = B_BAD_VALUE;
++		release_sem(fCaptureRequest->done);
++		fCaptureRequest.Unset();
++	}
++	fCaptureSession = false;
++	fCaptureSessionPending = false;
++	_FreeCaptureEngine();
+ }
+ 
+ 
+@@ -939,7 +954,8 @@ Window::ReloadDecor()
+ 	stack->SetDecorator(decorator);
+ 	// It must draw to the buffer that is shown when compositing.
+ 	if (fBufferInterface.IsSet())
+-		decorator->SetDrawingEngine(stack->TopLayerWindow()->GetDrawingEngine());
++		decorator->SetDrawingEngine(
++			stack->TopLayerWindow()->ScreenDrawingEngine());
+ 
+ 	fWindowBehaviour.SetTo(windowBehaviour);
+ 
+@@ -981,7 +997,7 @@ void
+ Window::GetEffectiveDrawingRegion(View* view, BRegion& region)
+ {
+ 	if (!fEffectiveDrawingRegionValid) {
+-		fEffectiveDrawingRegion = VisibleContentRegion();
++		fEffectiveDrawingRegion = _DrawableContentRegion();
+ 		if (fUpdateRequested && !fInUpdate) {
+ 			// We requested an update, but the client has not started it yet,
+ 			// so it is only allowed to draw outside the pending update sessions
+@@ -2169,6 +2185,12 @@ Window::_TransferToUpdateSession(BRegion* contentDirtyRegion)
+ 	if (contentDirtyRegion->CountRects() <= 0)
+ 		return;
+ 
++	if (fCaptureSessionPending) {
++		// the next update goes into the capture: this is drawn on screen
++		// after it
++		fCaptureScreenDirty.Include(contentDirtyRegion);
++	}
++
+ //fDrawingEngine->FillRegion(*contentDirtyRegion, sPendingColor);
+ //snooze(20000);
+ 
+@@ -2229,6 +2251,13 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+ 	fCurrentUpdateSession = fPendingUpdateSession;
+ 	fPendingUpdateSession = temp;
+ 	fPendingUpdateSession->SetUsed(false);
++
++	if (fCaptureSessionPending && fCaptureEngine.IsSet()) {
++		// This update draws the whole content, into fCaptureBitmap.
++		fCaptureSessionPending = false;
++		fCaptureSession = true;
++		ServerWindow()->ResyncDrawState();
++	}
+ 	// all drawing command from the client
+ 	// will have the dirty region from the update
+ 	// session enforced
+@@ -2251,7 +2280,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+ 		return;
+ 	}
+ 
+-	dirty->IntersectWith(&VisibleContentRegion());
++	dirty->IntersectWith(&_DrawableContentRegion());
+ 
+ //if (!fCurrentUpdateSession->IsExpose()) {
+ ////sCurrentColor.red = rand() % 255;
+@@ -2285,7 +2314,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+ 	// would show the background alone: until the client is done, it keeps
+ 	// what was there, except where the background is new.
+ 	// A frame being drawn right now has to finish first.
+-	Compositor* compositor = fBufferInterface.IsSet()
++	Compositor* compositor = fBufferInterface.IsSet() && !fCaptureSession
+ 		? fDesktop->GetCompositor() : NULL;
+ 	if (compositor != NULL && compositor->Lock()) {
+ 		BAutolock _(fUpdatingLock);
+@@ -2296,10 +2325,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+ 		compositor->Unlock();
+ 	}
+ 
+-	if (fDrawingEngine->LockParallelAccess()) {
+-		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
++	DrawingEngine* engine = GetDrawingEngine();
++	if (engine->LockParallelAccess()) {
++		fTopView->Draw(engine, dirty, &fContentRegion, true);
+ 
+-		fDrawingEngine->UnlockParallelAccess();
++		engine->UnlockParallelAccess();
+ 	} // else the background was cleared already
+ 
+ 	fRegionPool.Recycle(dirty);
+@@ -2312,6 +2342,7 @@ Window::EndUpdate()
+ 	// NOTE: see comment in _BeginUpdate()
+ 
+ 	bool ended = fInUpdate;
++	bool finishCapture = false;
+ 	BRegion shown;
+ 	if (fInUpdate) {
+ 		if (fBufferInterface.IsSet()) {
+@@ -2322,15 +2353,23 @@ Window::EndUpdate()
+ 		// re-enable copy to front
+ 		fDrawingEngine->SetCopyToFrontEnabled(true);
+ 
+-		BRegion* dirty = fRegionPool.GetRegion(
+-			fCurrentUpdateSession->DirtyRegion());
++		if (fCaptureSession) {
++			// The whole content went into fCaptureBitmap, nothing to the
++			// screen.
++			fCaptureSession = false;
++			finishCapture = true;
++			ServerWindow()->ResyncDrawState();
++		} else {
++			BRegion* dirty = fRegionPool.GetRegion(
++				fCurrentUpdateSession->DirtyRegion());
+ 
+-		if (dirty) {
+-			dirty->IntersectWith(&VisibleContentRegion());
++			if (dirty) {
++				dirty->IntersectWith(&VisibleContentRegion());
+ 
+-			fDrawingEngine->CopyToFront(*dirty);
+-			shown = *dirty;
+-			fRegionPool.Recycle(dirty);
++				fDrawingEngine->CopyToFront(*dirty);
++				shown = *dirty;
++				fRegionPool.Recycle(dirty);
++			}
+ 		}
+ 
+ 		fCurrentUpdateSession->SetUsed(false);
+@@ -2359,6 +2398,228 @@ Window::EndUpdate()
+ 	} else {
+ 		fUpdateRequested = false;
+ 	}
++
++	if (finishCapture)
++		_FinishCapture();
++}
++
++
++// #pragma mark - whole-content captures (RenkuOS, from air/OS)
++
++
++WindowCaptureRequest::WindowCaptureRequest(ServerBitmap* target)
++	:
++	target(target),
++	done(create_sem(0, "window capture")),
++	result(B_TIMED_OUT)
++{
++}
++
++
++WindowCaptureRequest::~WindowCaptureRequest()
++{
++	if (done >= B_OK)
++		delete_sem(done);
++}
++
++
++/*!	What the client may draw to: during a capture, its whole content, as far
++	as it is inside the capture bitmap (which starts at the screen's origin;
++	the window may reach above or left of it, or have been moved or resized
++	since it was made, and the drawing code trusts its clipping to be inside
++	the buffer); otherwise what is visible of it.
++*/
++BRegion&
++Window::_DrawableContentRegion()
++{
++	if (fCaptureSession) {
++		if (!fContentRegionValid)
++			_UpdateContentRegion();
++		fCaptureContentRegion = fContentRegion;
++		if (fCaptureBitmap.IsSet()) {
++			BRegion bitmapBounds(fCaptureBitmap->Bounds());
++			fCaptureContentRegion.IntersectWith(&bitmapBounds);
++		} else
++			fCaptureContentRegion.MakeEmpty();
++		return fCaptureContentRegion;
++	}
++	return VisibleContentRegion();
++}
++
++
++status_t
++Window::QueueCapture(WindowCaptureRequest* request)
++{
++	// desktop write lock held
++	if (fCaptureRequest.IsSet())
++		return B_BUSY;
++	fCaptureRequest.SetTo(request);
++	return B_OK;
++}
++
++
++void
++Window::CancelCapture(WindowCaptureRequest* request)
++{
++	// desktop write lock held: the requester gave up; a capture update
++	// already asked for still ends with the screen redrawn
++	if (fCaptureRequest.Get() == request)
++		fCaptureRequest.Unset();
++}
++
++
++void
++Window::StartCapture()
++{
++	// window thread, desktop read lock held
++	if (!fCaptureRequest.IsSet() || fCaptureSessionPending || fCaptureSession)
++		return;
++
++	// (A BWindowScreen draws into the frame buffer itself, and a composited
++	// window's buffer has its content already.)
++	bool unsupported = fBufferInterface.IsSet()
++		|| (fFlags & kWindowScreenFlag) != 0;
++	if (!IsVisible() || !fUpdatesEnabled || unsupported) {
++		fCaptureRequest->result = unsupported ? B_NOT_SUPPORTED : B_BUSY;
++		release_sem(fCaptureRequest->done);
++		fCaptureRequest.Unset();
++		return;
++	}
++
++	// A bitmap as large as the screens, so that the drawing engine draws in
++	// screen coordinates as it does on the screen. It grows for a window
++	// that reaches beyond the right or bottom edge, but by no more than the
++	// size of the screens: a window parked far away must not make this a
++	// bitmap of hundreds of megabytes. What is outside of the bitmap (also
++	// above and left of the screens) is not captured.
++	BRect screen = fDesktop->VirtualScreen().Frame().OffsetToCopy(0, 0);
++	screen.right = std::max(screen.right,
++		std::min(fFrame.right, 2 * screen.right + 1));
++	screen.bottom = std::max(screen.bottom,
++		std::min(fFrame.bottom, 2 * screen.bottom + 1));
++	if (!screen.IsValid() || !screen.Intersects(fFrame)) {
++		fCaptureRequest->result = B_BAD_VALUE;
++		release_sem(fCaptureRequest->done);
++		fCaptureRequest.Unset();
++		return;
++	}
++	if (!fCaptureBitmap.IsSet() || fCaptureBitmap->Bounds() != screen) {
++		_FreeCaptureEngine();
++		BReference<UtilityBitmap> bitmap(new(std::nothrow) UtilityBitmap(
++			screen, B_RGB32, 0), true);
++		if (bitmap.IsSet() && bitmap->Bits() != NULL) {
++			// Transparent or clipped views may leave parts of it untouched.
++			memset(bitmap->Bits(), 0, bitmap->BitsLength());
++			fCaptureBitmap = bitmap;
++			fCaptureHWInterface.SetTo(
++				new(std::nothrow) BitmapHWInterface(bitmap.Get()));
++			fCaptureEngine.SetTo(new(std::nothrow) DrawingEngine());
++			if (fCaptureHWInterface.IsSet() && fCaptureEngine.IsSet()
++				&& fCaptureHWInterface->Initialize() == B_OK) {
++				fCaptureEngine->SetHWInterface(fCaptureHWInterface.Get());
++			} else
++				_FreeCaptureEngine();
++		}
++	}
++	if (!fCaptureEngine.IsSet()) {
++		fCaptureRequest->result = B_NO_MEMORY;
++		release_sem(fCaptureRequest->done);
++		fCaptureRequest.Unset();
++		return;
++	}
++	// What was due on screen already goes into the capture as well: it is
++	// drawn on screen after it, and so is what becomes due until then. What
++	// the screen shows right now is not drawn again.
++	if (fPendingUpdateSession->IsUsed())
++		fCaptureScreenDirty = fPendingUpdateSession->DirtyRegion();
++	else
++		fCaptureScreenDirty.MakeEmpty();
++
++	// the next update draws the whole content (the covered parts included)
++	if (!fContentRegionValid)
++		_UpdateContentRegion();
++	BRegion content(fContentRegion);
++	_TransferToUpdateSession(&content);
++	fCaptureSessionPending = true;
++}
++
++
++void
++Window::_FinishCapture()
++{
++	if (fCaptureRequest.IsSet()) {
++		ServerBitmap* target = fCaptureRequest->target.Get();
++		status_t result = B_BAD_VALUE;
++		if (target != NULL && target->Bits() != NULL
++			&& fCaptureBitmap.IsSet()
++			&& (target->ColorSpace() == B_RGB32
++				|| target->ColorSpace() == B_RGBA32)) {
++			// the window's content, from the top left of its frame
++			BRect area = fFrame & fCaptureBitmap->Bounds();
++			int32 width = std::min((int32)area.IntegerWidth() + 1,
++				target->Width());
++			int32 height = std::min((int32)area.IntegerHeight() + 1,
++				target->Height());
++			int32 destX = 0;
++			int32 destY = 0;
++			if (area.IsValid()) {
++				// the target may be no larger than the part of the window
++				// that is above or left of the capture bitmap: nothing to
++				// copy then
++				destX = (int32)(area.left - fFrame.left);
++				destY = (int32)(area.top - fFrame.top);
++				width = std::min(width, target->Width() - destX);
++				height = std::min(height, target->Height() - destY);
++			}
++			if (area.IsValid() && width > 0 && height > 0) {
++				const uint8* source = fCaptureBitmap->Bits()
++					+ (int32)area.top * fCaptureBitmap->BytesPerRow()
++					+ (int32)area.left * 4;
++				uint8* dest = target->Bits() + destY * target->BytesPerRow()
++					+ destX * 4;
++				for (int32 y = 0; y < height; y++) {
++					memcpy(dest, source, width * 4);
++					source += fCaptureBitmap->BytesPerRow();
++					dest += target->BytesPerRow();
++				}
++				result = B_OK;
++			}
++		}
++		fCaptureRequest->result = result;
++		release_sem(fCaptureRequest->done);
++		fCaptureRequest.Unset();
++	}
++
++	// What was due on screen went into the capture: it is drawn there
++	// again, by the client. (air/OS draws all that was captured again; that
++	// would be noticed as a change, and captured again, for ever, by
++	// whoever captures as the screen changes.)
++	BRegion visible(fCaptureScreenDirty);
++	fCaptureScreenDirty.MakeEmpty();
++	visible.IntersectWith(&VisibleContentRegion());
++	if (visible.CountRects() > 0)
++		_TransferToUpdateSession(&visible);
++
++	// The bitmap is as large as the screens: not kept for the next capture.
++	_FreeCaptureEngine();
++}
++
++
++void
++Window::_FreeCaptureEngine()
++{
++	if (fCaptureSession || fCaptureSessionPending)
++		return;
++	if (fCaptureEngine.IsSet())
++		fCaptureEngine->SetHWInterface(NULL);
++	if (fCaptureHWInterface.IsSet()) {
++		fCaptureHWInterface->LockExclusiveAccess();
++		fCaptureHWInterface->Shutdown();
++		fCaptureHWInterface->UnlockExclusiveAccess();
++	}
++	fCaptureEngine.Unset();
++	fCaptureHWInterface.Unset();
++	fCaptureBitmap.Unset();
+ }
+ 
+ 
+@@ -2495,7 +2756,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
+ 	Window* remainingTop = fCurrentStack->TopLayerWindow();
+ 	if (remainingTop != NULL) {
+ 		if (decorator != NULL)
+-			decorator->SetDrawingEngine(remainingTop->GetDrawingEngine());
++			decorator->SetDrawingEngine(remainingTop->ScreenDrawingEngine());
+ 		// propagate focus to the decorator
+ 		remainingTop->SetFocus(remainingTop->IsFocus());
+ 		remainingTop->SetLook(remainingTop->Look(), NULL);
+@@ -2565,7 +2826,7 @@ Window::AddWindowToStack(Window* window)
+ 	// draw to the one that is shown.
+ 	if (fBufferInterface.IsSet() && decorator != NULL) {
+ 		decorator->SetDrawingEngine(
+-			TopLayerStackWindow()->GetDrawingEngine());
++			TopLayerStackWindow()->ScreenDrawingEngine());
+ 	}
+ 	fDesktop->RebuildAndRedrawAfterWindowChange(TopLayerStackWindow(), dirty);
+ 	window->SetFocus(window->IsFocus());
+@@ -2614,7 +2875,7 @@ Window::MoveToTopStackLayer()
+ 	if (decorator == NULL)
+ 		return false;
+ 	bool wasOnTop = fCurrentStack->TopLayerWindow() == this;
+-	decorator->SetDrawingEngine(GetDrawingEngine());
++	decorator->SetDrawingEngine(ScreenDrawingEngine());
+ 	SetLook(Look(), NULL);
+ 	decorator->SetTopTab(PositionInStack());
+ 	bool moved = fCurrentStack->MoveToTopLayer(this);
+diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
+index 0219aa4c..891cd308 100644
+--- a/src/servers/app/Window.h
++++ b/src/servers/app/Window.h
+@@ -30,6 +30,9 @@
+ #include <String.h>
+ 
+ 
++class BitmapHWInterface;
++class ServerBitmap;
++class UtilityBitmap;
+ class Window;
+ class WindowBufferHWInterface;
+ 
+@@ -85,6 +88,20 @@ class WorkspacesView;
+ #define AS_REDRAW 'rdrw'
+ 
+ 
++// RenkuOS (from air/OS): a capture of a window's whole content another
++// thread waits for (Desktop::ReadWindowBitmap()), parts other windows cover
++// included.
++class WindowCaptureRequest : public BReferenceable {
++public:
++								WindowCaptureRequest(ServerBitmap* target);
++	virtual						~WindowCaptureRequest();
++
++			BReference<ServerBitmap> target;
++			sem_id				done;
++			status_t			result;
++};
++
++
+ class Window {
+ public:
+ 								Window(const BRect& frame, const char *name,
+@@ -233,7 +250,22 @@ public:
+ 									{ return fUpdateRequested; }
+ 
+ 			DrawingEngine*		GetDrawingEngine() const
++									{ return fCaptureSession
++										? fCaptureEngine.Get()
++										: fDrawingEngine.Get(); }
++
++			// RenkuOS (from air/OS): whole-content captures. QueueCapture()
++			// with the desktop write lock held, then StartCapture() in the
++			// window thread (AS_CAPTURE_WINDOW_CONTENT) asks the client for an
++			// update of the whole content, which is drawn into fCaptureBitmap
++			// instead of the screen; EndUpdate() hands the content over, and
++			// what was due on screen meanwhile is drawn there again.
++			// The screen's, also during a capture: for the decorator.
++			DrawingEngine*		ScreenDrawingEngine() const
+ 									{ return fDrawingEngine.Get(); }
++			status_t			QueueCapture(WindowCaptureRequest* request);
++			void				CancelCapture(WindowCaptureRequest* request);
++			void				StartCapture();
+ 
+ 			// managing a region pool
+ 			::RegionPool*		RegionPool()
+@@ -546,6 +578,23 @@ private:
+ 			// one: kUpdateWaiting until frame fUpdateFrame, then kUpdateDue.
+ 			int32				fDeferredUpdate;
+ 			uint32				fUpdateFrame;
++
++			// RenkuOS (from air/OS): whole-content captures, see
++			// StartCapture(). Last, for the same reason.
++			void				_FinishCapture();
++			void				_FreeCaptureEngine();
++			BRegion&			_DrawableContentRegion();
++
++			BReference<WindowCaptureRequest> fCaptureRequest;
++			bool				fCaptureSessionPending;
++			bool				fCaptureSession;
++			BReference<UtilityBitmap> fCaptureBitmap;
++			BRegion				fCaptureContentRegion;
++			// What was to be drawn on screen and went into the capture
++			// instead: drawn on screen again after it.
++			BRegion				fCaptureScreenDirty;
++			ObjectDeleter<BitmapHWInterface> fCaptureHWInterface;
++			ObjectDeleter<DrawingEngine> fCaptureEngine;
+ };
+ 
+ 
+diff --git a/src/servers/app/decorator/DecorManager.cpp b/src/servers/app/decorator/DecorManager.cpp
+index 3364a062..aa598e31 100644
+--- a/src/servers/app/decorator/DecorManager.cpp
++++ b/src/servers/app/decorator/DecorManager.cpp
+@@ -183,7 +183,7 @@ DecorManager::AllocateDecorator(Window* window)
+ 	if (window == fPreviewWindow) {
+ 		if (fPreviewDecor != NULL) {
+ 			return fPreviewDecor->AllocateDecorator(window->Desktop(),
+-				window->GetDrawingEngine(), window->Frame(), window->Title(),
++				window->ScreenDrawingEngine(), window->Frame(), window->Title(),
+ 				window->Look(), window->Flags());
+ 		} else {
+ 			fPreviewWindow = NULL;
+@@ -191,7 +191,7 @@ DecorManager::AllocateDecorator(Window* window)
+ 	}
+ 
+ 	return fCurrentDecor->AllocateDecorator(window->Desktop(),
+-		window->GetDrawingEngine(), window->Frame(), window->Title(),
++		window->ScreenDrawingEngine(), window->Frame(), window->Title(),
+ 		window->Look(), window->Flags());
+ }
+ 
