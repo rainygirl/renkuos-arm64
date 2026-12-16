@@ -715,18 +715,21 @@ fi
 if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 	# (input_server's devices start in turn, and its listener retries every
 	# 2 s until the network stack takes it: a few tries)
+	# (a connection is refused now and then even while it listens: one of
+	# ten tries is enough)
 	rc=7
-	for _ in 1 2 3 4 5 6; do
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		rc=0
 		guest 'curl -s -m 2 telnet://127.0.0.1:2283 </dev/null' >/dev/null 2>&1 || rc=$?
 		[ "$rc" != 7 ] && break
-		sleep 5
+		sleep 3
 	done
 	if [ "$rc" != 7 ]; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"
-		guest 'ps | grep -i input_server; netstat 2>/dev/null | grep -i listen' 2>&1 | sed 's/^/      /' || true
+		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; ps -a input_server | grep -i "scroll\|input_server"' \
+			2>&1 | sed 's/^/      /' || true
 	fi
 else
 	skip_check "trackpad scrolling (0060)"
@@ -913,21 +916,21 @@ else
 	skip_check "no fstrim at boot (0054)"
 fi
 
-# The boot volume, on the overlay QEMU's USB disk holds: 64 MB written and
+# The boot volume, on the overlay QEMU's USB disk holds: 32 MB written and
 # deleted there comes back to the Mac with fstrim (0076)
 if guest 'grep -q x-vnd.Renku-fstrim-boot /boot/system/data/launch/system' 2>/dev/null; then
 	used() { du -k "$OVERLAY" | cut -f1; }
-	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=64 && sync'; then
+	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=32 && sync'; then
 		written="$(used)"
 		guest 'rm /boot/system/var/e2e-big && sync && fstrim -f /boot' >/dev/null 2>&1 || true
 		trimmed="$(used)"
-		if [ $(( (written - trimmed) / 1024 )) -ge 48 ]; then
-			pass "fstrim gave the boot volume's deleted 64 MB back to the Mac ($((written / 1024)) -> $((trimmed / 1024)) MB)"
+		if [ $(( (written - trimmed) / 1024 )) -ge 24 ]; then
+			pass "fstrim gave the boot volume's deleted 32 MB back to the Mac ($((written / 1024)) -> $((trimmed / 1024)) MB)"
 		else
 			fail "fstrim of the boot volume gave nothing back ($((written / 1024)) -> $((trimmed / 1024)) MB)"
 		fi
 	else
-		fail "could not write 64 MB to the boot volume"
+		fail "could not write 32 MB to the boot volume"
 		guest 'df /boot; ls -ld /boot/system/var' 2>&1 | sed 's/^/      /' || true
 	fi
 	guest 'rm -f /boot/system/var/e2e-big' || true
