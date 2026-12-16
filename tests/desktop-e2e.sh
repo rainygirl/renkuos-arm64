@@ -52,7 +52,7 @@
 #   - a file written in the first boot is still in the home folder, and the
 #     SSH key with it;
 #   - the app installed in the first boot is installed again (0052);
-#   - renku_grow_boot left BFS its setting on the boot volume (0046, 0107).
+#   - renku_grow_boot left BFS its setting on the boot volume (0046, 0108).
 # Then a boot of that same overlay, after the session saved and picked up:
 #   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
 #     has nothing more to do (and took its setting away).
@@ -1065,7 +1065,7 @@ else
 fi
 # The boot volume grows into the overlay (0046): at login renku_grow_boot
 # stretches the partition and leaves BFS its setting where the boot loader
-# reads it, on the boot volume (0107) -- not in the home folder, a volume of
+# reads it, on the boot volume (0108) -- not in the home folder, a volume of
 # its own here. The file system grows on the next boot, the last one below.
 grow_setting() { guest 'test -f /boot/system/settings/kernel/drivers/bfs'; }
 boot_size_mb() {	# the boot volume's size, MiB
@@ -1080,7 +1080,7 @@ if wait_for 60 grow_setting; then
 	BOOT_MB_BEFORE="$(boot_size_mb)"
 	pass "renku_grow_boot left BFS its setting on the boot volume (/boot: ${BOOT_MB_BEFORE:-?} MiB)"
 else
-	skip_check "no setting for BFS on the boot volume after renku_grow_boot (0107)"
+	skip_check "no setting for BFS on the boot volume after renku_grow_boot (0108)"
 fi
 if [ "$TRIM_TESTED" = 1 ]; then
 	if [ -n "$KEPT_SUM" ] && [ "$(guest 'sha256sum /boot/home/e2e-kept-data' | cut -c1-64)" = "$KEPT_SUM" ]; then
@@ -1185,14 +1185,19 @@ if [ "$GROW_TESTED" = 1 ]; then
 	else
 		fail "ssh: no login after the boot volume grew"
 	fi
-	# shut down from inside (the power button is tested above; this boot is
-	# a short one, and it once came before the guest listened for it)
-	GUEST_NO_RETRY=1 guest 'shutdown' >/dev/null 2>&1 || true
+	# The power button once the login has settled, as in the boots above:
+	# pressed seconds after the login, while renku-mac-printers still waits
+	# in hey for print_server, a shutdown waits for good -- with or without
+	# a grown volume (Build ISO run 49926570239; the same under TCG on a Mac)
+	settled() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" \
+		&& grep -q /system/Deskbar <<<"$p" && ! grep -q renku-mac-printers <<<"$p"; }
+	wait_for "$STEP_TIMEOUT" settled || echo "      the login had not settled within ${STEP_TIMEOUT}s"
+	qmp system_powerdown || fail "QMP system_powerdown failed"
 	if wait_for 180 launcher_gone; then
 		wait "$LAUNCHER" 2>/dev/null || true
 		LAUNCHER=""
 	else
-		fail "the guest did not power off within 180s of shutdown"
+		fail "the guest did not power off within 180s of the power button"
 		stop_guest
 	fi
 fi

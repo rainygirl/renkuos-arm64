@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0107
+### 오디오 너머: 0005-0108
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -166,7 +166,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0104-airos-screen-saver-filter` | air/OS 0eea51b2b0의 screen_saver: input_server 필터가 libscreensaver 전체(libgame, libmedia 포함) 대신 설정 코드만 빌드합니다. |
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 | `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
-| `0107-boot-loader-system-driver-settings` | `renku_grow_boot`(0046)이 파티션을 늘린 뒤에도 라이브 디스크의 `/boot`가 이미지 크기(약 450 MiB)에 머물러, gcc나 rust_bin 같은 큰 패키지를 설치할 공간이 모자랐습니다. BFS는 `bfs` 드라이버 설정에 `grow_to_partition`이 있을 때만 마운트하면서 파티션 크기로 커지는데, 그 시점의 커널에는 부트 로더가 넘겨준 설정밖에 없고, 부트 로더는 부트 볼륨의 `home/config/settings/kernel/drivers`에서 읽습니다. 0048 이후 라이브의 홈 폴더는 그 디렉터리 위에 마운트되는 별도 볼륨이라, `renku_grow_boot`가 쓴 설정은 부트 로더가 보지 않는 홈 볼륨에 들어갔습니다. 이제 부트 로더가 부트 볼륨의 `system/settings/kernel/drivers`도 읽고(홈 폴더보다 먼저 읽어, 같은 이름이면 홈 폴더의 파일이 이깁니다) 이때 연 디스크립터를 닫습니다. `renku_grow_boot`는 설정을 그곳에 쓰고, 파일 시스템이 파티션보다 작은 동안은 설정을 남겨 두며, 볼륨이 파티션을 채우면 지워 다른 BFS 볼륨에는 적용되지 않게 합니다. 예전 이미지가 홈 폴더에 남긴 설정도 지웁니다. `tests/desktop-e2e.sh`는 늘어난 overlay로 한 번 더 부팅해 `/boot`가 overlay를 채우는지, 홈 폴더가 그대로인지, `renku_grow_boot`가 더 할 일이 없는지 확인합니다. |
+| `0108-boot-loader-system-driver-settings` | `renku_grow_boot`(0046)이 파티션을 늘린 뒤에도 라이브 디스크의 `/boot`가 이미지 크기(약 450 MiB)에 머물러, gcc나 rust_bin 같은 큰 패키지를 설치할 공간이 모자랐습니다. BFS는 `bfs` 드라이버 설정에 `grow_to_partition`이 있을 때만 마운트하면서 파티션 크기로 커지는데, 그 시점의 커널에는 부트 로더가 넘겨준 설정밖에 없고, 부트 로더는 부트 볼륨의 `home/config/settings/kernel/drivers`에서 읽습니다. 0048 이후 라이브의 홈 폴더는 그 디렉터리 위에 마운트되는 별도 볼륨이라, `renku_grow_boot`가 쓴 설정은 부트 로더가 보지 않는 홈 볼륨에 들어갔습니다. 이제 부트 로더가 부트 볼륨의 `system/settings/kernel/drivers`도 읽고(홈 폴더보다 먼저 읽어, 같은 이름이면 홈 폴더의 파일이 이깁니다) 이때 연 디스크립터를 닫습니다. `renku_grow_boot`는 설정을 그곳에 쓰고, 파일 시스템이 파티션보다 작은 동안은 설정을 남겨 두며, 볼륨이 파티션을 채우면 지워 다른 BFS 볼륨에는 적용되지 않게 합니다. 예전 이미지가 홈 폴더에 남긴 설정도 지웁니다. `tests/desktop-e2e.sh`는 늘어난 overlay로 한 번 더 부팅해 `/boot`가 overlay를 채우는지, 홈 폴더가 그대로인지, `renku_grow_boot`가 더 할 일이 없는지 확인합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

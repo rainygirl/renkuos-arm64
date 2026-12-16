@@ -33,7 +33,7 @@ index ab7a164..a877694 100644
   * system runs from the disk: neither is in use.
   *
 + * The setting goes to the boot volume's system/settings/kernel/drivers,
-+ * which the boot loader reads before the kernel mounts anything (0107). Not
++ * which the boot loader reads before the kernel mounts anything (0108). Not
 + * to ~/config/settings/kernel/drivers: the home folder is a volume of its
 + * own on the live disk (0048), and the boot loader never sees it. Once the
 + * file system fills its partition, the setting is taken away again.
@@ -51,7 +51,7 @@ index ab7a164..a877694 100644
 +	= "/boot/system/settings/kernel/drivers/bfs";
 +static const char* kHomeSettingsFile
  	= "/boot/home/config/settings/kernel/drivers/bfs";
-+	// where it went before 0107, on the home volume: no use to the boot
++	// where it went before 0108, on the home volume: no use to the boot
 +	// loader, and the kernel would read it for every BFS volume mounted later
 +static const char* kSettingsHeader
 +	= "# Written by renku_grow_boot: BFS grows a volume to fill its\n";
@@ -109,7 +109,7 @@ index ab7a164..a877694 100644
 -		printf("renku_grow_boot: the boot partition already fills %s\n", raw);
 +		// Already grown, or a disk with no room. Until the file system fills
 +		// its partition, BFS keeps the setting that makes it grow on the
-+		// next boot (the setting may never have reached it: before 0107 it
++		// next boot (the setting may never have reached it: before 0108 it
 +		// went to the home volume); afterwards it is not needed any more.
  		close(fd);
 +		off_t partitionSize = (off_t)le32((uint8*)&bfs.count) * kSectorSize;
