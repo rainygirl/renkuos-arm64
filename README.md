@@ -173,7 +173,13 @@ them, and RenkuOS's desktop is gone. A RenkuOS window opening, moving or
 closing does the same on the Mac; clicking one gives it the focus in both,
 and the keys go to it. RenkuOS's screen is the Mac's (below the menu bar,
 beside the Dock), a pixel for a pixel, and the Deskbar is a window like
-the rest. Control-Command-S again brings QEMU's window back.
+the rest. With more than one display it spans them all, at the scale of
+the sharpest, so a window can be moved from one to another (a window left
+in a gap between displays is not seen). The Mac's menu bar shows the menus
+of the RenkuOS window in front (`0080`), between QEMU's application menu
+and View; choosing an item there chooses it in RenkuOS
+(`RENKU_SEAMLESS_MENUS=0` keeps QEMU's menus). Control-Command-S again
+brings QEMU's window back.
 `RENKU_SEAMLESS=0` leaves it out.
 
 Each Mac window carries its RenkuOS window's title (Mission Control, the
@@ -228,7 +234,9 @@ so on. Symbolic links are left out. `RENKU_DROP=0` turns it off.
 ## Clipboard
 
 RenkuOS's clipboard and the Mac's are one (`0065`): text, styled text (RTF
-both ways, so bold stays bold) and pictures (PNG). A copy on either side can
+both ways, so bold stays bold), pictures (PNG), and files and folders
+(`0079`: copied in the Finder, pasted in a Tracker window, and the other
+way round, up to 256 MB at a time). A copy on either side can
 be pasted on the other at once -- RenkuOS sends its changes as they happen,
 the Mac's are looked at twice a second. In RenkuOS's Terminal,
 `renku_clipboard --copy` and `--paste` work as `pbcopy` and `pbpaste`.

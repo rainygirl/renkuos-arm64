@@ -303,6 +303,7 @@ static void UpdateUIInfoLocked(NSView* self, SEL _cmd) {
 // (seamless, below, proposes the screen's visible part for QEMU's window)
 static NSWindow* gSeamHost;
 static NSSize gSeamSize;
+static NSSize gSeamScreenFactor = {1, 1};  // QEMU's screen frame, against the view's
 
 static BOOL Proposing(NSWindow* window) {
     return gInUIInfo > 0 && ((gSize.width > 0 && IsOverlay(window))
@@ -328,8 +329,14 @@ static NSRect ScreenFrameOverride(NSScreen* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gScreenFrame)(self, _cmd);
     if (gOverlay != nil && Proposing(gOverlay) && self == gOverlay.screen)
         frame.size = ProposedSize(gOverlay);
-    else if (gSeamHost != nil && Proposing(gSeamHost) && self == gSeamHost.screen)
-        frame.size = ProposedSize(gSeamHost);
+    else if (gSeamHost != nil && Proposing(gSeamHost) && self == gSeamHost.screen) {
+        // RenkuOS's screen spans every display (seamless); the physical
+        // size QEMU works out for it (view / screen * the panel's) keeps the
+        // density of the densest display
+        NSSize size = ProposedSize(gSeamHost);
+        frame.size = NSMakeSize(size.width * gSeamScreenFactor.width,
+            size.height * gSeamScreenFactor.height);
+    }
     return frame;
 }
 
@@ -2324,6 +2331,26 @@ static NSWindow* SeamQemuWindow(void) {
     return nil;
 }
 
+// Every display's visible part and its scale, the host's display first:
+// NSValue rect, NSNumber scale, ... (gSeamFakeScreens: a test's)
+static NSArray* gSeamFakeScreens;
+static NSArray* SeamScreens(void) {
+    if (gSeamFakeScreens.count > 0)
+        return gSeamFakeScreens;
+    NSMutableArray* out = [NSMutableArray array];
+    NSScreen* host = gSeamHost.screen ?: NSScreen.mainScreen;
+    NSMutableArray<NSScreen*>* all = [NSScreen.screens mutableCopy];
+    if (host != nil && [all containsObject:host]) {
+        [all removeObject:host];
+        [all insertObject:host atIndex:0];
+    }
+    for (NSScreen* screen in all) {
+        [out addObject:[NSValue valueWithRect:screen.visibleFrame]];
+        [out addObject:@(screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1)];
+    }
+    return out;
+}
+
 static void SeamEnter(void) {
     if (gSeamOn || gOverlay != nil)
         return;
@@ -2335,10 +2362,27 @@ static void SeamEnter(void) {
     NSScreen* screen = host.screen ?: NSScreen.mainScreen;
     gSeamHost = host;
     gSeamView = host.contentView;
-    gSeamVisible = screen.visibleFrame;
-    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1;
-    gSeamSize = NSMakeSize(round(gSeamVisible.size.width * scale),
-        round(gSeamVisible.size.height * scale));
+    // RenkuOS's screen covers every display's visible part (what is between
+    // displays too: a window there is not seen), in pixels of the densest
+    NSArray* screens = SeamScreens();
+    NSRect hostVisible = screens.count > 0 ? [screens[0] rectValue] : screen.visibleFrame;
+    gSeamVisible = NSZeroRect;
+    CGFloat scale = 1;
+    for (NSInteger i = 0; i < (NSInteger)screens.count; i += 2) {
+        gSeamVisible = NSIsEmptyRect(gSeamVisible) ? [screens[i] rectValue]
+            : NSUnionRect(gSeamVisible, [screens[i] rectValue]);
+        scale = MAX(scale, [(NSNumber*)screens[i + 1] doubleValue]);
+    }
+    if (NSIsEmptyRect(gSeamVisible)) {
+        gSeamVisible = screen.visibleFrame;
+        scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1;
+    }
+    // as large as virtio_gpu's framebuffer goes (0040: 7680x4320)
+    scale = MIN(scale, MIN(7680 / gSeamVisible.size.width, 4320 / gSeamVisible.size.height));
+    gSeamSize = NSMakeSize(floor(gSeamVisible.size.width * scale),
+        floor(gSeamVisible.size.height * scale));
+    gSeamScreenFactor = NSMakeSize(hostVisible.size.width / gSeamVisible.size.width,
+        hostVisible.size.height / gSeamVisible.size.height);
     gSeamWindows = gSeamWindows ?: [NSMutableDictionary dictionary];
     gSeamDirty = CGRectNull;
     gSeamOn = YES;
@@ -2485,6 +2529,9 @@ static void SetUpSeamless(void) {
 //   cpu                      "ok <user s> <system s>" QEMU has used
 //   inputsource <id> [<mode>] the Mac's input source changed to that one:
 //                            "ok <what RenkuOS is told, ; between lines>"
+//   screens [<x>,<y>,<w>,<h>,<scale> ...]  seamless (again) as if these were
+//                            the displays (points, the host's first; none:
+//                            the real ones): "ok <guest w>x<guest h>"
 //   menubar                  "ok <n>", then the menu bar's titles a line
 //                            each, RenkuOS's marked "* " (0080)
 //   choose <menu>/<item>     that item of RenkuOS's menu chosen, by titles
@@ -2503,6 +2550,22 @@ static NSString* TestCommand(NSString* line) {
             componentsJoinedByString:@" "];
         DropFiles(@[[NSURL fileURLWithPath:path]], words[1].doubleValue, words[2].doubleValue);
         return @"ok";
+    }
+    if ([command isEqual:@"screens"]) {
+        NSMutableArray* fake = [NSMutableArray array];
+        for (NSUInteger i = 1; i < words.count; i++) {
+            NSArray<NSString*>* v = [words[i] componentsSeparatedByString:@","];
+            if (v.count != 5)
+                return @"no";
+            [fake addObject:[NSValue valueWithRect:NSMakeRect(v[0].doubleValue, v[1].doubleValue,
+                v[2].doubleValue, v[3].doubleValue)]];
+            [fake addObject:@(v[4].doubleValue)];
+        }
+        gSeamFakeScreens = fake;
+        SeamLeave();
+        SeamEnter();
+        return gSeamOn ? [NSString stringWithFormat:@"ok %.0fx%.0f", gSeamSize.width, gSeamSize.height]
+            : @"no";
     }
     if ([command isEqual:@"menubar"]) {
         NSMenu* bar = NSApp.mainMenu;

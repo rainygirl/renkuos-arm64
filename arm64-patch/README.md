@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0078
+### Beyond audio: 0005-0080
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -142,6 +142,8 @@ in the image rather than worked around in it:
 | `0076-usb-disk-unmap` | The live session's system is a qcow2 overlay on QEMU's USB disk, and it only grew: `usb_disk` took no discards. It now serves `B_TRIM_DEVICE` with SCSI UNMAP (one block range a command, at most 1 GB, QEMU's default `max_unmap_size`) -- only for QEMU's own disk (INQUIRY vendor "QEMU"), as many real USB bridges answer UNMAP badly. The launcher attaches the overlay with `discard=unmap`. Nothing trims `/boot` by itself, `fstrim /boot` does it when asked: a trim two minutes after the boot was tried, and a guest under TCG stopped answering for good in one of three boots with it. |
 | `0077-macfs-join-event-thread` | renku_macfs (0064, 0066) heard the Mac folder's changes on a thread it detached. An unmount -- every shutdown -- shut its socket and went on, and the add-on's code went away while the thread still slept or connected: userlandfs_server crashed, and debug_server's dialog for it kept the shutdown (and QEMU) waiting for a click. `macfs_destroy()` now joins the thread, which rests on a condition the unmount signals and publishes its socket before it waits on it: at most a connection attempt's 3 s. |
 | `0078-no-crash-dialog-at-shutdown` | An application that crashed during a shutdown got debug_server's dialog, and the shutdown waited for a click: QEMU never quit (seen in CI with renku_windows). The registrar makes a port named "system:shutting down" while it shuts down; debug_server, finding it, kills a crashed team without asking (its report still goes to the Mac, 0075). renku_windows and renku_clipboard end with `_exit()` once they quit: their connection threads still used the application's lock while `main()`'s destructor took it away. |
+| `0079-clipboard-files` | Files and folders on the clipboard, both ways. renku_clipboard (0065) sends Tracker's copied entries (its `r<dev>_<ino>` refs) as a tar archive, `application/x-renku-files`, up to 256 MB, with their paths as text when nothing else is; files coming from the Mac are put in `~/config/cache/renku-clipboard/` and on the clipboard as Tracker's copy, so a Tracker window pastes them. `--files` prints what is copied, `--copy-files` copies paths. The dylib does the same with the Finder's file URLs, unpacking into `~/Library/Caches/RenkuOS/Clipboard`. |
+| `0080-window-menus-for-mac` | renku_windows (0067) reads a window's menu bar through its own scripting (`MenuBar`, `Menu`, `MenuItem`: label, enabled, marked, two submenu levels) and invokes an item for the Mac (`menus <token>`, `menu <token> <path>`), so in seamless mode the Mac's menu bar shows the front window's menus and choosing one there chooses it in RenkuOS. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

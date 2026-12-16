@@ -16,7 +16,8 @@
 #     Mac window; a click on a window behind another gives it the focus,
 #     and the Mac's key window follows; the Mac's menu bar shows the
 #     front window's menus, and an item chosen there is chosen in RenkuOS
-#     (0080); leaving seamless puts QEMU's window back;
+#     (0080); with two displays RenkuOS's screen spans both; leaving
+#     seamless puts QEMU's window back;
 #   - closing the window saves the session, and the next start picks it up;
 #     the power button then shuts the guest down.
 #
@@ -500,6 +501,22 @@ if [ -n "$home_token" ] && guest 'grep -q "menus %" /bin/renku_windows' 2>/dev/n
 else
 	echo "skip  the Mac's menu bar (0080) -- an image from before it"
 fi
+# two displays side by side, the second a Retina one: RenkuOS's screen spans
+# both, in the second's pixels (800+800 points wide, 600 high, at 2x)
+two="$(notch screens 0,0,800,600,1 800,0,800,600,2)"
+if [ "$two" = "ok 3200x1200" ]; then
+	spans() { [ "$(notch windows | head -1 | cut -d' ' -f7-8)" = "3200 1200" ]; }
+	if wait_for 60 spans; then
+		pass "with two displays RenkuOS's screen spans both, at the denser one's scale (3200x1200)"
+	else
+		fail "RenkuOS's screen did not follow two displays: $(notch windows | head -1)"
+	fi
+else
+	fail "seamless on two displays: '$two'"
+fi
+back="$(notch screens)"
+real_size() { [ "$(notch windows | head -1 | cut -d' ' -f7-8)" != "3200 1200" ]; }
+wait_for 60 real_size || fail "RenkuOS's screen did not come back to the real display: $back, $(notch windows | head -1)"
 if [ "$(notch seamless off)" = ok ] && [ "$(notch windows | head -1 | cut -d' ' -f2)" = 0 ]; then
 	pass "leaving seamless puts QEMU's window back"
 else

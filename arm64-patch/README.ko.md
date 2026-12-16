@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0078
+### 오디오 너머: 0005-0080
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -139,6 +139,8 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0076-usb-disk-unmap` | 라이브 세션의 시스템은 QEMU의 USB 디스크에 붙은 qcow2 overlay인데, `usb_disk`가 discard를 받지 않아 커지기만 했습니다. 이제 `B_TRIM_DEVICE`를 SCSI UNMAP으로 처리합니다(명령마다 블록 범위 하나, 최대 1 GB, QEMU의 기본 `max_unmap_size`). 실제 USB 브리지 상당수가 UNMAP에 제대로 답하지 않으므로 QEMU의 디스크(INQUIRY 제조사 "QEMU")에만 씁니다. 실행기는 overlay를 `discard=unmap`으로 붙입니다. `/boot`는 저절로 trim하지 않고 `fstrim /boot`를 요청할 때만 합니다. 부팅 2분 뒤 trim하게 했더니 TCG 게스트가 세 번 중 한 번 응답하지 않게 되어 뺐습니다. |
 | `0077-macfs-join-event-thread` | renku_macfs(0064, 0066)는 맥 폴더의 변경을 detach한 스레드에서 들었습니다. 언마운트(종료할 때마다)는 그 소켓만 닫고 진행했고, 스레드가 아직 쉬거나 연결하는 중에 add-on 코드가 내려가 userlandfs_server가 죽었습니다. 그 충돌 대화상자가 클릭을 기다리느라 종료와 QEMU가 멈췄습니다. 이제 `macfs_destroy()`가 스레드를 join합니다. 스레드는 언마운트가 알리는 조건에서 쉬고, 기다리기 전에 소켓을 알려 두므로 길어야 연결 시도 한 번(3초)입니다. |
 | `0078-no-crash-dialog-at-shutdown` | 종료 도중 죽은 앱에 debug_server가 대화상자를 띄우면 종료가 클릭을 기다리느라 QEMU가 꺼지지 않았습니다(CI에서 renku_windows로 확인). registrar가 종료하는 동안 "system:shutting down"이라는 포트를 만들고, debug_server는 그 포트가 있으면 묻지 않고 그 팀을 끝냅니다(보고서는 그대로 맥으로, 0075). renku_windows와 renku_clipboard는 종료할 때 `_exit()`로 끝납니다. `main()`의 소멸자가 앱의 잠금을 치우는 동안에도 연결 스레드가 그 잠금을 쓰고 있었기 때문입니다. |
+| `0079-clipboard-files` | 파일과 폴더도 클립보드로 양쪽으로 오갑니다. renku_clipboard(0065)는 Tracker가 복사한 항목(`r<dev>_<ino>` ref)을 tar 묶음 `application/x-renku-files`로(256 MB까지) 보내고, 다른 글이 없으면 경로를 글로도 보냅니다. 맥에서 온 파일은 `~/config/cache/renku-clipboard/`에 풀어 Tracker의 복사로 클립보드에 올리므로 Tracker 창에 붙여 넣을 수 있습니다. `--files`는 복사된 것을 보여 주고 `--copy-files`는 경로를 복사합니다. dylib은 Finder의 파일 URL로 같은 일을 하고 `~/Library/Caches/RenkuOS/Clipboard`에 풉니다. |
+| `0080-window-menus-for-mac` | renku_windows(0067)가 창 자신의 스크립팅(`MenuBar`, `Menu`, `MenuItem`: 이름, 활성, 표시, 하위 메뉴 두 단계)으로 메뉴 막대를 읽고 항목을 실행합니다(`menus <토큰>`, `menu <토큰> <경로>`). 심리스에서 맥의 메뉴 막대가 앞 창의 메뉴를 보여 주고, 거기서 고른 항목이 RenkuOS에서 실행됩니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

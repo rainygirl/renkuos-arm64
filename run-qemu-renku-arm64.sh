@@ -136,6 +136,9 @@
 #   beside the Dock, a pixel for a pixel. Starts in a window (not full
 #   screen) and turns seamless once RenkuOS's desktop is up.
 #   RENKU_SEAMLESS=0 leaves it out altogether.
+#   The Mac's menu bar shows the menus of the RenkuOS window in front (0080);
+#   RENKU_SEAMLESS_MENUS=0 keeps QEMU's own. With several displays RenkuOS's
+#   screen spans them all, at the sharpest one's scale.
 #
 # Clipboard (on by default, arm64-patch 0065):
 #   RenkuOS's clipboard and the Mac's are one: text, styled text (RTF both
@@ -1242,6 +1245,7 @@ if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$SEAM_PORT" ]; then
 	ENV_ARGS+=(QEMU_SEAMLESS_PORT="$SEAM_PORT" QEMU_SEAMLESS_QMP="$SEAM_QMP")
 	case "${COCOA:-}" in *swap-opt-cmd=on*) ENV_ARGS+=(QEMU_SEAMLESS_SWAP_CMD=1) ;; esac
 	[ "$SEAMLESS" = "1" ] && ENV_ARGS+=(QEMU_SEAMLESS=1)
+	[ "${RENKU_SEAMLESS_MENUS:-1}" = "1" ] || ENV_ARGS+=(QEMU_SEAMLESS_MENUS=0)
 fi
 # (tests/window-e2e.sh: what a person would do with the window, over a socket)
 if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "${RENKU_NOTCH_TEST:-}" ]; then
