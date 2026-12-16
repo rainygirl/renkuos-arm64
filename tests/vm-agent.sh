@@ -68,6 +68,12 @@ BOOT_WAIT="$BOOT_TIMEOUT" python3 -I "$DIR/tests/vm-agent/vm_agent_test.py" "$SO
 CLIENT=$!
 
 finish() {
+	# (VM_AGENT_HOLD=<file>: the guest stays up until that file is gone, to
+	# look into it -- SSH: the key and port in launcher.log's directory)
+	if [ -n "${VM_AGENT_HOLD:-}" ]; then
+		echo "holding: rm $VM_AGENT_HOLD to end (ssh -i $KEY -p $SSH_PORT baron@127.0.0.1)"
+		while [ -e "$VM_AGENT_HOLD" ] && kill -0 "$LAUNCHER" 2>/dev/null; do sleep 2; done
+	fi
 	kill "$CLIENT" 2>/dev/null || true
 	if kill -0 "$LAUNCHER" 2>/dev/null; then
 		kill -TERM "$LAUNCHER" 2>/dev/null || true

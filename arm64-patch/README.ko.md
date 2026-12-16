@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0095
+### 오디오 너머: 0005-0096
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -156,6 +156,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0093-airos-hardening` | air/OS의 사용자 영역 보안 강화(MIT): 이 트리가 빌드하는 것에 실행 불가 스택, RELRO, BIND_NOW. 재배치 뒤 RELRO 구역을 읽기 전용으로(이것을 가진 미리 빌드된 패키지에도). 스택 카나리 첫 바이트 0, 심볼릭 링크 확장 길이 제한, `_FORTIFY_SOURCE` 헤더(프로그램이 요청할 때만). 키 저장소(SMB 암호, 0088)는 본인만: 0700/0600, 심볼릭 링크 거부, 손상된 데이터베이스는 지우지 않고 보존. |
 | `0094-follow-mac-appearance` | renku_windows(0067)가 Mac에서 "appearance dark\|light"를 받아 다크 모드(0090)를 맞춥니다. qemu-notch dylib이 연결할 때와 Mac 외관이 바뀔 때 보냅니다. `RENKU_FOLLOW_MAC_APPEARANCE=0`이면 끕니다. |
 | `0095-seamless-window-pixels` | 심리스에서 RenkuOS 안에서 다른 창에 가려진 창이 Mac에서는 그 부분까지 자기 화소로 보입니다. air/OS의 창 캡처(MIT; 0fec0a7d2b, 5da6c97a3b, 5a13342fa6과 310947c190의 고침)가 가려진 창을 화면 밖에서 다시 그립니다. renku_windows는 가려진 창을 표시하고(넷째 필드) `pixels <token>`에 내용의 PNG로 답하며, dylib은 창의 보이는 부분이 바뀔 때 요청해(초당 최대 다섯 번, 한 번에 하나) 가려진 부분에 덮어 그립니다. air/OS의 초록색 "캡처 중" 탭은 뺐습니다. 캡처 뒤에는 화면에 그려야 했던 부분만 다시 그려, Mac의 요청이 스스로 이어지지 않게 했습니다. `RENKU_SEAMLESS_PIXELS=0`이면 끕니다. |
+| `0096-mac-folder-one-run` | `renku-mac-folder`가 한 번에 하나만 돕니다(`/tmp`의 잠금). UTM에서는 로그인 때의 실행(런처 폴더용 3번 시도)과 vm_agent의 실행(0086)이 함께 시작되는데, 앞의 것이 끝에 `/Mac`을 지워, 가끔 뒤의 것이 `mkdir`한 뒤 마운트하기 전에 사라졌습니다. 마운트 지점은 시도마다 만들고, 아무것도 마운트되지 않았을 때만 지웁니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

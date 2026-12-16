@@ -1,0 +1,50 @@
+From: RENKU arm64
+Subject: [PATCH] renku-mac-folder: one run at a time
+
+Under UTM (0086) two runs of renku-mac-folder start together: the
+login's (data/launch/user, 3 tries, for the launcher's folder) and
+vm_agent's (30 tries, once its shared-folder bridge is up). The first,
+finding no launcher's folder, removed /Mac at its end, and when that
+came between the other's mkdir and its mounts, every try after failed:
+/Mac stayed missing, now and then. The runs now take a lock (a directory
+in /tmp, broken after 300 s), the mount point is made before each try,
+a run finds /Mac mounted by the one it waited for, and /Mac is removed
+only when nothing is mounted there.
+---
+diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
+index 1fc96914..4121c7b4 100755
+--- a/data/system/boot/renku-mac-folder
++++ b/data/system/boot/renku-mac-folder
+@@ -16,13 +16,30 @@ mountPoint=/Mac
+ tries="${1:-3}"
+ # (a session resumed from a save has it mounted already)
+ [ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && exit 0
+-mkdir -p "$mountPoint" || exit 0
++# One at a time: the login's run (3 tries) and vm_agent's (more) start
++# together under UTM, and the first, finding no launcher's folder, removed
++# /Mac while the other was about to mount there -- every try after failed.
++# (a lock older than its longest run, from a session that ended, is broken)
++lock=/tmp/renku-mac-folder.lock
++waited=0
++until mkdir "$lock" 2>/dev/null; do
++	waited=$((waited + 1))
++	[ "$waited" -gt 300 ] && { rm -rf "$lock"; continue; }
++	sleep 1
++done
++trap 'rmdir "$lock" 2>/dev/null' EXIT
++mounted() {
++	[ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ]
++}
++# (mounted meanwhile by the run waited for)
++mounted && exit 0
+ try=0
+ while [ "$try" -lt "$tries" ]; do
+ 	try=$((try + 1))
++	mkdir -p "$mountPoint" || exit 0
+ 	mount -t userlandfs -p renku_macfs "$mountPoint" 2>/tmp/renku-mac-folder.err && exit 0
+ 	sleep 2
+ done
+ echo "renku-mac-folder: no /Mac after $tries tries: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log
+-rmdir "$mountPoint" 2>/dev/null
++mounted || rmdir "$mountPoint" 2>/dev/null
+ exit 0

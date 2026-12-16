@@ -227,13 +227,16 @@ def host_file(name):
         return None
 
 
+# (vm_agent's mount waits for the login's to end, 0096; under TCG both are slow)
 mounted = wait_for(lambda: "there from the start" in guest("cat /Mac/shared-at-boot.txt", check=False),
-                   timeout=60)
+                   timeout=180)
 by_hand = False
 if not mounted:
     # why: the bridge, a mount by hand, the syslog; then the tests go on with it
-    print("      " + guest("printf 'HELLO\\n' | nc -w 3 127.0.0.1 2284; "
-                           "cat /var/log/renku-mac-folder.log; "
+    print("      " + guest("ps | grep -i 'renku-mac-folder\\|userlandfs' | grep -v grep; "
+                           "ls -ld /Mac /tmp/renku-mac-folder.lock 2>&1; "
+                           "cat /tmp/renku-mac-folder.err /var/log/renku-mac-folder.log 2>&1; "
+                           "netstat -n 2>/dev/null | grep 2284; "
                            "mkdir -p /Mac; mount -t userlandfs -p renku_macfs /Mac 2>&1; echo mount: $?; "
                            "grep -i 'macfs\\|userlandfs\\|shared folder\\|vm_agent' /var/log/syslog | tail -n 15",
                            check=False).replace("\n", "\n      "), flush=True)
