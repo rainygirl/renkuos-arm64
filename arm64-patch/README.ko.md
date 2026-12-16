@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0077
+### 오디오 너머: 0005-0078
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -138,6 +138,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0075-crash-reports-to-mac` | 앱이 죽어도 버그 보고서를 쓰는 맥에는 아무것도 남지 않았습니다. `~/config/cache/renku-mac-crashes`가 있으면(실행기가 만듦) 죽어서 종료되는(또는 코어 파일을 쓰는) 팀의 debug_server 보고서(멈춘 스레드와 스레드마다의 스택, 불러온 이미지)도 그곳에 씁니다. 먼저 `.writing`에 쓰고 다 쓰면 옮깁니다. 실행기는 이를 `reports/crashes`에 보관하고, 어떤 앱이 종료됐는지 맥에 알리며, `--report`에 최근 다섯 개를 넣습니다. Debugger로 넘긴 팀이나 사용자가 보고서를 저장한 팀은 그쪽에 맡깁니다. |
 | `0076-usb-disk-unmap` | 라이브 세션의 시스템은 QEMU의 USB 디스크에 붙은 qcow2 overlay인데, `usb_disk`가 discard를 받지 않아 커지기만 했습니다. 이제 `B_TRIM_DEVICE`를 SCSI UNMAP으로 처리합니다(명령마다 블록 범위 하나, 최대 1 GB, QEMU의 기본 `max_unmap_size`). 실제 USB 브리지 상당수가 UNMAP에 제대로 답하지 않으므로 QEMU의 디스크(INQUIRY 제조사 "QEMU")에만 씁니다. 실행기는 overlay를 `discard=unmap`으로 붙입니다. `/boot`는 저절로 trim하지 않고 `fstrim /boot`를 요청할 때만 합니다. 부팅 2분 뒤 trim하게 했더니 TCG 게스트가 세 번 중 한 번 응답하지 않게 되어 뺐습니다. |
 | `0077-macfs-join-event-thread` | renku_macfs(0064, 0066)는 맥 폴더의 변경을 detach한 스레드에서 들었습니다. 언마운트(종료할 때마다)는 그 소켓만 닫고 진행했고, 스레드가 아직 쉬거나 연결하는 중에 add-on 코드가 내려가 userlandfs_server가 죽었습니다. 그 충돌 대화상자가 클릭을 기다리느라 종료와 QEMU가 멈췄습니다. 이제 `macfs_destroy()`가 스레드를 join합니다. 스레드는 언마운트가 알리는 조건에서 쉬고, 기다리기 전에 소켓을 알려 두므로 길어야 연결 시도 한 번(3초)입니다. |
+| `0078-no-crash-dialog-at-shutdown` | 종료 도중 죽은 앱에 debug_server가 대화상자를 띄우면 종료가 클릭을 기다리느라 QEMU가 꺼지지 않았습니다(CI에서 renku_windows로 확인). registrar가 종료하는 동안 "system:shutting down"이라는 포트를 만들고, debug_server는 그 포트가 있으면 묻지 않고 그 팀을 끝냅니다(보고서는 그대로 맥으로, 0075). renku_windows와 renku_clipboard는 종료할 때 `_exit()`로 끝납니다. `main()`의 소멸자가 앱의 잠금을 치우는 동안에도 연결 스레드가 그 잠금을 쓰고 있었기 때문입니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

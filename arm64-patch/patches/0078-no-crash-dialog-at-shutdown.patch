@@ -1,0 +1,121 @@
+From: RENKU arm64
+Subject: [PATCH] A crash while the system shuts down is not put to the user
+
+An application that crashed during a shutdown got debug_server's dialog,
+and the registrar's shutdown then waited for the user to click it: QEMU
+never quit, the launcher gave up after 120 s and quit it without a clean
+shutdown (seen in CI with renku_windows, and with renku_macfs before 0077).
+
+- The registrar makes a port named "system:shutting down" when a shutdown
+  starts and deletes it when one is cancelled. debug_server, finding it,
+  kills a crashed team without asking (its report is still saved for the
+  Mac, 0075), unless its settings say otherwise.
+- renku_windows and renku_clipboard end with _exit() once their
+  application quits: their connection threads still used the application's
+  lock while main()'s destructor and exit() took it away ("mutex->owner ==
+  -1" in renku_windows' watcher).
+
+---
+diff --git a/headers/private/app/RegistrarDefs.h b/headers/private/app/RegistrarDefs.h
+index 0bb5d854..06ece565 100644
+--- a/headers/private/app/RegistrarDefs.h
++++ b/headers/private/app/RegistrarDefs.h
+@@ -32,6 +32,9 @@ extern const char* kRAppLooperPortName;
+ #endif
+ 
+ #define B_REGISTRAR_AUTHENTICATION_PORT_NAME	"auth"
++// A port of this name exists while the system shuts down (debug_server then
++// asks no one what to do with a team that crashed)
++#define B_REGISTRAR_SHUTTING_DOWN_PORT_NAME	"system:shutting down"
+ 
+ 
+ // message constants
+diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
+index 5ff14e54..061bb9a8 100644
+--- a/src/bin/renku_clipboard/renku_clipboard.cpp
++++ b/src/bin/renku_clipboard/renku_clipboard.cpp
+@@ -788,5 +788,7 @@ main(int argc, char** argv)
+ 
+ 	ClipboardApp app;
+ 	app.Run();
+-	return 0;
++	// (its connection threads still use the application: no destructor and
++	// exit() under them, as in renku_windows)
++	_exit(0);
+ }
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index a41cabcd..71cb73a4 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -435,5 +435,9 @@ main()
+ {
+ 	WindowsApp app;
+ 	app.Run();
+-	return 0;
++	// The listener, reader and watcher threads still use the application's
++	// lock: going through its destructor and exit() under them made one
++	// unlock a mutex that was gone, at every other shutdown, and the crash
++	// dialog kept the shutdown waiting. Nothing is left to save.
++	_exit(0);
+ }
+diff --git a/src/servers/debug/DebugServer.cpp b/src/servers/debug/DebugServer.cpp
+index b4a09fcc..b988581a 100644
+--- a/src/servers/debug/DebugServer.cpp
++++ b/src/servers/debug/DebugServer.cpp
+@@ -1041,6 +1041,13 @@ TeamDebugHandler::_HandleMessage(DebugMessage *message)
+ 		// if not specifically overridden.
+ 		if (!explicitActionFound)
+ 			debugAction = kActionDebugTeam;
++	} else if (debugAction == kActionPromptUser
++		&& find_port(B_REGISTRAR_SHUTTING_DOWN_PORT_NAME) >= 0) {
++		// the system shuts down: a dialog would keep it waiting for a click
++		// (the report is saved for the Mac all the same, 0075)
++		debug_printf("debug_server: the system shuts down, killing team %"
++			B_PRId32 " without asking\n", fTeam);
++		debugAction = kActionKillTeam;
+ 	} else if (debugAction == kActionPromptUser && USE_GUI
+ 		&& _AreGUIServersAlive() && _InitGUI() == B_OK) {
+ 		// normal app -- tell the user
+diff --git a/src/servers/registrar/TRoster.cpp b/src/servers/registrar/TRoster.cpp
+index 1b1733d0..7b590cab 100644
+--- a/src/servers/registrar/TRoster.cpp
++++ b/src/servers/registrar/TRoster.cpp
+@@ -136,7 +136,8 @@ TRoster::TRoster()
+ 	fRecentDocuments(),
+ 	fRecentFolders(),
+ 	fLastToken(0),
+-	fShuttingDown(false)
++	fShuttingDown(false),
++	fShuttingDownPort(-1)
+ {
+ 	find_directory(B_SYSTEM_DIRECTORY, &fSystemAppPath);
+ 	find_directory(B_SYSTEM_SERVERS_DIRECTORY, &fSystemServerPath);
+@@ -1362,6 +1363,16 @@ TRoster::SetShuttingDown(bool shuttingDown)
+ 
+ 	fShuttingDown = shuttingDown;
+ 
++	// for debug_server: a crash while the system shuts down is not put to
++	// the user, whose answer the shutdown would wait for
++	if (shuttingDown && fShuttingDownPort < 0) {
++		fShuttingDownPort = create_port(1,
++			B_REGISTRAR_SHUTTING_DOWN_PORT_NAME);
++	} else if (!shuttingDown && fShuttingDownPort >= 0) {
++		delete_port(fShuttingDownPort);
++		fShuttingDownPort = -1;
++	}
++
+ 	if (shuttingDown)
+ 		_SaveRosterSettings();
+ }
+diff --git a/src/servers/registrar/TRoster.h b/src/servers/registrar/TRoster.h
+index f0954bc9..c6974bbe 100644
+--- a/src/servers/registrar/TRoster.h
++++ b/src/servers/registrar/TRoster.h
+@@ -124,6 +124,7 @@ private:
+ 			RecentEntries	fRecentFolders;
+ 			uint32			fLastToken;
+ 			bool			fShuttingDown;
++			port_id			fShuttingDownPort;
+ 			BPath			fSystemAppPath;
+ 			BPath			fSystemServerPath;
+ };
