@@ -1,5 +1,5 @@
 From: RENKU arm64
-Subject: [PATCH] usb_disk: discard (SCSI UNMAP) on QEMU's disk; trim /boot at boot
+Subject: [PATCH] usb_disk: discard (SCSI UNMAP) on QEMU's disk
 
 The live session's system is a qcow2 overlay attached as QEMU's USB disk.
 It only ever grew: what was installed and removed, caches and logs gone,
@@ -13,38 +13,12 @@ USB disk is left alone, as many USB bridges answer UNMAP badly. The
 launcher attaches the overlay with discard=unmap, so QEMU gives the space
 back (with a backing file, a discarded cluster reads as zeros).
 
-data/launch/system trims /boot once a boot as well, next to /boot/home
-(0054): two minutes after the boot, as the trim holds the volume's block
-allocator while it looks at all of its free space, and after a sync, as a
-block freed in a transaction not yet written would otherwise be trimmed
-while the disk still names it.
+Nothing trims /boot by itself: `fstrim /boot` does it when asked. (A
+trim of /boot two minutes after the boot was tried, and a guest under TCG
+stopped answering for good in one of three boots with it; until that is
+understood, it is left to the user.)
 
 ---
-diff --git a/data/launch/system b/data/launch/system
-index 4a66d115..4aa325a5 100644
---- a/data/launch/system
-+++ b/data/launch/system
-@@ -84,6 +84,20 @@ job x-vnd.Renku-fstrim {
- 	on initial_volumes_mounted
- }
- 
-+job x-vnd.Renku-fstrim-boot {
-+	# The same for the boot volume: the live session's system overlay is
-+	# QEMU's USB disk, which takes discards (usb_disk's UNMAP, only for
-+	# QEMU's disk) -- what was installed and removed, caches and logs gone,
-+	# goes back to the Mac. Two minutes after the boot: the trim holds the
-+	# volume's block allocator while it looks at all of its free space,
-+	# and the boot writes to it. sync first: a block freed in a transaction
-+	# not yet written would otherwise be trimmed while the disk still names
-+	# it.
-+	launch /bin/sh -c "sleep 120; sync; exec /bin/fstrim -f /boot"
-+	no_safemode
-+	on initial_volumes_mounted
-+}
-+
- job x-vnd.Haiku-cddb_lookup {
- 	launch /system/bin/cddb_lookup
- 	no_safemode
 diff --git a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
 index f1e18d44..6b4b7ddf 100644
 --- a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp

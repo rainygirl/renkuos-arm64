@@ -728,7 +728,7 @@ if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"
-		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; ps -a input_server | grep -i "scroll\|input_server"' \
+		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; echo "threads named renku scroll: $(ps -a | grep -ci "renku scroll")"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
 			2>&1 | sed 's/^/      /' || true
 	fi
 else
@@ -918,7 +918,7 @@ fi
 
 # The boot volume, on the overlay QEMU's USB disk holds: 32 MB written and
 # deleted there comes back to the Mac with fstrim (0076)
-if guest 'grep -q x-vnd.Renku-fstrim-boot /boot/system/data/launch/system' 2>/dev/null; then
+if guest 'fstrim -f /boot 2>&1' 2>/dev/null | grep -q '^Trimmed'; then
 	used() { du -k "$OVERLAY" | cut -f1; }
 	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=32 && sync'; then
 		written="$(used)"

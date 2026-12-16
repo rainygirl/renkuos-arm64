@@ -349,9 +349,10 @@ and clicking it runs `pkgman update` for them in a Terminal (`0052`).
 
 Files deleted in the guest give their space back to the Mac at the next
 boot: RenkuOS discards the home volume's free space then (`fstrim`, `0054`),
-and QEMU drops those parts of the home disk. The system volume does the
-same (`0076`): what was installed and removed no longer stays in the
-overlay until the next release.
+and QEMU drops those parts of the home disk. The system volume takes
+discards too (`0076`), but only when asked: `fstrim /boot` in Terminal gives
+back what was installed and removed, instead of leaving it in the overlay
+until the next release.
 
 `--status` also says what RenkuOS's files take on the Mac, and how much
 `--clean` would free: with RenkuOS shut down, it removes what an

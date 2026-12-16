@@ -337,9 +337,9 @@
 #   Mac shows which one quit, and --report includes the last five.
 #
 # Disk space:
-#   A guest with arm64-patch 0076 trims the system's free space at boot as
-#   well as the home folder's, so the overlay gives back what was installed
-#   and removed. --status says what the files here take and what --clean
+#   A guest with arm64-patch 0076 takes discards on the system volume
+#   too: `fstrim /boot` in RenkuOS gives back what was installed and
+#   removed (the home folder's is trimmed at every boot, 0054). --status says what the files here take and what --clean
 #   would free; --clean (with RenkuOS shut down) removes what an interrupted
 #   download or copy left, the copies --restore set aside, and reports,
 #   crash reports and serial logs over RENKU_CLEAN_DAYS (30) days old --
@@ -1058,8 +1058,8 @@ if [ "$LIVE" = "1" ]; then
 				|| echo "could not enlarge $ISO_OVERLAY to ${LIVE_DISK_GB}G" >&2
 		fi
 	fi
-	# discard=unmap: a guest with arm64-patch 0076 trims the system's free
-	# space at boot, and QEMU gives it back to the Mac
+	# discard=unmap: a guest with arm64-patch 0076 passes `fstrim /boot` on,
+	# and QEMU gives the space back to the Mac
 	MEDIA=(-drive file="$ISO_OVERLAY",if=none,id=drv0,format=qcow2,discard=unmap
 	       -device usb-storage,bus=usb.0,drive=drv0)
 	echo "medium:   $ISO (live, writes persist in $ISO_OVERLAY -- delete it to reset)"
@@ -2200,8 +2200,10 @@ while (kill 0, $owner_pid) {
 					$apps_seen = $list;
 					# the Mac's shortcuts follow, once made
 					if ($mac_apps ne '' && -d $mac_apps && -f $mac_apps_tool && @shortcut) {
-						system('perl', $mac_apps_tool, $mirror, $mac_apps, @shortcut) == 0
-							and print "apps:     the Mac's shortcuts to RenkuOS's applications are up to date\n";
+						# (the tool prints how many it made: the line says it instead)
+						my $made = `perl \Q$mac_apps_tool\E \Q$mirror\E \Q$mac_apps\E @{[map { quotemeta } @shortcut]}`;
+						chomp $made;
+						$? == 0 and print "apps:     the Mac's shortcuts to RenkuOS's applications are up to date ($made)\n";
 					}
 				}
 			}
