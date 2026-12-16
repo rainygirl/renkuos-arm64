@@ -34,6 +34,22 @@ tree's code (its MIME fallback stays, its GenericLock() returns an error).
 A Mac shares a folder over SMB (System Settings > General > Sharing > File
 Sharing): from QEMU's user network the Mac is 10.0.2.2.
 ---
+diff --git a/build/jam/packages/UserlandFS b/build/jam/packages/UserlandFS
+index 4f44cf5e..de6bc64e 100644
+--- a/build/jam/packages/UserlandFS
++++ b/build/jam/packages/UserlandFS
+@@ -9,8 +9,9 @@ AddFilesToPackage add-ons kernel file_systems : userlandfs ;
+ # server
+ AddFilesToPackage servers : userlandfs_server ;
+ 
+-# FUSE add-ons: a folder of the Mac this guest runs on (RenkuOS)
+-AddFilesToPackage add-ons userlandfs : renku_macfs ;
++# FUSE add-ons: a folder of the Mac this guest runs on (RenkuOS), and the
++# shares of SMB2 and SMB3 servers (smbfs, air/OS's, with libsmb2 inside)
++AddFilesToPackage add-ons userlandfs : renku_macfs smbfs ;
+ 
+ 
+ # libs
 diff --git a/headers/libs/libsmb2/smb2/libsmb2-dcerpc-lsa.h b/headers/libs/libsmb2/smb2/libsmb2-dcerpc-lsa.h
 new file mode 100644
 index 00000000..26d7f3cc
@@ -4261,6 +4277,18 @@ index 87fca441..a5c49237 100644
  /**
   * Ioctl flags
   *
+diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
+index 4256e208..1dc06a38 100644
+--- a/src/add-ons/kernel/file_systems/Jamfile
++++ b/src/add-ons/kernel/file_systems/Jamfile
+@@ -17,6 +17,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems packagefs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ramfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems reiserfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems renku_macfs ;
++SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
 diff --git a/src/add-ons/kernel/file_systems/smbfs/Connection.cpp b/src/add-ons/kernel/file_systems/smbfs/Connection.cpp
 new file mode 100644
 index 00000000..3d38aa24

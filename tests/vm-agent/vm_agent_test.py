@@ -200,11 +200,12 @@ want = {
 
 
 def pasted():
-    out = guest("cd /tmp/pastehere && find . -type f -exec md5sum {} +", check=False)
+    # (each file by name: RenkuOS's minimum image may have no find)
     have = {}
-    for line in out.splitlines():
-        digest, _, path = line.partition("  ")
-        have[path[2:]] = digest
+    for path in want:
+        out = guest("md5sum '/tmp/pastehere/%s'" % path, check=False).strip()
+        if out and not out.startswith("md5sum:"):
+            have[path] = out.split()[0]
     return have
 
 
@@ -228,9 +229,20 @@ def host_file(name):
 
 mounted = wait_for(lambda: "there from the start" in guest("cat /Mac/shared-at-boot.txt", check=False),
                    timeout=60)
+by_hand = False
+if not mounted:
+    # why: the bridge, a mount by hand, the syslog; then the tests go on with it
+    print("      " + guest("printf 'HELLO\\n' | nc -w 3 127.0.0.1 2284; "
+                           "cat /var/log/renku-mac-folder.log; "
+                           "mkdir -p /Mac; mount -t userlandfs -p renku_macfs /Mac 2>&1; echo mount: $?; "
+                           "grep -i 'macfs\\|userlandfs\\|shared folder\\|vm_agent' /var/log/syslog | tail -n 15",
+                           check=False).replace("\n", "\n      "), flush=True)
+    by_hand = "there from the start" in guest("cat /Mac/shared-at-boot.txt", check=False)
+    if by_hand:
+        print("      (mounted by hand: the bridge works, the mount at boot did not)", flush=True)
 check("shared folder: /Mac shows the client's folder", mounted,
       guest("df; ls -la /Mac", check=False)[-600:])
-if mounted:
+if mounted or by_hand:
     with open(os.path.join(root, "from-host.txt"), "w") as f:
         f.write("written on the host\n")
     seen = wait_for(lambda: "from-host.txt" in guest("ls /Mac", check=False), timeout=20)

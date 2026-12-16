@@ -74,18 +74,30 @@ rm -f "$KEY" "$KEY.pub"
 ssh-keygen -q -t ed25519 -N '' -C renku-window-e2e -f "$KEY"
 # (a failed connection -- ssh's own 255 -- is tried again, twice, as in
 # tests/desktop-e2e.sh)
+# a command that may never come back (an ssh whose remote end waits on a
+# RenkuOS app that does not answer, osascript) is ended after $1 seconds:
+# the test goes on, and says so
+limit() {	# $1 = seconds, rest = command
+	perl -e 'alarm shift; exec @ARGV or exit 127' "$@"
+}
 guest() {
 	local try rc
 	for try in 1 2 3; do
 		rc=0
-		ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+		limit "${GUEST_LIMIT:-180}" ssh -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
 			-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@" || rc=$?
+		if [ "$rc" = 142 ]; then
+			echo "      (guest: no answer within ${GUEST_LIMIT:-180}s, ended: $*)" >&2
+			return "$rc"
+		fi
 		[ "$rc" = 255 ] || return "$rc"
 		sleep 3
 	done
 	return "$rc"
 }
+# where the test is, with the time: the log shows where it stopped
+section() { echo "--- $(date -u +%H:%M:%S) $*"; }
 desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
 
 FAILED=0
@@ -238,6 +250,7 @@ finish() {
 }
 trap finish EXIT
 
+section "first boot"
 # --- first boot, in a window --------------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.vmstate" "$OVERLAY.vmstate.info"
 start_guest || exit 1
@@ -323,12 +336,13 @@ else
 	note "(no input source on this image: 0072)"
 fi
 
+section "files on the clipboard (0079)"
 # Files copied (0079), through the dylib: one copied in the Finder is on
 # RenkuOS's clipboard as Tracker's copy; one copied in Tracker is on the Mac's
 # pasteboard, unpacked into RENKU_CLIPBOARD_DIR
 if guest 'renku_clipboard --files' >/dev/null 2>&1; then
 	board_files() {	# set <path> | get
-		osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
+		limit 60 osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit");
 			var b = $.NSPasteboard.pasteboardWithName(a[0]);
 			if (a[1] == "set") { b.clearContents; b.writeObjects($([$.NSURL.fileURLWithPath(a[2])])); return ""; }
 			var u = b.readObjectsForClassesOptions($([$.NSURL]), $());
@@ -362,6 +376,7 @@ else
 	echo "skip  files on the clipboard (0079) -- an image from before it"
 fi
 
+section "seamless"
 # --- seamless -----------------------------------------------------------------
 if [ "$(notch seamless on)" = ok ]; then
 	pass "seamless on"
@@ -445,6 +460,7 @@ if [ -n "$home_token" ]; then
 		fail "after the click: RenkuOS's focus ${focused:-none}, the Mac's key window ${key:-none}, wanted $home_token"
 	fi
 fi
+section "titles and the Dock"
 # who they are: titles, the Dock's icon, the Dock's menu
 titles="$(notch windows | tail -n +2 | cut -f2 | tr '\n' '|')"
 if grep -q "Deskbar" <<<"$titles" && [ -n "$(tr -d '|' <<<"$titles")" ]; then
@@ -464,6 +480,7 @@ if grep -q "Tracker" <<<"$DOCK" && grep -q "Deskbar" <<<"$DOCK"; then
 else
 	fail "the Dock menu: $(tail -n +2 <<<"$DOCK" | tr '\n' '|')"
 fi
+section "a minimized window"
 # a minimized window: in the Dock menu (marked), and back when chosen there
 if [ -n "$home_token" ]; then
 	home_title="$(guest_windows | awk -F'\t' -v t="$home_token" '{split($1, f, " ")} f[1] == t {print $4}')"
@@ -483,6 +500,7 @@ if [ -n "$home_token" ]; then
 		fail "the minimized window is not marked in the Dock menu ($(notch dock | tr '\n' '|'))"
 	fi
 fi
+section "the Mac's menu bar (0080)"
 # the Mac's menu bar shows the menus of the RenkuOS window in front, and an
 # item chosen there is chosen in RenkuOS (0080): the folder window's
 # Window > Close closes it
@@ -504,6 +522,7 @@ if [ -n "$home_token" ] && guest 'grep -q "menus %" /bin/renku_windows' 2>/dev/n
 else
 	echo "skip  the Mac's menu bar (0080) -- an image from before it"
 fi
+section "dragging out (0081)"
 # files dragged out of a seamless window, as if to the Finder (0081):
 # renku_windows --drag-test drags a folder as Tracker would, and what the
 # Mac's drag would drop is fetched from RenkuOS and unpacked
@@ -531,6 +550,7 @@ if guest 'grep -q "drag-test" /bin/renku_windows' 2>/dev/null; then
 else
 	echo "skip  dragging out (0081) -- an image from before it"
 fi
+section "two displays"
 # two displays side by side, the second a Retina one: RenkuOS's screen spans
 # both, in the second's pixels (800+800 points wide, 600 high, at 2x)
 two="$(notch screens 0,0,800,600,1 800,0,800,600,2)"
@@ -553,6 +573,7 @@ else
 	fail "seamless did not end"
 fi
 
+section "closing the window"
 # --- closing the window saves the session -------------------------------------
 notch close >/dev/null || true
 if wait_launcher 300 && grep -q '^suspend:  saved' "$LOG" && [ -f "$OVERLAY.vmstate" ]; then

@@ -30,10 +30,10 @@ body, List() a depth, and Entry a modified time.
 
 ---
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
-index 594d7fe5..3b9639fe 100755
+index 594d7fe5..1fc96914 100755
 --- a/data/system/boot/renku-mac-folder
 +++ b/data/system/boot/renku-mac-folder
-@@ -6,7 +6,9 @@
+@@ -6,15 +6,23 @@
  # at 10.0.2.100:2284 through a QEMU guestfwd; renku_macfs, a userlandfs FUSE
  # add-on, speaks to it there (src/add-ons/kernel/file_systems/renku_macfs).
  # With nothing offered there (an older launcher, RENKU_MAC_FOLDER=0) the
@@ -43,7 +43,23 @@ index 594d7fe5..3b9639fe 100755
 +# 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
  
  mountPoint=/Mac
++# tries: 3 for the launcher's folder (offered from the start, or not at
++# all); vm_agent asks for more, its bridge being new
++tries="${1:-3}"
  # (a session resumed from a save has it mounted already)
+ [ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && exit 0
+ mkdir -p "$mountPoint" || exit 0
+-for try in 1 2 3; do
+-	mount -t userlandfs -p renku_macfs "$mountPoint" 2>/dev/null && exit 0
++try=0
++while [ "$try" -lt "$tries" ]; do
++	try=$((try + 1))
++	mount -t userlandfs -p renku_macfs "$mountPoint" 2>/tmp/renku-mac-folder.err && exit 0
+ 	sleep 2
+ done
++echo "renku-mac-folder: no /Mac after $tries tries: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log
+ rmdir "$mountPoint" 2>/dev/null
+ exit 0
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 index f5582c67..dca32a32 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
@@ -1152,7 +1168,7 @@ index 351cdf18..686df8b0 100644
  	struct Transfer;
  
 diff --git a/src/servers/vm_agent/VMAgent.cpp b/src/servers/vm_agent/VMAgent.cpp
-index 5d6048f1..d02bbbc8 100644
+index 5d6048f1..71424cec 100644
 --- a/src/servers/vm_agent/VMAgent.cpp
 +++ b/src/servers/vm_agent/VMAgent.cpp
 @@ -29,6 +29,7 @@
@@ -1201,7 +1217,7 @@ index 5d6048f1..d02bbbc8 100644
  		}
  	}
  
-@@ -150,6 +157,33 @@ VMAgent::ReadyToRun()
+@@ -150,6 +157,34 @@ VMAgent::ReadyToRun()
  }
  
  
@@ -1225,7 +1241,8 @@ index 5d6048f1..d02bbbc8 100644
 +	}
 +	syslog(LOG_INFO, "vm_agent: the host's shared folder on 127.0.0.1:2284");
 +	if (fork() == 0) {
-+		execl("/bin/sh", "sh", "/boot/system/boot/renku-mac-folder",
++		// (a minute of tries: the system may still be starting)
++		execl("/bin/sh", "sh", "/boot/system/boot/renku-mac-folder", "30",
 +			(char*)NULL);
 +		_exit(127);
 +	}

@@ -50,8 +50,10 @@ rm -f "$KEY" "$KEY.pub"
 ssh-keygen -q -t ed25519 -N '' -C renku-vm-agent -f "$KEY"
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
 	-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5
-	-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1)
-guest() { "${SSH[@]}" "$@"; }
+	-o BatchMode=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3
+	-p "$SSH_PORT" baron@127.0.0.1)
+# (a command that never comes back is ended: the test goes on)
+guest() { timeout "${GUEST_LIMIT:-180}" "${SSH[@]}" "$@"; }
 
 FAILED=0
 fail() { echo "FAIL  $*"; FAILED=1; }

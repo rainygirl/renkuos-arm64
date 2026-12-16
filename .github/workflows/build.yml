@@ -173,6 +173,9 @@ jobs:
       - name: Install QEMU
         run: brew install qemu
       - name: QEMU's window, end to end
+        # (well under the job's: a step that hangs still leaves its log and
+        # the next step keeps the files)
+        timeout-minutes: 75
         env:
           E2E_DIR: ${{ runner.temp }}/window
           E2E_WINDOWS: "1"
