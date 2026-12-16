@@ -1,0 +1,1416 @@
+From: RENKU arm64
+Subject: [PATCH] vm_agent: the folder a SPICE client shares, as /Mac
+
+UTM's "Shared Directory" (in its SPICE WebDAV mode), and virt-viewer's
+"Share folder", serve a folder of the host over SPICE's WebDAV channel,
+org.spice-space.webdav.0 (0083); Linux guests mount it through
+spice-webdavd and davfs2. RenkuOS already has a volume for a folder of the
+host, /Mac (0064), whose renku_macfs speaks a line protocol to the
+launcher's mac-folder.pl. vm_agent (0085) now speaks the same protocol on
+127.0.0.1:2284 (SharedFolder.cpp) and turns each request into WebDAV over
+the channel:
+
+	STAT, LIST	PROPFIND, depth 0 and 1 (getlastmodified for mtime)
+	READ		GET with a Range (a server that sends it all has the file
+			kept five seconds, for the reads after)
+	WRITE, TRUNCATE	the whole file kept here and PUT once nothing was
+			written to it for a second (before a RENAME, and when
+			vm_agent quits, at once); a STAT or LIST meanwhile shows
+			its size here
+	CREATE		PUT of nothing; MKDIR MKCOL; UNLINK, RMDIR DELETE;
+			RENAME MOVE (Overwrite: T); UTIME, CHMOD nothing
+	EVENTS		the folders Tracker shows looked at every 2 s
+
+and, once it listens, runs /boot/system/boot/renku-mac-folder. renku_macfs
+tries 127.0.0.1:2284 first (on the machine itself: an answer or a refusal at
+once), then the launcher's 10.0.2.100:2284.
+
+WebDAVChannel (vm_agent's, air/OS's) gains Request() for any method with a
+body, List() a depth, and Entry a modified time.
+
+---
+diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
+index 594d7fe5..3b9639fe 100755
+--- a/data/system/boot/renku-mac-folder
++++ b/data/system/boot/renku-mac-folder
+@@ -6,7 +6,9 @@
+ # at 10.0.2.100:2284 through a QEMU guestfwd; renku_macfs, a userlandfs FUSE
+ # add-on, speaks to it there (src/add-ons/kernel/file_systems/renku_macfs).
+ # With nothing offered there (an older launcher, RENKU_MAC_FOLDER=0) the
+-# mount fails at once and nothing is left behind.
++# mount fails at once and nothing is left behind. Under UTM (or another
++# SPICE client) vm_agent offers the folder the host shares on
++# 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
+ 
+ mountPoint=/Mac
+ # (a session resumed from a save has it mounted already)
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+index f5582c67..dca32a32 100644
+--- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -8,7 +8,9 @@
+  * 10.0.2.100:2284, an address only the guest reaches: QEMU (a guestfwd of
+  * run-qemu-renku-arm64.sh, RENKU_MAC_FOLDER) starts, for each connection, a
+  * small server on the Mac (mac-folder.pl) confined to the folder the user
+- * named. A line-based protocol, a request a line:
++ * named. (Under UTM or another SPICE client, vm_agent offers the folder
++ * the host shares on 127.0.0.1:2284 instead, arm64-patch 0086; that is
++ * tried first.) A line-based protocol, a request a line:
+  *
+  *	OP <TAB> argument <TAB> ...		paths start with /, with %, TAB and
+  *									newline escaped as %25, %09, %0A
+@@ -71,6 +73,9 @@ using std::string;
+ 
+ 
+ static const char* kHost = "10.0.2.100";
++static const char* kSharedHost = "127.0.0.1";
++	// vm_agent's (0086): a folder UTM or another SPICE client shares
++static const char* sHost = kSharedHost;
+ static const int kPort = 2284;
+ static const time_t kCacheSeconds = 2;
+ static const int kConnections = 4;
+@@ -172,7 +177,7 @@ open_connection(bool forEvents = false)
+ 	memset(&address, 0, sizeof(address));
+ 	address.sin_family = AF_INET;
+ 	address.sin_port = htons(kPort);
+-	address.sin_addr.s_addr = inet_addr(kHost);
++	address.sin_addr.s_addr = inet_addr(sHost);
+ 	// at most 3 s: with no folder offered, nothing may answer at all
+ 	int flags = fcntl(fd, F_GETFL);
+ 	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+@@ -1007,10 +1012,16 @@ int
+ main(int argc, char* argv[])
+ {
+ 	// nothing to mount without the Mac side
++	// (vm_agent's shared folder first: on this machine, it answers or
++	// refuses at once)
+ 	std::vector<string> fields;
+ 	if (call("HELLO", fields) != 0) {
+-		fprintf(stderr, "renku_macfs: no Mac folder at %s:%d\n", kHost, kPort);
+-		return 1;
++		sHost = kHost;
++		if (call("HELLO", fields) != 0) {
++			fprintf(stderr, "renku_macfs: no Mac folder at %s:%d\n", kHost,
++				kPort);
++			return 1;
++		}
+ 	}
+ 	if (fields.size() > 1 && !fields[1].empty())
+ 		sFolderName = unescape(fields[1]);
+diff --git a/src/servers/vm_agent/Jamfile b/src/servers/vm_agent/Jamfile
+index 5296ef00..ce0dc64b 100644
+--- a/src/servers/vm_agent/Jamfile
++++ b/src/servers/vm_agent/Jamfile
+@@ -4,11 +4,12 @@ UsePrivateHeaders app drivers shared tracker ;
+ 
+ Application vm_agent :
+ 	Clipboard.cpp
++	SharedFolder.cpp
+ 	SpiceAgent.cpp
+ 	VMAgent.cpp
+ 	VMwareAgent.cpp
+ 	WebDAV.cpp
+-	: be translation localestub [ TargetLibstdc++ ]
++	: be translation localestub $(TARGET_NETWORK_LIBS) [ TargetLibstdc++ ]
+ 	: vm_agent.rdef
+ ;
+ 
+diff --git a/src/servers/vm_agent/SharedFolder.cpp b/src/servers/vm_agent/SharedFolder.cpp
+new file mode 100644
+index 00000000..082b51ef
+--- /dev/null
++++ b/src/servers/vm_agent/SharedFolder.cpp
+@@ -0,0 +1,934 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "SharedFolder.h"
++
++#include <arpa/inet.h>
++#include <errno.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <vector>
++
++#include <DataIO.h>
++#include <StringList.h>
++
++
++static const int kPort = 2284;
++static const size_t kMaxFile = 256 * 1024 * 1024;
++static const size_t kMaxRead = 4 * 1024 * 1024;
++static const bigtime_t kFlushAfter = 1000000;
++static const bigtime_t kKeepRead = 5000000;
++static const bigtime_t kEventInterval = 2000000;
++static const int kMaxWatched = 64;
++
++
++struct SharedFolder::Connection {
++	int				socket;
++	std::string		buffer;		// read, not yet used
++
++	bool ReadLine(BString& line)
++	{
++		while (true) {
++			size_t end = buffer.find('\n');
++			if (end != std::string::npos) {
++				line.SetTo(buffer.data(), end);
++				if (line.EndsWith("\r"))
++					line.Truncate(line.Length() - 1);
++				buffer.erase(0, end + 1);
++				return true;
++			}
++			if (!_Fill(-1))
++				return false;
++		}
++	}
++
++	bool ReadBytes(std::string& bytes, size_t length)
++	{
++		while (buffer.size() < length) {
++			if (!_Fill(-1))
++				return false;
++		}
++		bytes.assign(buffer, 0, length);
++		buffer.erase(0, length);
++		return true;
++	}
++
++	//! Whether a line is there within \a timeout (ms); false: none yet.
++	bool HasLine(int timeout, bool& closed)
++	{
++		closed = false;
++		if (buffer.find('\n') != std::string::npos)
++			return true;
++		if (!_Fill(timeout)) {
++			closed = fClosed;
++			return false;
++		}
++		return buffer.find('\n') != std::string::npos;
++	}
++
++	bool Send(const BString& line, const std::string* bytes = NULL)
++	{
++		std::string out(line.String(), line.Length());
++		out += '\n';
++		if (bytes != NULL)
++			out += *bytes;
++		size_t sent = 0;
++		while (sent < out.size()) {
++			ssize_t done = send(socket, out.data() + sent, out.size() - sent,
++				0);
++			if (done < 0 && errno == EINTR)
++				continue;
++			if (done <= 0)
++				return false;
++			sent += done;
++		}
++		return true;
++	}
++
++private:
++	bool fClosed = false;
++
++	bool _Fill(int timeout)
++	{
++		if (timeout >= 0) {
++			pollfd wait = { socket, POLLIN, 0 };
++			if (poll(&wait, 1, timeout) <= 0)
++				return false;
++		}
++		char chunk[65536];
++		ssize_t got;
++		do {
++			got = recv(socket, chunk, sizeof(chunk), 0);
++		} while (got < 0 && errno == EINTR);
++		if (got <= 0) {
++			fClosed = true;
++			return false;
++		}
++		buffer.append(chunk, got);
++		return true;
++	}
++};
++
++
++static BString
++escape(const char* text)
++{
++	BString escaped;
++	for (const char* c = text; *c != '\0'; c++) {
++		if (*c == '%')
++			escaped << "%25";
++		else if (*c == '\t')
++			escaped << "%09";
++		else if (*c == '\n')
++			escaped << "%0A";
++		else
++			escaped.Append(c, 1);
++	}
++	return escaped;
++}
++
++
++static BString
++unescape(const char* text)
++{
++	// the same escapes as WebDAV's own, %XX
++	return WebDAVChannel::DecodePath(text);
++}
++
++
++//! A path of the guest, checked: absolute, no "." or "..", no trailing /.
++static bool
++checked_path(const char* text, BString& path)
++{
++	path = unescape(text);
++	if (!path.StartsWith("/"))
++		return false;
++	BStringList parts;
++	path.Split("/", true, parts);
++	for (int32 i = 0; i < parts.CountStrings(); i++) {
++		if (parts.StringAt(i) == "." || parts.StringAt(i) == "..")
++			return false;
++	}
++	while (path.Length() > 1 && path.EndsWith("/"))
++		path.Truncate(path.Length() - 1);
++	return true;
++}
++
++
++static bool
++shown(const char* name)
++{
++	return strcmp(name, ".DS_Store") != 0 && strncmp(name, "._", 2) != 0
++		&& name[0] != '\0';
++}
++
++
++static const char*
++error_name(status_t status)
++{
++	switch (status) {
++		case B_ENTRY_NOT_FOUND:
++			return "ENOENT";
++		case B_FILE_EXISTS:
++			return "EEXIST";
++		case B_NOT_A_DIRECTORY:
++			return "ENOTDIR";
++		case B_IS_A_DIRECTORY:
++			return "EISDIR";
++		case B_DIRECTORY_NOT_EMPTY:
++			return "ENOTEMPTY";
++		case B_PERMISSION_DENIED:
++			return "EACCES";
++		case B_DEVICE_FULL:
++			return "ENOSPC";
++		case B_BAD_VALUE:
++			return "EINVAL";
++		case B_BUSY:
++			return "EBUSY";
++		default:
++			return "EIO";
++	}
++}
++
++
++static status_t
++http_status(int32 code)
++{
++	if (code >= 200 && code < 300)
++		return B_OK;
++	switch (code) {
++		case 404:
++		case 409:
++			return B_ENTRY_NOT_FOUND;
++		case 401:
++		case 403:
++			return B_PERMISSION_DENIED;
++		case 405:
++		case 412:
++			return B_FILE_EXISTS;
++		case 507:
++			return B_DEVICE_FULL;
++		default:
++			return B_IO_ERROR;
++	}
++}
++
++
++static BString
++parent_of(const char* path)
++{
++	BString parent(path);
++	int32 slash = parent.FindLast('/');
++	parent.Truncate(slash > 0 ? slash : 1);
++	return parent;
++}
++
++
++// #pragma mark -
++
++
++SharedFolder::SharedFolder(WebDAVChannel& webdav)
++	:
++	fWebDAV(webdav),
++	fListener(-1),
++	fListenThread(-1),
++	fFlushThread(-1),
++	fQuit(false)
++{
++	pthread_mutex_init(&fLock, NULL);
++}
++
++
++SharedFolder::~SharedFolder()
++{
++	fQuit = true;
++	if (fListener >= 0) {
++		shutdown(fListener, SHUT_RDWR);
++		close(fListener);
++	}
++	status_t result;
++	if (fListenThread >= 0)
++		wait_for_thread(fListenThread, &result);
++	if (fFlushThread >= 0)
++		wait_for_thread(fFlushThread, &result);
++	Flush();
++	pthread_mutex_destroy(&fLock);
++}
++
++
++status_t
++SharedFolder::Start()
++{
++	// is anything shared at all?
++	WebDAVChannel::Entry root;
++	if (_Stat("/", root) != B_OK || !root.isFolder)
++		return B_ENTRY_NOT_FOUND;
++
++	fListener = socket(AF_INET, SOCK_STREAM, 0);
++	if (fListener < 0)
++		return errno;
++	int one = 1;
++	setsockopt(fListener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++	sockaddr_in address;
++	memset(&address, 0, sizeof(address));
++	address.sin_family = AF_INET;
++	address.sin_port = htons(kPort);
++	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++	if (bind(fListener, (sockaddr*)&address, sizeof(address)) != 0
++		|| listen(fListener, 8) != 0) {
++		status_t status = errno;
++		close(fListener);
++		fListener = -1;
++		return status;
++	}
++
++	fListenThread = spawn_thread(_ListenEntry, "shared folder",
++		B_NORMAL_PRIORITY, this);
++	fFlushThread = spawn_thread(_FlushEntry, "shared folder writer",
++		B_LOW_PRIORITY, this);
++	if (fListenThread < 0 || fFlushThread < 0)
++		return B_NO_MORE_THREADS;
++	resume_thread(fListenThread);
++	resume_thread(fFlushThread);
++	return B_OK;
++}
++
++
++//! Sends every file written to, now.
++void
++SharedFolder::Flush()
++{
++	std::vector<std::string> dirty;
++	pthread_mutex_lock(&fLock);
++	for (std::map<std::string, CachedFile>::iterator it = fFiles.begin();
++			it != fFiles.end(); it++) {
++		if (it->second.dirty)
++			dirty.push_back(it->first);
++	}
++	pthread_mutex_unlock(&fLock);
++	for (size_t i = 0; i < dirty.size(); i++)
++		_Put(dirty[i].c_str());
++}
++
++
++status_t
++SharedFolder::_ListenEntry(void* self)
++{
++	((SharedFolder*)self)->_Listen();
++	return B_OK;
++}
++
++
++struct ServeArguments {
++	SharedFolder*	folder;
++	int				socket;
++};
++
++
++void
++SharedFolder::_Listen()
++{
++	while (!fQuit) {
++		int socket = accept(fListener, NULL, NULL);
++		if (socket < 0) {
++			if (fQuit)
++				break;
++			if (errno != EINTR)
++				snooze(100000);
++			continue;
++		}
++		int one = 1;
++		setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++		ServeArguments* arguments = new ServeArguments;
++		arguments->folder = this;
++		arguments->socket = socket;
++		thread_id thread = spawn_thread(_ServeEntry, "shared folder client",
++			B_NORMAL_PRIORITY, arguments);
++		if (thread < 0) {
++			close(socket);
++			delete arguments;
++			continue;
++		}
++		resume_thread(thread);
++	}
++}
++
++
++status_t
++SharedFolder::_ServeEntry(void* data)
++{
++	ServeArguments* arguments = (ServeArguments*)data;
++	arguments->folder->_Serve(arguments->socket);
++	delete arguments;
++	return B_OK;
++}
++
++
++void
++SharedFolder::_Serve(int socket)
++{
++	Connection connection;
++	connection.socket = socket;
++	BString line;
++	while (!fQuit && connection.ReadLine(line)) {
++		if (line == "EVENTS") {
++			_Events(connection);
++			break;
++		}
++		_Answer(connection, line);
++	}
++	close(socket);
++}
++
++
++status_t
++SharedFolder::_FlushEntry(void* self)
++{
++	((SharedFolder*)self)->_FlushLoop();
++	return B_OK;
++}
++
++
++void
++SharedFolder::_FlushLoop()
++{
++	while (!fQuit) {
++		snooze(250000);
++		bigtime_t now = system_time();
++		std::vector<std::string> due;
++		pthread_mutex_lock(&fLock);
++		for (std::map<std::string, CachedFile>::iterator it = fFiles.begin();
++				it != fFiles.end();) {
++			CachedFile& file = it->second;
++			if (file.dirty && now - file.used > kFlushAfter)
++				due.push_back(it->first);
++			if (!file.dirty && now - file.used > kKeepRead)
++				fFiles.erase(it++);
++			else
++				it++;
++		}
++		pthread_mutex_unlock(&fLock);
++		for (size_t i = 0; i < due.size(); i++)
++			_Put(due[i].c_str());
++	}
++}
++
++
++status_t
++SharedFolder::_Stat(const char* path, WebDAVChannel::Entry& entry)
++{
++	WebDAVChannel::EntryList children;
++	status_t status = fWebDAV.List(path, entry, children, 0);
++	if (status != B_OK)
++		return status;
++
++	// written here and not sent yet: its size is ours
++	pthread_mutex_lock(&fLock);
++	std::map<std::string, CachedFile>::iterator found = fFiles.find(path);
++	if (found != fFiles.end() && found->second.dirty) {
++		entry.size = found->second.data.size();
++		entry.modified = time(NULL);
++	}
++	pthread_mutex_unlock(&fLock);
++	return B_OK;
++}
++
++
++static BString
++stat_fields(const WebDAVChannel::Entry& entry)
++{
++	BString fields;
++	fields.SetToFormat("%s\t%" B_PRIdOFF "\t%" B_PRId64 "\t%s",
++		entry.isFolder ? "d" : "f", entry.size >= 0 ? entry.size : 0,
++		(int64)entry.modified, entry.isFolder ? "755" : "644");
++	return fields;
++}
++
++
++/*!	A folder's listing as LIST sends it; with \a summary, also each name's
++	"type size mtime", to compare (EVENTS). Empty with an error: "ERR...".
++*/
++BString
++SharedFolder::_Listing(const char* path,
++	std::map<std::string, std::string>* summary)
++{
++	WebDAVChannel::Entry self;
++	WebDAVChannel::EntryList children;
++	status_t status = fWebDAV.List(path, self, children, 1);
++	if (status == B_OK && !self.isFolder && children.IsEmpty())
++		status = B_NOT_A_DIRECTORY;
++	if (status != B_OK) {
++		BString error("ERR\t");
++		error << error_name(status);
++		return error;
++	}
++
++	BString listing;
++	pthread_mutex_lock(&fLock);
++	for (int32 i = 0; i < children.CountItems(); i++) {
++		WebDAVChannel::Entry* entry = children.ItemAt(i);
++		if (!shown(entry->name.String()))
++			continue;
++		std::map<std::string, CachedFile>::iterator found
++			= fFiles.find(entry->path.String());
++		if (found != fFiles.end() && found->second.dirty) {
++			entry->size = found->second.data.size();
++			entry->modified = time(NULL);
++		}
++		listing << escape(entry->name.String()) << "\t" << stat_fields(*entry)
++			<< "\n";
++		if (summary != NULL) {
++			BString brief;
++			brief.SetToFormat("%s %" B_PRIdOFF " %" B_PRId64,
++				entry->isFolder ? "d" : "f", entry->size,
++				(int64)entry->modified);
++			(*summary)[entry->name.String()] = brief.String();
++		}
++	}
++	pthread_mutex_unlock(&fLock);
++	return listing;
++}
++
++
++/*!	Has the whole file in fFiles: fetched, or empty with \a create when the
++	host has none.
++*/
++status_t
++SharedFolder::_Load(const char* path, bool create)
++{
++	pthread_mutex_lock(&fLock);
++	bool cached = fFiles.find(path) != fFiles.end();
++	pthread_mutex_unlock(&fLock);
++	if (cached)
++		return B_OK;
++
++	BMallocIO data;
++	int32 code;
++	status_t status = fWebDAV.Request("GET", path, NULL, NULL, 0, code,
++		&data);
++	if (status != B_OK)
++		return status;
++	status = http_status(code);
++	if (status == B_ENTRY_NOT_FOUND && create) {
++		data.SetSize(0);
++		status = B_OK;
++	}
++	if (status != B_OK)
++		return status;
++	if (data.BufferLength() > kMaxFile)
++		return B_DEVICE_FULL;
++
++	pthread_mutex_lock(&fLock);
++	if (fFiles.find(path) == fFiles.end()) {
++		CachedFile& file = fFiles[path];
++		file.data.assign((const char*)data.Buffer(), data.BufferLength());
++		file.dirty = false;
++		file.generation = 0;
++		file.used = system_time();
++		file.fetched = system_time();
++	}
++	pthread_mutex_unlock(&fLock);
++	return B_OK;
++}
++
++
++/*!	_Load(), and fLock held on return when it succeeded, with the file
++	still there (not let go of meanwhile as one read long ago).
++*/
++status_t
++SharedFolder::_LoadLocked(const char* path)
++{
++	for (int tries = 0; tries < 3; tries++) {
++		status_t status = _Load(path, false);
++		if (status != B_OK)
++			return status;
++		pthread_mutex_lock(&fLock);
++		if (fFiles.find(path) != fFiles.end())
++			return B_OK;
++		pthread_mutex_unlock(&fLock);
++	}
++	return B_BUSY;
++}
++
++
++//! Sends a file written to; it stays dirty if written to meanwhile.
++status_t
++SharedFolder::_Put(const char* path)
++{
++	pthread_mutex_lock(&fLock);
++	std::map<std::string, CachedFile>::iterator found = fFiles.find(path);
++	if (found == fFiles.end() || !found->second.dirty) {
++		pthread_mutex_unlock(&fLock);
++		return B_OK;
++	}
++	std::string data = found->second.data;
++	int32 generation = found->second.generation;
++	pthread_mutex_unlock(&fLock);
++
++	int32 code;
++	status_t status = fWebDAV.Request("PUT", path, NULL, data.data(),
++		data.size(), code, NULL);
++	if (status == B_OK)
++		status = http_status(code);
++	if (status != B_OK) {
++		syslog(LOG_WARNING, "vm_agent: shared folder: PUT %s: %s", path,
++			strerror(status));
++	}
++
++	pthread_mutex_lock(&fLock);
++	found = fFiles.find(path);
++	if (found != fFiles.end() && found->second.generation == generation) {
++		// (kept dirty when it failed: tried again a second later)
++		found->second.dirty = status != B_OK;
++		found->second.used = system_time();
++	}
++	pthread_mutex_unlock(&fLock);
++	return status;
++}
++
++
++void
++SharedFolder::_FlushPath(const char* path)
++{
++	_Put(path);
++}
++
++
++void
++SharedFolder::_Forget(const char* path)
++{
++	BString below(path);
++	below << "/";
++	pthread_mutex_lock(&fLock);
++	for (std::map<std::string, CachedFile>::iterator it = fFiles.begin();
++			it != fFiles.end();) {
++		if (it->first == path || it->first.compare(0, below.Length(),
++				below.String()) == 0)
++			fFiles.erase(it++);
++		else
++			it++;
++	}
++	pthread_mutex_unlock(&fLock);
++}
++
++
++void
++SharedFolder::_Answer(Connection& connection, const BString& line)
++{
++	BStringList fields;
++	line.Split("\t", false, fields);
++	BString request = fields.StringAt(0);
++	BString path;
++	bool hasPath = fields.CountStrings() > 1
++		&& checked_path(fields.StringAt(1).String(), path);
++
++	BString error("ERR\t");
++	if (request == "HELLO") {
++		connection.Send("OK\tShared");
++		return;
++	}
++	if (request == "STATFS") {
++		// nothing in WebDAV says: plenty
++		connection.Send("OK\t1024\t1073741824\t536870912");
++		return;
++	}
++	if (request == "WRITE") {
++		// the bytes come whether the write can be done or not
++		off_t offset = fields.CountStrings() > 2
++			? strtoll(fields.StringAt(2).String(), NULL, 10) : 0;
++		size_t length = fields.CountStrings() > 3
++			? strtoul(fields.StringAt(3).String(), NULL, 10) : 0;
++		std::string bytes;
++		if (length > kMaxFile || !connection.ReadBytes(bytes, length)) {
++			// (_Serve closes it)
++			shutdown(connection.socket, SHUT_RDWR);
++			return;
++		}
++		if (!hasPath || offset < 0) {
++			connection.Send(error << "EINVAL");
++			return;
++		}
++		status_t status = (size_t)offset + length > kMaxFile
++			? B_DEVICE_FULL : _LoadLocked(path.String());
++		if (status != B_OK) {
++			connection.Send(error << error_name(status));
++			return;
++		}
++		CachedFile& file = fFiles[path.String()];
++		if (file.data.size() < (size_t)offset + length)
++			file.data.resize(offset + length, '\0');
++		file.data.replace(offset, length, bytes);
++		file.dirty = true;
++		file.generation++;
++		file.used = system_time();
++		file.fetched = 0;
++		pthread_mutex_unlock(&fLock);
++		BString answer;
++		answer.SetToFormat("OK\t%" B_PRIuSIZE, length);
++		connection.Send(answer);
++		return;
++	}
++	if (!hasPath) {
++		connection.Send(error << "EINVAL");
++		return;
++	}
++
++	if (request == "STAT") {
++		WebDAVChannel::Entry entry;
++		status_t status = _Stat(path.String(), entry);
++		if (status != B_OK)
++			connection.Send(error << error_name(status));
++		else
++			connection.Send(BString("OK\t") << stat_fields(entry));
++	} else if (request == "LIST") {
++		BString listing = _Listing(path.String(), NULL);
++		if (listing.StartsWith("ERR\t") && listing.FindFirst('\n') < 0)
++			connection.Send(listing);
++		else {
++			BString answer;
++			answer.SetToFormat("OK\t%" B_PRId32, listing.Length());
++			std::string bytes(listing.String(), listing.Length());
++			connection.Send(answer, &bytes);
++		}
++	} else if (request == "READ") {
++		off_t offset = fields.CountStrings() > 2
++			? strtoll(fields.StringAt(2).String(), NULL, 10) : 0;
++		size_t length = fields.CountStrings() > 3
++			? strtoul(fields.StringAt(3).String(), NULL, 10) : 0;
++		if (length > kMaxRead)
++			length = kMaxRead;
++		std::string bytes;
++		bool done = false;
++		pthread_mutex_lock(&fLock);
++		std::map<std::string, CachedFile>::iterator found
++			= fFiles.find(path.String());
++		if (found != fFiles.end()) {
++			CachedFile& file = found->second;
++			if (offset < (off_t)file.data.size())
++				bytes = file.data.substr(offset, length);
++			file.used = system_time();
++			done = true;
++		}
++		pthread_mutex_unlock(&fLock);
++		status_t status = B_OK;
++		if (!done && length > 0) {
++			// a range; a server that sends it all has it kept a moment
++			BString range;
++			range.SetToFormat("Range: bytes=%" B_PRIdOFF "-%" B_PRIdOFF
++				"\r\n", offset, offset + (off_t)length - 1);
++			BMallocIO data;
++			int32 code;
++			status = fWebDAV.Request("GET", path.String(), range.String(),
++				NULL, 0, code, &data);
++			if (status == B_OK && code == 416)
++				code = 206;		// beyond its end: nothing
++			if (status == B_OK)
++				status = http_status(code);
++			if (status == B_OK && code == 206)
++				bytes.assign((const char*)data.Buffer(), data.BufferLength());
++			else if (status == B_OK) {
++				std::string all((const char*)data.Buffer(),
++					data.BufferLength());
++				if (offset < (off_t)all.size())
++					bytes = all.substr(offset, length);
++				pthread_mutex_lock(&fLock);
++				if (fFiles.find(path.String()) == fFiles.end()
++					&& all.size() <= kMaxFile) {
++					CachedFile& file = fFiles[path.String()];
++					file.data.swap(all);
++					file.dirty = false;
++					file.generation = 0;
++					file.used = file.fetched = system_time();
++				}
++				pthread_mutex_unlock(&fLock);
++			}
++		}
++		if (status != B_OK)
++			connection.Send(error << error_name(status));
++		else {
++			BString answer;
++			answer.SetToFormat("OK\t%" B_PRIuSIZE, bytes.size());
++			connection.Send(answer, &bytes);
++		}
++	} else if (request == "CREATE") {
++		WebDAVChannel::Entry entry;
++		status_t status = _Stat(path.String(), entry);
++		if (status == B_OK)
++			status = B_FILE_EXISTS;
++		else if (status == B_ENTRY_NOT_FOUND) {
++			int32 code;
++			status = fWebDAV.Request("PUT", path.String(), NULL, NULL, 0,
++				code, NULL);
++			if (status == B_OK)
++				status = http_status(code);
++		}
++		if (status == B_OK) {
++			_Forget(path.String());
++			connection.Send("OK");
++		} else
++			connection.Send(error << error_name(status));
++	} else if (request == "MKDIR" || request == "UNLINK" || request == "RMDIR"
++		|| request == "RENAME") {
++		status_t status = B_OK;
++		const char* method = "DELETE";
++		BString headers;
++		if (request == "MKDIR")
++			method = "MKCOL";
++		else if (request == "RMDIR") {
++			BString listing = _Listing(path.String(), NULL);
++			if (listing.StartsWith("ERR\t") && listing.FindFirst('\n') < 0)
++				status = B_ENTRY_NOT_FOUND;
++			else if (!listing.IsEmpty())
++				status = B_DIRECTORY_NOT_EMPTY;
++		} else if (request == "UNLINK") {
++			WebDAVChannel::Entry entry;
++			status = _Stat(path.String(), entry);
++			if (status == B_OK && entry.isFolder)
++				status = B_IS_A_DIRECTORY;
++		} else {
++			BString to;
++			if (fields.CountStrings() < 3
++				|| !checked_path(fields.StringAt(2).String(), to))
++				status = B_BAD_VALUE;
++			else if (path == "/" || to == "/")
++				status = B_BUSY;
++			else {
++				_FlushPath(path.String());
++				method = "MOVE";
++				headers.SetToFormat("Destination: http://localhost%s\r\n"
++					"Overwrite: T\r\n",
++					WebDAVChannel::EncodePath(to.String()).String());
++				_Forget(to.String());
++			}
++		}
++		if (status == B_OK) {
++			if (strcmp(method, "MKCOL") != 0)
++				_Forget(path.String());
++			int32 code;
++			status = fWebDAV.Request(method, path.String(),
++				headers.IsEmpty() ? NULL : headers.String(), NULL, 0, code,
++				NULL);
++			if (status == B_OK)
++				status = http_status(code);
++		}
++		if (status == B_OK)
++			connection.Send("OK");
++		else
++			connection.Send(error << error_name(status));
++	} else if (request == "TRUNCATE") {
++		size_t size = fields.CountStrings() > 2
++			? strtoull(fields.StringAt(2).String(), NULL, 10) : 0;
++		status_t status = size > kMaxFile ? B_DEVICE_FULL
++			: _LoadLocked(path.String());
++		if (status == B_OK) {
++			CachedFile& file = fFiles[path.String()];
++			file.data.resize(size, '\0');
++			file.dirty = true;
++			file.generation++;
++			file.used = system_time();
++			file.fetched = 0;
++			pthread_mutex_unlock(&fLock);
++			connection.Send("OK");
++		} else
++			connection.Send(error << error_name(status));
++	} else if (request == "UTIME" || request == "CHMOD") {
++		// WebDAV keeps neither
++		connection.Send("OK");
++	} else
++		connection.Send(error << "EINVAL");
++}
++
++
++/*!	EVENTS: the folders named with WATCH are looked at every 2 s, and what
++	changed in them on the host is told.
++*/
++void
++SharedFolder::_Events(Connection& connection)
++{
++	if (!connection.Send("OK"))
++		return;
++
++	typedef std::map<std::string, std::string> Summary;
++	std::map<std::string, Summary> listings;
++	std::vector<std::string> order;
++	bigtime_t scanned = system_time();
++	while (!fQuit) {
++		int wait = (int)((scanned + kEventInterval - system_time()) / 1000);
++		bool closed;
++		if (wait > 0 && connection.HasLine(wait, closed)) {
++			BString line;
++			while (connection.HasLine(0, closed) && connection.ReadLine(line)) {
++				BStringList fields;
++				line.Split("\t", false, fields);
++				BString path;
++				if (fields.StringAt(0) != "WATCH" || fields.CountStrings() < 2
++					|| !checked_path(fields.StringAt(1).String(), path))
++					continue;
++				std::string key = fields.StringAt(1).String();
++				for (size_t i = 0; i < order.size(); i++) {
++					if (order[i] == key) {
++						order.erase(order.begin() + i);
++						break;
++					}
++				}
++				order.push_back(key);
++				if (listings.find(key) == listings.end())
++					_Listing(path.String(), &listings[key]);
++				while (order.size() > (size_t)kMaxWatched) {
++					listings.erase(order.front());
++					order.erase(order.begin());
++				}
++			}
++			continue;
++		}
++		if (closed)
++			return;
++		if (wait > 0)
++			continue;
++
++		scanned = system_time();
++		for (size_t i = 0; i < order.size(); i++) {
++			BString path;
++			checked_path(order[i].c_str(), path);
++			Summary now;
++			BString listing = _Listing(path.String(), &now);
++			if (listing.StartsWith("ERR\t") && listing.FindFirst('\n') < 0)
++				continue;
++			Summary& before = listings[order[i]];
++			BString out;
++			for (Summary::iterator it = now.begin(); it != now.end(); it++) {
++				Summary::iterator old = before.find(it->first);
++				const char* kind = old == before.end() ? "CREATED"
++					: old->second != it->second ? "CHANGED" : NULL;
++				if (kind != NULL) {
++					out << kind << "\t" << order[i].c_str() << "\t"
++						<< escape(it->first.c_str()) << "\n";
++				}
++			}
++			for (Summary::iterator it = before.begin(); it != before.end();
++					it++) {
++				if (now.find(it->first) == now.end()) {
++					out << "REMOVED\t" << order[i].c_str() << "\t"
++						<< escape(it->first.c_str()) << "\n";
++				}
++			}
++			before.swap(now);
++			if (out.IsEmpty())
++				continue;
++			out.Truncate(out.Length() - 1);
++			if (!connection.Send(out))
++				return;
++		}
++	}
++}
+diff --git a/src/servers/vm_agent/SharedFolder.h b/src/servers/vm_agent/SharedFolder.h
+new file mode 100644
+index 00000000..fdddde56
+--- /dev/null
++++ b/src/servers/vm_agent/SharedFolder.h
+@@ -0,0 +1,84 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef VM_AGENT_SHARED_FOLDER_H
++#define VM_AGENT_SHARED_FOLDER_H
++
++
++#include <map>
++#include <pthread.h>
++#include <string>
++
++#include <OS.h>
++#include <String.h>
++
++#include "WebDAV.h"
++
++
++/*!	The folder a SPICE client shares over its WebDAV channel -- UTM's
++	"Shared Directory" in its SPICE WebDAV mode, virt-viewer's "Share
++	folder" -- as RenkuOS's /Mac volume (arm64-patch 0086).
++
++	renku_macfs (0064) speaks a line protocol to the launcher's
++	mac-folder.pl; this speaks the same one on 127.0.0.1:2284, where
++	renku_macfs looks first, and turns each request into WebDAV over the
++	channel: STAT and LIST are PROPFINDs, READ a GET of a range, CREATE and
++	the writes PUTs, MKDIR a MKCOL, UNLINK and RMDIR DELETEs, RENAME a MOVE.
++	WebDAV writes whole files only: a file written to is kept here and sent
++	once nothing has been written to it for a second (or before it is
++	renamed, or when vm_agent quits). The folders Tracker shows are looked at
++	every 2 s for what changed on the host (EVENTS).
++*/
++class SharedFolder {
++public:
++								SharedFolder(WebDAVChannel& webdav);
++								~SharedFolder();
++
++			status_t			Start();
++			void				Flush();
++
++private:
++	struct CachedFile {
++		std::string			data;
++		bool				dirty;
++		int32				generation;
++		bigtime_t			used;		// last written or read
++		bigtime_t			fetched;	// 0: written here, else when read
++	};
++	struct Connection;
++
++	static	status_t			_ListenEntry(void* self);
++			void				_Listen();
++	static	status_t			_ServeEntry(void* data);
++			void				_Serve(int socket);
++	static	status_t			_FlushEntry(void* self);
++			void				_FlushLoop();
++
++			void				_Answer(Connection& connection,
++									const BString& line);
++			void				_Events(Connection& connection);
++
++			// what the host has, or ENOENT and the like
++			status_t			_Stat(const char* path,
++									WebDAVChannel::Entry& entry);
++			BString				_Listing(const char* path,
++									std::map<std::string, std::string>*
++										summary);
++			status_t			_Load(const char* path, bool create);
++			status_t			_LoadLocked(const char* path);
++			status_t			_Put(const char* path);
++			void				_FlushPath(const char* path);
++			void				_Forget(const char* path);
++
++			WebDAVChannel&		fWebDAV;
++			int					fListener;
++			thread_id			fListenThread;
++			thread_id			fFlushThread;
++	volatile bool				fQuit;
++			pthread_mutex_t		fLock;
++			std::map<std::string, CachedFile> fFiles;
++};
++
++
++#endif	// VM_AGENT_SHARED_FOLDER_H
+diff --git a/src/servers/vm_agent/SpiceAgent.h b/src/servers/vm_agent/SpiceAgent.h
+index 351cdf18..686df8b0 100644
+--- a/src/servers/vm_agent/SpiceAgent.h
++++ b/src/servers/vm_agent/SpiceAgent.h
+@@ -29,6 +29,11 @@ public:
+ 			void				GuestClipboardChanged();
+ 			void				PastePromisedFiles(const BMessage* request);
+ 
++			// RenkuOS (0086): the shared folder's channel, when there is one
++			WebDAVChannel*		WebDAV()
++									{ return fWebDAV.IsOpen()
++										? &fWebDAV : NULL; }
++
+ private:
+ 	struct Transfer;
+ 
+diff --git a/src/servers/vm_agent/VMAgent.cpp b/src/servers/vm_agent/VMAgent.cpp
+index 5d6048f1..d02bbbc8 100644
+--- a/src/servers/vm_agent/VMAgent.cpp
++++ b/src/servers/vm_agent/VMAgent.cpp
+@@ -29,6 +29,7 @@
+ #include <PromisedFiles.h>
+ #include <virtio_console_driver.h>
+ 
++#include "SharedFolder.h"
+ #include "SpiceAgent.h"
+ #include "SpiceProtocol.h"
+ #include "VMwareAgent.h"
+@@ -84,8 +85,11 @@ public:
+ 	virtual	void				MessageReceived(BMessage* message);
+ 
+ private:
++			void				_ShareFolder();
++
+ 			SpiceAgent*			fSpice;
+ 			VMwareAgent*		fVMware;
++			SharedFolder*		fShared;
+ };
+ 
+ 
+@@ -93,7 +97,8 @@ VMAgent::VMAgent()
+ 	:
+ 	BApplication(kSignature),
+ 	fSpice(NULL),
+-	fVMware(NULL)
++	fVMware(NULL),
++	fShared(NULL)
+ {
+ }
+ 
+@@ -101,6 +106,7 @@ VMAgent::VMAgent()
+ VMAgent::~VMAgent()
+ {
+ 	be_clipboard->StopWatching(be_app_messenger);
++	delete fShared;
+ 	delete fSpice;
+ 	delete fVMware;
+ }
+@@ -138,6 +144,7 @@ VMAgent::ReadyToRun()
+ 		} else {
+ 			syslog(LOG_INFO, "vm_agent: SPICE agent on %s%s",
+ 				agentPort.String(), webdav ? ", with WebDAV" : "");
++			_ShareFolder();
+ 		}
+ 	}
+ 
+@@ -150,6 +157,33 @@ VMAgent::ReadyToRun()
+ }
+ 
+ 
++/*!	RenkuOS (0086): a folder the host shares over WebDAV (UTM's Shared
++	Directory) becomes /Mac, through renku_macfs, as the launcher's Mac
++	folder does.
++*/
++void
++VMAgent::_ShareFolder()
++{
++	WebDAVChannel* webdav = fSpice->WebDAV();
++	if (webdav == NULL)
++		return;
++	fShared = new SharedFolder(*webdav);
++	status_t status = fShared->Start();
++	if (status != B_OK) {
++		syslog(LOG_INFO, "vm_agent: no shared folder: %s", strerror(status));
++		delete fShared;
++		fShared = NULL;
++		return;
++	}
++	syslog(LOG_INFO, "vm_agent: the host's shared folder on 127.0.0.1:2284");
++	if (fork() == 0) {
++		execl("/bin/sh", "sh", "/boot/system/boot/renku-mac-folder",
++			(char*)NULL);
++		_exit(127);
++	}
++}
++
++
+ void
+ VMAgent::MessageReceived(BMessage* message)
+ {
+diff --git a/src/servers/vm_agent/WebDAV.cpp b/src/servers/vm_agent/WebDAV.cpp
+index b2dcbb20..fb7225a6 100644
+--- a/src/servers/vm_agent/WebDAV.cpp
++++ b/src/servers/vm_agent/WebDAV.cpp
+@@ -310,7 +310,8 @@ WebDAVChannel::_ReadLine(Client* client, BString& line)
+ 
+ status_t
+ WebDAVChannel::_Exchange(const BString& request, int32& statusCode,
+-	BDataIO& body, ProgressFunction progress, void* cookie)
++	BDataIO& body, ProgressFunction progress, void* cookie,
++	const void* requestBody, size_t requestBodyLength)
+ {
+ 	statusCode = 0;
+ 	if (fFD < 0 || fFailed)
+@@ -324,6 +325,12 @@ WebDAVChannel::_Exchange(const BString& request, int32& statusCode,
+ 		size_t size = std::min((size_t)(request.Length() - offset), kMaxFrame);
+ 		status = _SendFrame(client->id, request.String() + offset, size);
+ 	}
++	for (size_t offset = 0; offset < requestBodyLength && status == B_OK;
++			offset += kMaxFrame) {
++		size_t size = std::min(requestBodyLength - offset, kMaxFrame);
++		status = _SendFrame(client->id, (const uint8*)requestBody + offset,
++			size);
++	}
+ 
+ 	BString line;
+ 	if (status == B_OK)
+@@ -507,22 +514,71 @@ find_element(const BString& xml, const char* name, int32 from,
+ }
+ 
+ 
++/*!	An HTTP date, "Wed, 16 Dec 2026 05:52:17 GMT" (RFC 1123), as seconds
++	since 1970; 0 if it is not one.
++*/
++static time_t
++parse_http_date(const char* text)
++{
++	static const char* kMonths = "JanFebMarAprMayJunJulAugSepOctNovDec";
++	int day, year, hour, minute, second;
++	char month[4];
++	const char* comma = strchr(text, ',');
++	if (sscanf(comma != NULL ? comma + 1 : text, " %d %3s %d %d:%d:%d", &day,
++			month, &year, &hour, &minute, &second) != 6)
++		return 0;
++	const char* found = strstr(kMonths, month);
++	if (found == NULL || strlen(month) != 3)
++		return 0;
++	int m = (found - kMonths) / 3 + 1;
++	// days since 1970-01-01 (a civil calendar's, by H. Hinnant)
++	int y = year - (m <= 2);
++	int era = (y >= 0 ? y : y - 399) / 400;
++	int yoe = y - era * 400;
++	int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + day - 1;
++	int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++	int64 days = (int64)era * 146097 + doe - 719468;
++	return (time_t)(days * 86400 + hour * 3600 + minute * 60 + second);
++}
++
++
+ status_t
+-WebDAVChannel::List(const char* path, Entry& self, EntryList& children)
++WebDAVChannel::Request(const char* method, const char* path,
++	const char* headers, const void* body, size_t bodyLength,
++	int32& statusCode, BDataIO* output)
++{
++	BString request;
++	request.SetToFormat("%s %s HTTP/1.1\r\n"
++		"Host: localhost\r\n"
++		"Connection: close\r\n"
++		"%s"
++		"Content-Length: %" B_PRIuSIZE "\r\n\r\n", method,
++		EncodePath(path).String(), headers != NULL ? headers : "",
++		bodyLength);
++	BMallocIO discarded;
++	return _Exchange(request, statusCode,
++		output != NULL ? *output : (BDataIO&)discarded, NULL, NULL, body,
++		bodyLength);
++}
++
++
++status_t
++WebDAVChannel::List(const char* path, Entry& self, EntryList& children,
++	int32 depth)
+ {
+ 	BString body("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+ 		"<D:propfind xmlns:D=\"DAV:\"><D:prop>"
+-		"<D:resourcetype/><D:getcontentlength/>"
++		"<D:resourcetype/><D:getcontentlength/><D:getlastmodified/>"
+ 		"</D:prop></D:propfind>");
+ 
+ 	BString request;
+ 	request.SetToFormat("PROPFIND %s HTTP/1.1\r\n"
+ 		"Host: localhost\r\n"
+ 		"Connection: close\r\n"
+-		"Depth: 1\r\n"
++		"Depth: %" B_PRId32 "\r\n"
+ 		"Content-Type: application/xml; charset=utf-8\r\n"
+ 		"Content-Length: %" B_PRId32 "\r\n\r\n",
+-		EncodePath(path).String(), body.Length());
++		EncodePath(path).String(), depth, body.Length());
+ 	request << body;
+ 
+ 	BMallocIO output;
+@@ -576,6 +632,14 @@ WebDAVChannel::List(const char* path, Entry& self, EntryList& children)
+ 			&lengthEnd, &lengthElementEnd);
+ 		if (length >= 0 && lengthEnd > length)
+ 			entry->size = strtoll(response.String() + length, NULL, 10);
++		entry->modified = 0;
++		int32 modifiedEnd, modifiedElementEnd;
++		int32 modified = find_element(response, "getlastmodified", 0,
++			&modifiedEnd, &modifiedElementEnd);
++		if (modified >= 0 && modifiedEnd > modified) {
++			entry->modified = parse_http_date(BString(response.String()
++				+ modified, modifiedEnd - modified).String());
++		}
+ 
+ 		if (entryPath.EndsWith("/"))
+ 			entryPath.Truncate(entryPath.Length() - 1);
+@@ -597,6 +661,7 @@ WebDAVChannel::List(const char* path, Entry& self, EntryList& children)
+ 		self.name = selfPath.String() + slash + 1;
+ 		self.isFolder = !children.IsEmpty();
+ 		self.size = -1;
++		self.modified = 0;
+ 	}
+ 	return B_OK;
+ }
+diff --git a/src/servers/vm_agent/WebDAV.h b/src/servers/vm_agent/WebDAV.h
+index c15efc39..f5294ac4 100644
+--- a/src/servers/vm_agent/WebDAV.h
++++ b/src/servers/vm_agent/WebDAV.h
+@@ -28,6 +28,7 @@ public:
+ 		BString		name;
+ 		bool		isFolder;
+ 		off_t		size;		// -1 if unknown
++		time_t		modified;	// 0 if unknown
+ 	};
+ 	typedef BObjectList<Entry, true> EntryList;
+ 
+@@ -44,10 +45,18 @@ public:
+ 			// Lists a folder (depth 1, without the folder itself), or
+ 			// describes a file (only that entry, isFolder false).
+ 			status_t			List(const char* path, Entry& self,
+-									EntryList& children);
++									EntryList& children, int32 depth = 1);
+ 			status_t			Get(const char* path, BDataIO& output,
+ 									ProgressFunction progress, void* cookie);
+ 
++			// Any request (RenkuOS: 0086's shared folder): extra header
++			// lines end with CRLF; the body is sent as it is, and the
++			// answer's, when it succeeds, goes to output (may be NULL).
++			status_t			Request(const char* method, const char* path,
++									const char* headers, const void* body,
++									size_t bodyLength, int32& statusCode,
++									BDataIO* output);
++
+ 	static	BString				EncodePath(const char* path);
+ 	static	BString				DecodePath(const char* path);
+ 
+@@ -56,7 +65,9 @@ private:
+ 
+ 			status_t			_Exchange(const BString& request,
+ 									int32& statusCode, BDataIO& body,
+-									ProgressFunction progress, void* cookie);
++									ProgressFunction progress, void* cookie,
++									const void* requestBody = NULL,
++									size_t requestBodyLength = 0);
+ 			Client*				_NewClient();
+ 			void				_RemoveClient(Client* client);
+ 			status_t			_SendFrame(int64 id, const void* data,

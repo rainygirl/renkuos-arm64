@@ -102,8 +102,17 @@ jobs:
           cp dl/renku-arm64.iso out/renku-arm64-current.iso
           gzip -9 -k out/renku-arm64-live-current.iso
           perl tools/iso-delta.pl make out/renku-arm64-live-current.iso > out/renku-arm64-live-current.iso.blocks
+          # the live medium as a UTM virtual machine (tools/utm-bundle.py)
+          sudo apt-get install -y -q qemu-utils >/dev/null
+          python3 tools/utm-bundle.py out/renku-arm64-live-current.iso out/RenkuOS-UTM.zip
+          # what this release is, from what (tools/release-manifest.py)
+          python3 tools/release-manifest.py "${{ steps.build.outputs.tag }}" "${{ inputs.channel }}" \
+            "${{ steps.build.outputs.run }}" "${{ steps.build.outputs.sha }}" out \
+            renku-arm64-live-current.iso renku-arm64-current.iso renku-arm64-live-current.iso.gz \
+            renku-arm64-live-current.iso.blocks RenkuOS-UTM.zip > out/manifest.json
           (cd out && sha256sum renku-arm64-live-current.iso renku-arm64-current.iso \
-            renku-arm64-live-current.iso.gz renku-arm64-live-current.iso.blocks) > sums.txt
+            renku-arm64-live-current.iso.gz renku-arm64-live-current.iso.blocks \
+            RenkuOS-UTM.zip manifest.json) > sums.txt
           cat sums.txt
           # signed: what the launcher and qemu-renkuos.sh go by
           # (tools/release-sums.sh); no release without it
@@ -127,6 +136,8 @@ jobs:
             echo
             echo "- \`renku-arm64-live-current.iso\` -- the live medium MacRenkuOS and \`qemu-renkuos.sh\` boot (also as \`.iso.gz\`, and as \`.iso.blocks\` for updates that fetch only what changed)."
             echo "- \`renku-arm64-current.iso\` -- the USB install medium."
+            echo "- \`RenkuOS-UTM.zip\` -- the live medium as a [UTM](https://mac.getutm.app) virtual machine: unzip, open. The clipboard and a shared directory (as /Mac) work in it too."
+            echo "- \`manifest.json\` -- this build: its commit, RenkuOS/Source's, the patches, every file's size and SHA-256."
             echo
             if [ "$CHANNEL" = beta ]; then
               echo "**Beta.** Taken by \`qemu-renkuos.sh --channel beta\` (or \`renkuos --channel beta\`); everyone else gets it once it has been out for $SOAK_DAYS days with no newer beta."
@@ -160,7 +171,7 @@ jobs:
           gh release create "$TAG" -R "$REPO" --target "$SHA" --title "$TITLE" --notes-file notes.md "$kind" \
             out/renku-arm64-live-current.iso out/renku-arm64-current.iso \
             out/renku-arm64-live-current.iso.gz out/renku-arm64-live-current.iso.blocks \
-            out/SHA256SUMS out/SHA256SUMS.sig
+            out/RenkuOS-UTM.zip out/manifest.json out/SHA256SUMS out/SHA256SUMS.sig
       - name: An update from the release before, through the published files
         env:
           GH_TOKEN: ${{ github.token }}

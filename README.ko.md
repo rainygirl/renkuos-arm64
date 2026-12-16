@@ -624,6 +624,29 @@ RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
 각각 `[tcp|udp:]<맥 포트>:<게스트 포트>` 형식이고, 숫자 하나만 쓰면 같은
 번호끼리 연결합니다.
 
+## UTM에서
+
+릴리스마다 `RenkuOS-UTM.zip`도 있습니다. 라이브 매체를
+[UTM](https://mac.getutm.app) 가상 머신으로 묶은 것입니다(`tools/utm-bundle.py`).
+압축을 풀고 `RenkuOS.utm`을 여세요. RenkuOS의 `vm_agent`(air/OS의 것,
+arm64-patch 0083-0086)가 SPICE 에이전트 프로토콜을 말하므로 UTM이나 다른
+SPICE 클라이언트에서:
+
+- 클립보드가 양쪽으로 오갑니다: 텍스트, 그림, 파일.
+- 화면이 창 크기를 따라갑니다.
+- 창에 떨어뜨린 파일은 데스크톱에 놓입니다.
+- UTM의 공유 디렉터리(Sharing > SPICE WebDAV)가 런처의 공유처럼 `/Mac`입니다.
+
+그 밖의 것(심리스 창, 맥 메뉴 막대, 인쇄, 알림, 업데이트)은 런처의 기능이지
+UTM의 것이 아닙니다. 묶음은 UTM 자신의 설정 키에 맞춰 만들고 검사하지만,
+시험에서 UTM으로 열어 보지는 않습니다. 에이전트와 공유 폴더는 CI에서
+시험합니다(`tests/vm-agent.sh`, QEMU의 virtio-serial 포트 위의 SPICE 대역:
+`RENKU_AGENT_SOCKETS=<폴더> ./run-qemu-renku-arm64.sh --live`).
+
+릴리스마다 `manifest.json`도 있습니다. 어느 커밋과 Build ISO 실행에서
+나왔는지, RenkuOS/Source의 커밋, 패치 세트, 파일마다 크기와 SHA-256이
+적혀 있습니다(이 파일도 서명된 `SHA256SUMS`에 들어 있습니다).
+
 ## 알려진 한계
 
 WebPositive에서 HTML5 오디오·비디오가 재생되지 않습니다(유튜브가 재생 못

@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0081
+### 오디오 너머: 0005-0086
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -142,6 +142,11 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0079-clipboard-files` | 파일과 폴더도 클립보드로 양쪽으로 오갑니다. renku_clipboard(0065)는 Tracker가 복사한 항목(`r<dev>_<ino>` ref)을 tar 묶음 `application/x-renku-files`로(256 MB까지) 보내고, 다른 글이 없으면 경로를 글로도 보냅니다. 맥에서 온 파일은 `~/config/cache/renku-clipboard/`에 풀어 Tracker의 복사로 클립보드에 올리므로 Tracker 창에 붙여 넣을 수 있습니다. `--files`는 복사된 것을 보여 주고 `--copy-files`는 경로를 복사합니다. dylib은 Finder의 파일 URL로 같은 일을 하고 `~/Library/Caches/RenkuOS/Clipboard`에 풉니다. |
 | `0080-window-menus-for-mac` | renku_windows(0067)가 창 자신의 스크립팅(`MenuBar`, `Menu`, `MenuItem`: 이름, 활성, 표시, 하위 메뉴 두 단계)으로 메뉴 막대를 읽고 항목을 실행합니다(`menus <토큰>`, `menu <토큰> <경로>`). 심리스에서 맥의 메뉴 막대가 앞 창의 메뉴를 보여 주고, 거기서 고른 항목이 RenkuOS에서 실행됩니다. |
 | `0081-drag-files-out` | 심리스 창에서 누른 채 모든 창 밖으로 나가면 renku_windows가 보이지 않는 자기 창을 맥 포인터 아래에 둡니다(`drag <x> <y>`). ref를 담은 끌기(Tracker의 것)가 그 위를 지나면 맥에 알리고(`dragged`), 맥은 파일 약속으로 끌기를 시작하며 RenkuOS의 버튼을 놓고, Finder가 받는 순간 각 항목을 tar로 가져옵니다(`fetch`). `renku_windows --drag-test <경로>`는 창 시험을 위해 Tracker처럼 경로를 끕니다. |
+| `0082-hvif-translator-only-hvif` | air/OS에서(haiku#241, MIT): HVIF 번역기가 받은 데이터를 무엇이든 제 것이라 했기에 다른 번역기의 형식이 아이콘으로 잡힐 수 있었습니다. 이제 HVIF 데이터만 알아봅니다. |
+| `0083-virtio-console` | air/OS에서(haiku#241, MIT): `virtio_console` 드라이버(다중 포트, `/dev/ports/` 아래 이름 붙은 포트), 장치 관리자가 PCI의 "통신, 기타" 클래스에서 그것을 찾는 것, virtio 큐 한도 8→64. vm_agent(0085)가 호스트와 말하는 길입니다. |
+| `0084-tracker-promised-files` | air/OS에서(haiku#241, MIT): Tracker가 파일 약속(`B_PROMISED_FILES_PASTE`, PromisedFiles.h)을 받습니다. SPICE 클라이언트가 떨어뜨린 파일처럼 요청해야 생기는 파일입니다. |
+| `0085-vm-agent` | air/OS에서(haiku#241, MIT): `vm_agent` 시스템 서버. `com.redhat.spice.0`(UTM, virt-manager 등 SPICE 클라이언트)으로 SPICE 에이전트 프로토콜을 말합니다: 클립보드 양방향(텍스트, 그림, 파일), 창을 따라가는 화면 크기, 창에 떨어뜨린 파일을 데스크톱에. 그런 포트가 없으면(런처의 구성) 몇 초 안에 끝나고 renku_clipboard(0065)가 일합니다. `vm_cliptool`은 시험 도구입니다. |
+| `0086-shared-folder-over-webdav` | 이 포트의 것: vm_agent가 `org.spice-space.webdav.0`(UTM의 "SPICE WebDAV" 공유 디렉터리)을 127.0.0.1:2284의 renku_macfs 줄 프로토콜로 잇습니다. PROPFIND, 범위 GET, 1초 쉰 뒤 파일 전체 PUT, MKCOL, DELETE, MOVE, 2초마다 변경 확인. 그리고 /Mac으로 마운트하므로(renku-mac-folder) 공유 디렉터리가 런처의 공유와 같은 /Mac입니다. renku_macfs는 10.0.2.100보다 이 다리를 먼저 시도합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

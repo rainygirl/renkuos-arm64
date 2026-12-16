@@ -1,0 +1,176 @@
+From: RENKU arm64
+Subject: [PATCH] Tracker: Paste of promised files
+
+From air/OS (https://github.com/airos-works/haiku), commit d5db9941eb,
+"Tracker: Paste of promised files (haiku#241)", MIT License, Copyright 2026
+air/OS. Applied unchanged.
+
+A program may put names and a messenger on the clipboard instead of
+entry_refs (headers/private/tracker/PromisedFiles.h): files that do not
+exist yet. Tracker's Paste (on the Desktop too) sends B_PROMISED_FILES_PASTE
+with the folder and the clipboard's token, and the program writes the files
+there itself. Paste is enabled for them as for copied files; Paste as link
+is not. vm_agent (0085) uses it for files copied on the host.
+---
+diff --git a/headers/private/tracker/PromisedFiles.h b/headers/private/tracker/PromisedFiles.h
+new file mode 100644
+index 00000000..b1af2c0e
+--- /dev/null
++++ b/headers/private/tracker/PromisedFiles.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _PROMISED_FILES_H
++#define _PROMISED_FILES_H
++
++
++/*!	Files on the clipboard that do not exist yet.
++
++	A program that can produce files on request (vm_agent, for the files
++	copied on a virtual machine's host) puts their names on the clipboard
++	together with a messenger, instead of entry_refs. Tracker's Paste then
++	asks that messenger to write them into the folder pasted into; it does
++	not wait for them to arrive, and new entries show up as they are written.
++
++	Clipboard fields:
++		B_PROMISED_FILES_ORIGINATOR	BMessenger	who writes the files
++		B_PROMISED_FILES_TOKEN		int64		identifies this content
++		B_PROMISED_FILES_NAME		string		one per file or folder
++		B_PROMISED_FILES_FOLDER		bool		one per name: a folder?
++
++	The request sent to the originator:
++		what = B_PROMISED_FILES_PASTE
++		"token"			int64		as on the clipboard
++		"directory"		entry_ref	where to put the files
++*/
++
++
++#define B_PROMISED_FILES_ORIGINATOR	"be:promised-files:originator"
++#define B_PROMISED_FILES_TOKEN		"be:promised-files:token"
++#define B_PROMISED_FILES_NAME		"be:promised-files:name"
++#define B_PROMISED_FILES_FOLDER		"be:promised-files:folder"
++
++enum {
++	B_PROMISED_FILES_PASTE			= 'PFpa'
++};
++
++
++#endif	// _PROMISED_FILES_H
+diff --git a/src/kits/tracker/FSClipboard.cpp b/src/kits/tracker/FSClipboard.cpp
+index dd1973ab..778ebca6 100644
+--- a/src/kits/tracker/FSClipboard.cpp
++++ b/src/kits/tracker/FSClipboard.cpp
+@@ -41,6 +41,8 @@ All rights reserved.
+ #include <Locale.h>
+ #include <NodeMonitor.h>
+ 
++#include <PromisedFiles.h>
++
+ #include "Commands.h"
+ #include "FSUtils.h"
+ #include "Tracker.h"
+@@ -146,6 +148,61 @@ FSClipboardHasRefs()
+ }
+ 
+ 
++/*!	Whether the clipboard holds files another program will write on request
++	(see <PromisedFiles.h>), such as files copied on a virtual machine's host.
++*/
++bool
++FSClipboardHasPromisedFiles()
++{
++	bool result = false;
++
++	if (be_clipboard->Lock()) {
++		BMessage* clip = be_clipboard->Data();
++		BMessenger originator;
++		result = clip != NULL
++			&& clip->FindMessenger(B_PROMISED_FILES_ORIGINATOR, &originator)
++				== B_OK
++			&& clip->HasString(B_PROMISED_FILES_NAME)
++			&& originator.IsValid();
++		be_clipboard->Unlock();
++	}
++	return result;
++}
++
++
++/*!	Asks the program that promised the clipboard's files to write them into
++	 model's folder. It does so on its own time; the new entries appear in
++	the window as they are written.
++*/
++static bool
++FSClipboardPastePromisedFiles(Model* model)
++{
++	BMessenger originator;
++	int64 token = 0;
++
++	if (!be_clipboard->Lock())
++		return false;
++	BMessage* clip = be_clipboard->Data();
++	bool found = clip != NULL
++		&& clip->FindMessenger(B_PROMISED_FILES_ORIGINATOR, &originator)
++			== B_OK;
++	if (found)
++		clip->FindInt64(B_PROMISED_FILES_TOKEN, &token);
++	be_clipboard->Unlock();
++
++	if (!found || !originator.IsValid())
++		return false;
++
++	if (model->IsRoot() || model->IsTrash() || model->IsVirtualDirectory())
++		return false;
++
++	BMessage request(B_PROMISED_FILES_PASTE);
++	request.AddInt64("token", token);
++	request.AddRef("directory", model->EntryRef());
++	return originator.SendMessage(&request, (BHandler*)NULL, 1000000) == B_OK;
++}
++
++
+ void
+ FSClipboardStartWatch(BMessenger target)
+ {
+@@ -365,8 +422,11 @@ FSClipboardRemovePoses(const node_ref* directory, PoseList* list)
+ bool
+ FSClipboardPaste(Model* model, uint32 linksMode)
+ {
+-	if (!FSClipboardHasRefs())
++	if (!FSClipboardHasRefs()) {
++		if (linksMode == 0 && FSClipboardHasPromisedFiles())
++			return FSClipboardPastePromisedFiles(model);
+ 		return false;
++	}
+ 
+ 	BMessenger tracker(kTrackerSignature);
+ 
+diff --git a/src/kits/tracker/FSClipboard.h b/src/kits/tracker/FSClipboard.h
+index de66ceff..e96669f9 100644
+--- a/src/kits/tracker/FSClipboard.h
++++ b/src/kits/tracker/FSClipboard.h
+@@ -83,6 +83,7 @@ using namespace BPrivate;
+ 
+ //bool FSClipboardCheckIntegrity();
+ bool FSClipboardHasRefs();
++bool FSClipboardHasPromisedFiles();
+ 
+ void FSClipboardStartWatch(BMessenger target);
+ void FSClipboardStopWatch(BMessenger target);
+diff --git a/src/kits/tracker/Shortcuts.cpp b/src/kits/tracker/Shortcuts.cpp
+index 7adf4823..48664055 100644
+--- a/src/kits/tracker/Shortcuts.cpp
++++ b/src/kits/tracker/Shortcuts.cpp
+@@ -1305,7 +1305,10 @@ TShortcuts::UpdatePasteItem(BMenuItem* item)
+ 	item->SetShortcut(item->Shortcut(), B_COMMAND_KEY | (modifiers() & B_SHIFT_KEY));
+ 
+ 	if (fInWindow) {
+-		bool isPastable = FSClipboardHasRefs() && TargetIsReadOnly() == false
++		bool isPastable = (FSClipboardHasRefs()
++				|| ((modifiers() & B_SHIFT_KEY) == 0
++					&& FSClipboardHasPromisedFiles()))
++			&& TargetIsReadOnly() == false
+ 			&& !(IsPrintersDir() || IsRoot() || IsTrash() || InTrash() || IsVirtualDirectory());
+ 		item->SetEnabled(IsCurrentFocusOnTextView() || isPastable);
+ 

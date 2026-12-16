@@ -682,6 +682,30 @@ RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
 Each is `[tcp|udp:]<Mac port>:<guest port>`; one number forwards that port to
 the same one.
 
+## In UTM
+
+Each release also has `RenkuOS-UTM.zip`: the live medium as a
+[UTM](https://mac.getutm.app) virtual machine (`tools/utm-bundle.py`).
+Unzip it and open `RenkuOS.utm`. RenkuOS's `vm_agent` (air/OS's, arm64-patch
+0083-0086) speaks SPICE's agent protocol, so in UTM, or any SPICE client:
+
+- the clipboard works both ways: text, pictures, files;
+- the screen follows the window's size;
+- files dropped on the window land on the Desktop;
+- UTM's shared directory (Sharing > SPICE WebDAV) is `/Mac`, as the
+  launcher's own share is.
+
+What the launcher does beyond that (seamless windows, the Mac's menu bar,
+printing, notifications, updates) is the launcher's, not UTM's. The bundle
+is built and checked against UTM's own configuration keys, but has not been
+opened in UTM by the tests; the agent and the shared folder are tested in CI
+(`tests/vm-agent.sh`, with a SPICE stand-in on QEMU's virtio-serial ports:
+`RENKU_AGENT_SOCKETS=<dir> ./run-qemu-renku-arm64.sh --live`).
+
+Each release also has `manifest.json`: the commit and Build ISO run it came
+from, RenkuOS/Source's commit, the patch set, and every file's size and
+SHA-256 (itself in the signed `SHA256SUMS`).
+
 ## Known limitations
 
 WebPositive does not play HTML5 audio or video (YouTube says it can't play

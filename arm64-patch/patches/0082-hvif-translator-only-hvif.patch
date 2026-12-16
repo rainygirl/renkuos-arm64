@@ -1,0 +1,31 @@
+From: RENKU arm64
+Subject: [PATCH] HVIF translator: only HVIF data, not every PNG
+
+From air/OS (https://github.com/airos-works/haiku), commit 649617b2e0,
+"HVIF translator: only HVIF data, not every PNG (haiku#241)", MIT License,
+Copyright 2026 air/OS. Applied unchanged.
+
+Since PNG data became allowed in icon attributes, the HVIF translator took
+every PNG up to 256 KiB, with a better quality than the PNG translator, and
+drew it as a 64x64 icon: any BTranslationUtils::GetBitmap() of a small PNG
+-- a picture pasted from the host (0085) -- came out as that icon. It now
+takes only data that starts with HVIF's magic.
+---
+diff --git a/src/add-ons/translators/hvif/HVIFTranslator.cpp b/src/add-ons/translators/hvif/HVIFTranslator.cpp
+index 78f52a45..ac23d283 100644
+--- a/src/add-ons/translators/hvif/HVIFTranslator.cpp
++++ b/src/add-ons/translators/hvif/HVIFTranslator.cpp
+@@ -110,8 +110,12 @@ HVIFTranslator::DerivedIdentify(BPositionIO *inSource,
+ 		return B_NO_TRANSLATOR;
+ 	}
+ 
++	// Only HVIF data: BIconUtils::GetVectorIcon() also draws a PNG (an icon
++	// attribute may hold one), which is the PNG translator's to read, at its
++	// own size, not an icon rendered at 64 x 64.
+ 	BBitmap dummy(BRect(0, 0, 1, 1), B_BITMAP_NO_SERVER_LINK, B_RGBA32);
+-	if (BIconUtils::GetVectorIcon(buffer, size, &dummy) != B_OK) {
++	if (size < 4 || memcmp(buffer, "ncif", 4) != 0
++		|| BIconUtils::GetVectorIcon(buffer, size, &dummy) != B_OK) {
+ 		free(buffer);
+ 		return B_NO_TRANSLATOR;
+ 	}

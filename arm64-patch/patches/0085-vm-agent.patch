@@ -1,0 +1,3229 @@
+From: RENKU arm64
+Subject: [PATCH] vm_agent: the clipboard and files shared with a VM's host
+
+From air/OS (https://github.com/airos-works/haiku), commit da1078a938,
+"vm_agent: the clipboard and files shared with a VM's host (haiku#241)",
+MIT License, Copyright 2026 air/OS. The code is unchanged; placed where this
+tree lists servers and launch jobs, and its test tool cliptool built as
+/bin/vm_cliptool rather than a unit test, so tests/vm-agent.sh can use it.
+
+When RenkuOS runs under a host other than run-qemu-renku-arm64.sh -- UTM,
+QEMU with SPICE, virt-manager -- vm_agent shares the clipboard over SPICE's
+agent protocol on the com.redhat.spice.0 port (0083): text and pictures both
+ways; files dropped onto the viewer's window are written to the Desktop;
+files copied on the host go on the clipboard as promised files (0084) and
+are fetched over the org.spice-space.webdav.0 port when Tracker pastes them.
+QEMU's own qemu-vdagent shares text. (VMware's backdoor half is x86 only.)
+
+It starts with the desktop session (data/launch/user) and quits at once when
+no agent port shows up within 3 s, as under the launcher, which shares the
+clipboard through renku_clipboard (0065) instead.
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index b3ebbc78..23e71e02 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -91,6 +91,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	renku_drop
+ 	renku_mac
+ 	renku_windows
++	vm_cliptool
+ 	renku_grow_boot
+ 	renku_resize
+ 	renku_apps
+@@ -293,6 +294,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+ 	print_server
+ 	registrar
+ 	syslog_daemon
++	vm_agent
+ ] ;
+ 
+ SYSTEM_NETWORK_DEVICES =
+diff --git a/data/launch/user b/data/launch/user
+index 2e6bfffe..0a3b5ab8 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -72,6 +72,16 @@ target desktop {
+ 		no_safemode
+ 	}
+ 
++	# vm_agent (air/OS's, arm64-patch 0085): the clipboard and files shared
++	# with a host other than RenkuOS's own launcher -- UTM, QEMU with SPICE,
++	# virt-manager -- through the SPICE agent's VirtIO port. It quits at once
++	# when there is none (the launcher shares through renku_clipboard).
++	job vm-agent {
++		launch /system/servers/vm_agent
++		on initial_volumes_mounted
++		no_safemode
++	}
++
+ 	job user-bootscript {
+ 		launch /bin/sh ~/config/settings/boot/UserBootscript
+ 	}
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index a729e13d..f09e45d2 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -313,6 +313,7 @@ SubInclude HAIKU_TOP src bin query ;
+ SubInclude HAIKU_TOP src bin rc ;
+ SubInclude HAIKU_TOP src bin renku_clipboard ;
+ SubInclude HAIKU_TOP src bin renku_windows ;
++SubInclude HAIKU_TOP src bin vm_cliptool ;
+ SubInclude HAIKU_TOP src bin screen_blanker ;
+ SubInclude HAIKU_TOP src bin screenmode ;
+ SubInclude HAIKU_TOP src bin sonyctl ;
+diff --git a/src/bin/vm_cliptool/Jamfile b/src/bin/vm_cliptool/Jamfile
+new file mode 100644
+index 00000000..7b4e1f08
+--- /dev/null
++++ b/src/bin/vm_cliptool/Jamfile
+@@ -0,0 +1,11 @@
++SubDir HAIKU_TOP src bin vm_cliptool ;
++
++UsePrivateHeaders tracker ;
++
++# Reads and sets the clipboard, and asks for promised files, from a shell:
++# for testing vm_agent from the host (tests/vm-agent.sh). air/OS's cliptool
++# (src/tests/servers/vm_agent there), installed as /bin/vm_cliptool.
++Application vm_cliptool :
++	vm_cliptool.cpp
++	: be translation [ TargetLibstdc++ ]
++;
+diff --git a/src/bin/vm_cliptool/vm_cliptool.cpp b/src/bin/vm_cliptool/vm_cliptool.cpp
+new file mode 100644
+index 00000000..dbff753b
+--- /dev/null
++++ b/src/bin/vm_cliptool/vm_cliptool.cpp
+@@ -0,0 +1,141 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	vm_cliptool (air/OS's cliptool): the clipboard from a shell, for
++	testing vm_agent.
++
++	vm_cliptool show			what is on it (fields, text)
++	vm_cliptool text			prints the text
++	vm_cliptool set-text <text>
++	vm_cliptool set-image <file>	as Haiku's apps copy one
++	vm_cliptool get-image <file>	writes "image/png" out
++	vm_cliptool paste <folder>	asks for promised files
++*/
++
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <Application.h>
++#include <Bitmap.h>
++#include <Clipboard.h>
++#include <Entry.h>
++#include <File.h>
++#include <Message.h>
++#include <Messenger.h>
++#include <String.h>
++#include <TranslationUtils.h>
++
++#include <PromisedFiles.h>
++
++
++static int
++usage()
++{
++	fprintf(stderr, "usage: vm_cliptool show | text | set-text <text> "
++		"| set-image <file> | get-image <file> | paste <folder>\n");
++	return 2;
++}
++
++
++int
++main(int argc, char** argv)
++{
++	if (argc < 2)
++		return usage();
++
++	// bitmaps need the app_server
++	BApplication application("application/x-vnd.airOS-cliptool");
++
++	BClipboard clipboard("system");
++	if (!clipboard.Lock()) {
++		fprintf(stderr, "cannot lock the clipboard\n");
++		return 1;
++	}
++	BMessage* data = clipboard.Data();
++	const char* command = argv[1];
++
++	if (strcmp(command, "show") == 0) {
++		char* name;
++		type_code type;
++		int32 count;
++		for (int32 i = 0; data->GetInfo(B_ANY_TYPE, i, &name, &type, &count)
++				== B_OK; i++) {
++			const void* bytes;
++			ssize_t size = 0;
++			data->FindData(name, type, 0, &bytes, &size);
++			printf("%s: type %.4s, %" B_PRId32 " item(s), %zd bytes\n", name,
++				(char*)&type, count, size);
++		}
++	} else if (strcmp(command, "text") == 0) {
++		const char* text;
++		ssize_t size;
++		if (data->FindData("text/plain", B_MIME_TYPE, (const void**)&text,
++				&size) != B_OK) {
++			clipboard.Unlock();
++			return 1;
++		}
++		fwrite(text, 1, size, stdout);
++	} else if (strcmp(command, "set-text") == 0 && argc == 3) {
++		clipboard.Clear();
++		clipboard.Data()->AddData("text/plain", B_MIME_TYPE, argv[2],
++			strlen(argv[2]));
++		clipboard.Commit();
++	} else if (strcmp(command, "set-image") == 0 && argc == 3) {
++		clipboard.Unlock();
++		// (GetBitmapFile() wants a BApplication)
++		BFile file(argv[2], B_READ_ONLY);
++		BBitmap* bitmap = BTranslationUtils::GetBitmap(&file);
++		if (bitmap == NULL) {
++			fprintf(stderr, "cannot read %s\n", argv[2]);
++			return 1;
++		}
++		BMessage archive;
++		bitmap->Archive(&archive);
++		delete bitmap;
++		clipboard.Lock();
++		clipboard.Clear();
++		clipboard.Data()->AddMessage("image/bitmap", &archive);
++		clipboard.Commit();
++	} else if (strcmp(command, "get-image") == 0 && argc == 3) {
++		const void* bytes;
++		ssize_t size;
++		if (data->FindData("image/png", B_MIME_TYPE, &bytes, &size) != B_OK) {
++			clipboard.Unlock();
++			fprintf(stderr, "no image/png\n");
++			return 1;
++		}
++		BFile file(argv[2], B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
++		file.Write(bytes, size);
++		printf("%zd bytes\n", size);
++	} else if (strcmp(command, "paste") == 0 && argc == 3) {
++		BMessenger originator;
++		int64 token = 0;
++		if (data->FindMessenger(B_PROMISED_FILES_ORIGINATOR, &originator)
++				!= B_OK) {
++			clipboard.Unlock();
++			fprintf(stderr, "no promised files\n");
++			return 1;
++		}
++		data->FindInt64(B_PROMISED_FILES_TOKEN, &token);
++		clipboard.Unlock();
++
++		entry_ref ref;
++		if (get_ref_for_path(argv[2], &ref) != B_OK)
++			return 1;
++		BMessage request(B_PROMISED_FILES_PASTE);
++		request.AddInt64("token", token);
++		request.AddRef("directory", &ref);
++		return originator.SendMessage(&request) == B_OK ? 0 : 1;
++	} else {
++		clipboard.Unlock();
++		return usage();
++	}
++
++	clipboard.Unlock();
++	return 0;
++}
+diff --git a/src/servers/Jamfile b/src/servers/Jamfile
+index 327d0c2f..f82e4caf 100644
+--- a/src/servers/Jamfile
++++ b/src/servers/Jamfile
+@@ -20,3 +20,4 @@ SubInclude HAIKU_TOP src servers print ;
+ SubInclude HAIKU_TOP src servers print_addon ;
+ SubInclude HAIKU_TOP src servers registrar ;
+ SubInclude HAIKU_TOP src servers syslog_daemon ;
++SubInclude HAIKU_TOP src servers vm_agent ;
+diff --git a/src/servers/vm_agent/Clipboard.cpp b/src/servers/vm_agent/Clipboard.cpp
+new file mode 100644
+index 00000000..3eb0dcd8
+--- /dev/null
++++ b/src/servers/vm_agent/Clipboard.cpp
+@@ -0,0 +1,193 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "Clipboard.h"
++
++#include <new>
++
++#include <Autolock.h>
++
++#include <Bitmap.h>
++#include <BitmapStream.h>
++#include <Clipboard.h>
++#include <TranslationUtils.h>
++#include <TranslatorFormats.h>
++#include <TranslatorRoster.h>
++
++#include <PromisedFiles.h>
++
++
++static const char* kFromHostField = "vm_agent:from-host";
++static const char* kTextType = "text/plain";
++static const char* kPNGType = "image/png";
++static const char* kBitmapType = "image/bitmap";
++
++
++class ClipboardLocker {
++public:
++	ClipboardLocker() : fLocked(be_clipboard->Lock()) {}
++	~ClipboardLocker() { if (fLocked) be_clipboard->Unlock(); }
++	bool IsLocked() const { return fLocked; }
++private:
++	bool fLocked;
++};
++
++
++HostClipboard::HostClipboard()
++	:
++	hasText(false),
++	hasImage(false),
++	imageType("image/png"),
++	hasFiles(false),
++	token(0)
++{
++}
++
++
++namespace GuestClipboard {
++
++
++bool
++IsFromHost()
++{
++	ClipboardLocker locker;
++	BMessage* data = be_clipboard->Data();
++	return data != NULL && data->GetBool(kFromHostField, false);
++}
++
++
++bool
++HasText()
++{
++	ClipboardLocker locker;
++	BMessage* data = be_clipboard->Data();
++	const void* text;
++	ssize_t size;
++	return data != NULL && data->FindData(kTextType, B_MIME_TYPE, &text,
++		&size) == B_OK && size > 0;
++}
++
++
++status_t
++GetText(BString& text)
++{
++	ClipboardLocker locker;
++	BMessage* data = be_clipboard->Data();
++	if (data == NULL)
++		return B_ERROR;
++
++	const char* string;
++	ssize_t size;
++	status_t status = data->FindData(kTextType, B_MIME_TYPE,
++		(const void**)&string, &size);
++	if (status != B_OK)
++		return status;
++
++	// some programs include the terminating 0
++	while (size > 0 && string[size - 1] == '\0')
++		size--;
++	text.SetTo(string, size);
++	return B_OK;
++}
++
++
++bool
++HasImage()
++{
++	ClipboardLocker locker;
++	BMessage* data = be_clipboard->Data();
++	return data != NULL && (data->HasData(kPNGType, B_MIME_TYPE)
++		|| data->HasMessage(kBitmapType));
++}
++
++
++status_t
++GetPNG(BMallocIO& png)
++{
++	BMessage archive;
++	{
++		ClipboardLocker locker;
++		BMessage* data = be_clipboard->Data();
++		if (data == NULL)
++			return B_ERROR;
++
++		const void* bytes;
++		ssize_t size;
++		if (data->FindData(kPNGType, B_MIME_TYPE, &bytes, &size) == B_OK) {
++			png.SetSize(0);
++			png.Seek(0, SEEK_SET);
++			png.Write(bytes, size);
++			return B_OK;
++		}
++
++		status_t status = data->FindMessage(kBitmapType, &archive);
++		if (status != B_OK)
++			return status;
++	}
++
++	BBitmap* bitmap = new(std::nothrow) BBitmap(&archive);
++	if (bitmap == NULL || bitmap->InitCheck() != B_OK) {
++		delete bitmap;
++		return B_BAD_DATA;
++	}
++
++	BBitmapStream stream(bitmap);
++	png.SetSize(0);
++	png.Seek(0, SEEK_SET);
++	status_t status = BTranslatorRoster::Default()->Translate(&stream, NULL,
++		NULL, &png, B_PNG_FORMAT);
++	// the stream deletes the bitmap
++	return status;
++}
++
++
++status_t
++Put(const HostClipboard& host)
++{
++	BMessage archive;
++	if (host.hasImage) {
++		BMemoryIO input(host.png.Buffer(), host.png.BufferLength());
++		BBitmap* bitmap = BTranslationUtils::GetBitmap(&input);
++		if (bitmap != NULL) {
++			bitmap->Archive(&archive);
++			delete bitmap;
++		}
++	}
++
++	ClipboardLocker locker;
++	if (!locker.IsLocked())
++		return B_ERROR;
++
++	be_clipboard->Clear();
++	BMessage* data = be_clipboard->Data();
++	data->AddBool(kFromHostField, true);
++
++	if (host.hasText) {
++		data->AddData(kTextType, B_MIME_TYPE, host.text.String(),
++			host.text.Length());
++	}
++
++	if (host.hasImage) {
++		data->AddData(host.imageType.String(), B_MIME_TYPE, host.png.Buffer(),
++			host.png.BufferLength());
++		if (!archive.IsEmpty())
++			data->AddMessage(kBitmapType, &archive);
++	}
++
++	if (host.hasFiles) {
++		data->AddMessenger(B_PROMISED_FILES_ORIGINATOR, host.originator);
++		data->AddInt64(B_PROMISED_FILES_TOKEN, host.token);
++		for (int32 i = 0; i < host.fileNames.CountStrings(); i++) {
++			data->AddString(B_PROMISED_FILES_NAME, host.fileNames.StringAt(i));
++			data->AddBool(B_PROMISED_FILES_FOLDER, false);
++		}
++	}
++
++	return be_clipboard->Commit();
++}
++
++
++}	// namespace GuestClipboard
+diff --git a/src/servers/vm_agent/Clipboard.h b/src/servers/vm_agent/Clipboard.h
+new file mode 100644
+index 00000000..496ed99c
+--- /dev/null
++++ b/src/servers/vm_agent/Clipboard.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef VM_AGENT_CLIPBOARD_H
++#define VM_AGENT_CLIPBOARD_H
++
++
++#include <DataIO.h>
++#include <Messenger.h>
++#include <String.h>
++#include <StringList.h>
++
++
++/*!	What the host's clipboard holds, as far as vm_agent took it over. */
++struct HostClipboard {
++								HostClipboard();
++
++			bool				hasText;
++			BString				text;
++			bool				hasImage;
++			BString				imageType;	// "image/png", ...
++			BMallocIO			png;		// the image, in that type
++			bool				hasFiles;
++			BStringList			fileNames;
++				// what Tracker shows; the files come from the originator
++			BMessenger			originator;
++			int64				token;
++};
++
++
++namespace GuestClipboard {
++
++// Whether the guest's clipboard holds what vm_agent put there from the
++// host, so that it is not sent back.
++bool		IsFromHost();
++
++bool		HasText();
++status_t	GetText(BString& text);
++
++bool		HasImage();
++status_t	GetPNG(BMallocIO& png);
++
++// Replaces the guest's clipboard with what the host has.
++status_t	Put(const HostClipboard& host);
++
++}	// namespace GuestClipboard
++
++
++#endif	// VM_AGENT_CLIPBOARD_H
+diff --git a/src/servers/vm_agent/Jamfile b/src/servers/vm_agent/Jamfile
+new file mode 100644
+index 00000000..5296ef00
+--- /dev/null
++++ b/src/servers/vm_agent/Jamfile
+@@ -0,0 +1,19 @@
++SubDir HAIKU_TOP src servers vm_agent ;
++
++UsePrivateHeaders app drivers shared tracker ;
++
++Application vm_agent :
++	Clipboard.cpp
++	SpiceAgent.cpp
++	VMAgent.cpp
++	VMwareAgent.cpp
++	WebDAV.cpp
++	: be translation localestub [ TargetLibstdc++ ]
++	: vm_agent.rdef
++;
++
++DoCatalogs vm_agent :
++	x-vnd.airOS-vm_agent
++	:
++	SpiceAgent.cpp
++;
+diff --git a/src/servers/vm_agent/SpiceAgent.cpp b/src/servers/vm_agent/SpiceAgent.cpp
+new file mode 100644
+index 00000000..edd07959
+--- /dev/null
++++ b/src/servers/vm_agent/SpiceAgent.cpp
+@@ -0,0 +1,1207 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	The SPICE guest agent ("vdagent"), on the VirtIO port
++	com.redhat.spice.0. The same protocol serves a SPICE client (virt-viewer,
++	virt-manager, remote-viewer, UTM) through QEMU's SPICE server, and QEMU's
++	own displays (GTK, VNC) through its "qemu-vdagent" character device.
++
++	- The clipboard: the side that copies something "grabs" the clipboard,
++	  naming the types it has; the other side asks for one type when it
++	  needs the data. Haiku's clipboard holds the data itself, so a grab by
++	  the host is answered at once with requests for everything vm_agent can
++	  use, and the guest's clipboard is set when the data has arrived.
++	- Files the host copied (a SPICE client with a WebDAV channel): their
++	  paths go on the clipboard as promised files; Tracker's Paste asks for
++	  them and they are fetched over the WebDAV channel then.
++	- Files dropped onto the client's window are written to the Desktop.
++*/
++
++
++#include "SpiceAgent.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <string>
++
++#include <Autolock.h>
++#include <ByteOrder.h>
++#include <Catalog.h>
++#include <Directory.h>
++#include <Entry.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Mime.h>
++#include <Notification.h>
++#include <Path.h>
++#include <Volume.h>
++
++#include <PromisedFiles.h>
++#include <virtio_console_driver.h>
++
++#include "SpiceProtocol.h"
++
++
++#undef B_TRANSLATION_CONTEXT
++#define B_TRANSLATION_CONTEXT "vm_agent"
++
++
++static const uint32 kMaxMessageSize = 128 * 1024 * 1024;
++
++
++struct SpiceAgent::Transfer {
++	uint32		id;
++	int			fd;
++	BString		path;
++	BString		name;
++	uint64		size;
++	uint64		received;
++	bigtime_t	lastNotification;
++};
++
++
++static status_t
++read_fully(int fd, void* buffer, size_t size)
++{
++	uint8* bytes = (uint8*)buffer;
++	while (size > 0) {
++		ssize_t bytesRead = read(fd, bytes, size);
++		if (bytesRead < 0) {
++			if (errno == B_INTERRUPTED)
++				continue;
++			return errno;
++		}
++		if (bytesRead == 0)
++			return B_FILE_ERROR;
++		bytes += bytesRead;
++		size -= bytesRead;
++	}
++	return B_OK;
++}
++
++
++static status_t
++write_fully(int fd, const void* buffer, size_t size)
++{
++	const uint8* bytes = (const uint8*)buffer;
++	while (size > 0) {
++		ssize_t written = write(fd, bytes, size);
++		if (written < 0) {
++			if (errno == B_INTERRUPTED)
++				continue;
++			return errno;
++		}
++		bytes += written;
++		size -= written;
++	}
++	return B_OK;
++}
++
++
++static uint32
++read_uint32(const uint8* data)
++{
++	uint32 value;
++	memcpy(&value, data, sizeof(value));
++	return B_LENDIAN_TO_HOST_INT32(value);
++}
++
++
++static const char*
++image_mime_type(uint32 type)
++{
++	switch (type) {
++		case VD_AGENT_CLIPBOARD_IMAGE_PNG:
++			return "image/png";
++		case VD_AGENT_CLIPBOARD_IMAGE_BMP:
++			return "image/bmp";
++		case VD_AGENT_CLIPBOARD_IMAGE_TIFF:
++			return "image/tiff";
++		case VD_AGENT_CLIPBOARD_IMAGE_JPG:
++			return "image/jpeg";
++	}
++	return NULL;
++}
++
++
++/*!	A name for a new entry in \a directory that is not taken yet, in
++	Tracker's manner: "name copy.ext", "name copy 2.ext", ...
++*/
++static BString
++unique_name(BDirectory& directory, const char* name, bool isFolder)
++{
++	if (!directory.Contains(name))
++		return name;
++
++	BString base(name);
++	BString extension;
++	int32 dot = base.FindLast('.');
++	if (!isFolder && dot > 0) {
++		extension = base.String() + dot;
++		base.Truncate(dot);
++	}
++
++	for (int32 i = 1; ; i++) {
++		BString candidate(base);
++		candidate << " copy";
++		if (i > 1)
++			candidate << " " << i;
++		candidate << extension;
++		if (!directory.Contains(candidate.String()))
++			return candidate;
++	}
++}
++
++
++static BString
++safe_name(const char* name)
++{
++	BString safe(name);
++	safe.ReplaceAll('/', '_');
++	if (safe.IsEmpty() || safe == "." || safe == "..")
++		safe = "file";
++	if (safe.Length() >= B_FILE_NAME_LENGTH)
++		safe.Truncate(B_FILE_NAME_LENGTH - 1);
++	return safe;
++}
++
++
++SpiceAgent::SpiceAgent(const BMessenger& application)
++	:
++	fApplication(application),
++	fFD(-1),
++	fReader(-1),
++	fConnectionWatcher(-1),
++	fWriteLock("spice agent write"),
++	fHostCaps(0),
++	fMaxClipboard(-1),
++	fQuit(false),
++	fLock("spice agent"),
++	fGrabCount(0),
++	fGrabNext(0),
++	fRequested(VD_AGENT_CLIPBOARD_NONE),
++	fPending(NULL),
++	fGuestOwns(false),
++	fFilesToken(0)
++{
++}
++
++
++SpiceAgent::~SpiceAgent()
++{
++	fQuit = true;
++	if (fFD >= 0) {
++		close(fFD);
++		fFD = -1;
++	}
++	status_t result;
++	if (fReader >= 0)
++		wait_for_thread(fReader, &result);
++	if (fConnectionWatcher >= 0)
++		wait_for_thread(fConnectionWatcher, &result);
++	fWebDAV.Close();
++	_CancelTransfers();
++	delete fPending;
++}
++
++
++status_t
++SpiceAgent::Start(const char* agentPort, const char* webdavPort)
++{
++	fFD = open(agentPort, O_RDWR | O_CLOEXEC);
++	if (fFD < 0)
++		return errno;
++
++	if (webdavPort != NULL) {
++		status_t status = fWebDAV.Open(webdavPort);
++		if (status != B_OK) {
++			syslog(LOG_WARNING, "vm_agent: %s: %s", webdavPort,
++				strerror(status));
++		}
++	}
++
++	fReader = spawn_thread(_ReaderEntry, "spice agent", B_NORMAL_PRIORITY,
++		this);
++	fConnectionWatcher = spawn_thread(_ConnectionEntry, "spice connection",
++		B_LOW_PRIORITY, this);
++	if (fReader < 0 || fConnectionWatcher < 0)
++		return B_NO_MORE_THREADS;
++
++	resume_thread(fReader);
++	resume_thread(fConnectionWatcher);
++	return B_OK;
++}
++
++
++status_t
++SpiceAgent::_ConnectionEntry(void* self)
++{
++	((SpiceAgent*)self)->_WatchConnection();
++	return B_OK;
++}
++
++
++/*!	Says hello whenever the host side connects: QEMU's agent device is
++	there from the start, a SPICE server's agent when a client connects.
++*/
++void
++SpiceAgent::_WatchConnection()
++{
++	uint32 connected = 0;
++	if (ioctl(fFD, VIRTIO_PORT_GET_HOST_CONNECTED, &connected,
++			sizeof(connected)) != 0) {
++		connected = 1;
++	}
++	if (connected != 0)
++		_AnnounceCapabilities(true);
++
++	while (!fQuit) {
++		uint32 state = connected;
++		if (ioctl(fFD, VIRTIO_PORT_WAIT_HOST_CONNECTED, &state,
++				sizeof(state)) != 0) {
++			if (errno == B_INTERRUPTED && !fQuit)
++				continue;
++			break;
++		}
++		connected = state;
++		if (connected != 0) {
++			syslog(LOG_INFO, "vm_agent: the host's agent connected");
++			_AnnounceCapabilities(true);
++		} else {
++			BAutolock locker(fLock);
++			fGuestOwns = false;
++			fGrabCount = 0;
++		}
++	}
++}
++
++
++status_t
++SpiceAgent::_ReaderEntry(void* self)
++{
++	((SpiceAgent*)self)->_Reader();
++	return B_OK;
++}
++
++
++void
++SpiceAgent::_Reader()
++{
++	std::string stream;
++	uint8 chunk[65536];
++
++	while (!fQuit) {
++		VDIChunkHeader header;
++		status_t status = read_fully(fFD, &header, sizeof(header));
++		if (status != B_OK) {
++			if (!fQuit)
++				syslog(LOG_ERR, "vm_agent: agent port: %s", strerror(status));
++			break;
++		}
++
++		uint32 size = B_LENDIAN_TO_HOST_INT32(header.size);
++		if (size > sizeof(chunk)) {
++			syslog(LOG_ERR, "vm_agent: chunk of %" B_PRIu32 " bytes", size);
++			break;
++		}
++		if (read_fully(fFD, chunk, size) != B_OK)
++			break;
++		stream.append((const char*)chunk, size);
++
++		while (stream.size() >= sizeof(VDAgentMessage)) {
++			VDAgentMessage message;
++			memcpy(&message, stream.data(), sizeof(message));
++			uint32 protocol = B_LENDIAN_TO_HOST_INT32(message.protocol);
++			uint32 type = B_LENDIAN_TO_HOST_INT32(message.type);
++			uint32 messageSize = B_LENDIAN_TO_HOST_INT32(message.size);
++			if (protocol != kVDAgentProtocol || messageSize > kMaxMessageSize) {
++				syslog(LOG_ERR, "vm_agent: bad message (protocol %" B_PRIu32
++					", %" B_PRIu32 " bytes)", protocol, messageSize);
++				stream.clear();
++				break;
++			}
++			if (stream.size() < sizeof(message) + messageSize)
++				break;
++
++			_HandleMessage(type,
++				(const uint8*)stream.data() + sizeof(message), messageSize);
++			stream.erase(0, sizeof(message) + messageSize);
++		}
++	}
++}
++
++
++status_t
++SpiceAgent::_Send(uint32 type, const void* data, size_t size)
++{
++	return _Send(type, NULL, 0, data, size);
++}
++
++
++/*!	Sends a message whose data is \a header followed by \a data, in chunks
++	of at most kVDAgentMaxDataSize bytes.
++*/
++status_t
++SpiceAgent::_Send(uint32 type, const void* header, size_t headerSize,
++	const void* data, size_t size)
++{
++	VDAgentMessage message;
++	message.protocol = B_HOST_TO_LENDIAN_INT32(kVDAgentProtocol);
++	message.type = B_HOST_TO_LENDIAN_INT32(type);
++	message.opaque = 0;
++	message.size = B_HOST_TO_LENDIAN_INT32(headerSize + size);
++
++	struct Part {
++		const uint8*	data;
++		size_t			size;
++	} parts[] = {
++		{ (const uint8*)&message, sizeof(message) },
++		{ (const uint8*)header, headerSize },
++		{ (const uint8*)data, size },
++	};
++
++	BAutolock locker(fWriteLock);
++	if (fFD < 0)
++		return B_NO_INIT;
++
++	uint8 chunk[sizeof(VDIChunkHeader) + kVDAgentMaxDataSize];
++	size_t fill = 0;
++	size_t total = sizeof(message) + headerSize + size;
++	size_t sent = 0;
++	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++		size_t offset = 0;
++		while (offset < parts[i].size) {
++			size_t room = kVDAgentMaxDataSize - fill;
++			size_t copy = std::min(room, parts[i].size - offset);
++			memcpy(chunk + sizeof(VDIChunkHeader) + fill,
++				parts[i].data + offset, copy);
++			fill += copy;
++			offset += copy;
++			if (fill == kVDAgentMaxDataSize || sent + fill == total) {
++				VDIChunkHeader chunkHeader;
++				chunkHeader.port = B_HOST_TO_LENDIAN_INT32(VDP_CLIENT_PORT);
++				chunkHeader.size = B_HOST_TO_LENDIAN_INT32(fill);
++				memcpy(chunk, &chunkHeader, sizeof(chunkHeader));
++				status_t status = write_fully(fFD, chunk,
++					sizeof(chunkHeader) + fill);
++				if (status != B_OK)
++					return status;
++				sent += fill;
++				fill = 0;
++			}
++		}
++	}
++	return B_OK;
++}
++
++
++void
++SpiceAgent::_AnnounceCapabilities(bool request)
++{
++	uint32 caps = (1 << VD_AGENT_CAP_CLIPBOARD_BY_DEMAND)
++		| (1 << VD_AGENT_CAP_CLIPBOARD_SELECTION)
++		| (1 << VD_AGENT_CAP_GUEST_LINEEND_LF)
++		| (1 << VD_AGENT_CAP_MAX_CLIPBOARD)
++		| (1 << VD_AGENT_CAP_CLIPBOARD_NO_RELEASE_ON_REGRAB);
++	uint32 data[2] = {
++		B_HOST_TO_LENDIAN_INT32(request ? 1 : 0),
++		B_HOST_TO_LENDIAN_INT32(caps)
++	};
++	_Send(VD_AGENT_ANNOUNCE_CAPABILITIES, data, sizeof(data));
++}
++
++
++bool
++SpiceAgent::_HostHas(uint32 capability) const
++{
++	return (fHostCaps & (1 << capability)) != 0;
++}
++
++
++void
++SpiceAgent::_HandleMessage(uint32 type, const uint8* data, uint32 size)
++{
++	switch (type) {
++		case VD_AGENT_ANNOUNCE_CAPABILITIES:
++		{
++			if (size < 8)
++				break;
++			bool request = read_uint32(data) != 0;
++			fHostCaps = read_uint32(data + 4);
++			syslog(LOG_INFO, "vm_agent: host capabilities %#" B_PRIx32,
++				fHostCaps);
++			if (request)
++				_AnnounceCapabilities(false);
++
++			// a guest clipboard the host has not heard of
++			bool announce;
++			{
++				BAutolock locker(fLock);
++				announce = !fGuestOwns;
++			}
++			if (announce && !GuestClipboard::IsFromHost())
++				GuestClipboardChanged();
++			break;
++		}
++
++		case VD_AGENT_CLIPBOARD_GRAB:
++			_HostGrabbed(data, size);
++			break;
++		case VD_AGENT_CLIPBOARD:
++			_HostData(data, size);
++			break;
++		case VD_AGENT_CLIPBOARD_REQUEST:
++			_HostRequests(data, size);
++			break;
++		case VD_AGENT_CLIPBOARD_RELEASE:
++		{
++			// What was copied on the host stays on the guest's clipboard.
++			BAutolock locker(fLock);
++			fGrabCount = 0;
++			fRequested = VD_AGENT_CLIPBOARD_NONE;
++			break;
++		}
++
++		case VD_AGENT_MAX_CLIPBOARD:
++			if (size >= 4)
++				fMaxClipboard = (int32)read_uint32(data);
++			break;
++
++		case VD_AGENT_FILE_XFER_START:
++			_TransferStart(data, size);
++			break;
++		case VD_AGENT_FILE_XFER_DATA:
++			_TransferData(data, size);
++			break;
++		case VD_AGENT_FILE_XFER_STATUS:
++			_TransferStatus(data, size);
++			break;
++		case VD_AGENT_CLIENT_DISCONNECTED:
++		{
++			_CancelTransfers();
++			BAutolock locker(fLock);
++			fGuestOwns = false;
++			fGrabCount = 0;
++			break;
++		}
++
++		default:
++			// mouse state, monitors, display config: not used
++			break;
++	}
++}
++
++
++//	#pragma mark - clipboard
++
++
++/*!	Takes the selection header off a clipboard message, if both sides use
++	one. Only the clipboard is shared, not X11's primary selection.
++*/
++bool
++SpiceAgent::_TakeSelection(const uint8*& data, uint32& size, uint8& selection)
++{
++	selection = VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
++	if (!_HostHas(VD_AGENT_CAP_CLIPBOARD_SELECTION))
++		return true;
++	if (size < 4)
++		return false;
++	selection = data[0];
++	data += 4;
++	size -= 4;
++	return true;
++}
++
++
++void
++SpiceAgent::_HostGrabbed(const uint8* data, uint32 size)
++{
++	uint8 selection;
++	if (!_TakeSelection(data, size, selection)
++		|| selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD) {
++		return;
++	}
++	// A grab has a serial number only when both sides announce
++	// VD_AGENT_CAP_CLIPBOARD_GRAB_SERIAL, and vm_agent does not.
++
++	bool files = false, text = false;
++	uint32 image = VD_AGENT_CLIPBOARD_NONE;
++	for (uint32 offset = 0; offset + 4 <= size; offset += 4) {
++		uint32 type = read_uint32(data + offset);
++		switch (type) {
++			case VD_AGENT_CLIPBOARD_FILE_LIST:
++				files = fWebDAV.IsOpen();
++				break;
++			case VD_AGENT_CLIPBOARD_UTF8_TEXT:
++				text = true;
++				break;
++			case VD_AGENT_CLIPBOARD_IMAGE_PNG:
++				image = type;
++				break;
++			case VD_AGENT_CLIPBOARD_IMAGE_BMP:
++			case VD_AGENT_CLIPBOARD_IMAGE_TIFF:
++			case VD_AGENT_CLIPBOARD_IMAGE_JPG:
++				if (image == VD_AGENT_CLIPBOARD_NONE)
++					image = type;
++				break;
++		}
++	}
++
++	BAutolock locker(fLock);
++	fGuestOwns = false;
++	delete fPending;
++	fPending = new HostClipboard;
++	fGrabCount = 0;
++	fGrabNext = 0;
++	if (files)
++		fGrabTypes[fGrabCount++] = VD_AGENT_CLIPBOARD_FILE_LIST;
++	if (text)
++		fGrabTypes[fGrabCount++] = VD_AGENT_CLIPBOARD_UTF8_TEXT;
++	if (image != VD_AGENT_CLIPBOARD_NONE)
++		fGrabTypes[fGrabCount++] = image;
++
++	_RequestNext();
++}
++
++
++/*!	Asks for the next type of the host's clipboard, or puts what arrived on
++	the guest's clipboard when all have. Called with fLock held.
++*/
++void
++SpiceAgent::_RequestNext()
++{
++	if (fGrabNext < fGrabCount) {
++		fRequested = fGrabTypes[fGrabNext++];
++		uint32 request[2];
++		size_t size = 0;
++		if (_HostHas(VD_AGENT_CAP_CLIPBOARD_SELECTION))
++			request[size++] = B_HOST_TO_LENDIAN_INT32(
++				VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD);
++		request[size++] = B_HOST_TO_LENDIAN_INT32(fRequested);
++		_Send(VD_AGENT_CLIPBOARD_REQUEST, request, size * sizeof(uint32));
++		return;
++	}
++
++	fRequested = VD_AGENT_CLIPBOARD_NONE;
++	if (fPending == NULL)
++		return;
++	if (fPending->hasText || fPending->hasImage || fPending->hasFiles) {
++		status_t status = GuestClipboard::Put(*fPending);
++		if (status != B_OK) {
++			syslog(LOG_ERR, "vm_agent: could not set the clipboard: %s",
++				strerror(status));
++		}
++	}
++	delete fPending;
++	fPending = NULL;
++}
++
++
++void
++SpiceAgent::_HostData(const uint8* data, uint32 size)
++{
++	uint8 selection;
++	if (!_TakeSelection(data, size, selection)
++		|| selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD || size < 4) {
++		return;
++	}
++
++	uint32 type = read_uint32(data);
++	data += 4;
++	size -= 4;
++
++	BAutolock locker(fLock);
++	if (fPending == NULL || type != fRequested) {
++		// an answer to an older grab
++		return;
++	}
++
++	if (size > 0) {
++		if (type == VD_AGENT_CLIPBOARD_UTF8_TEXT) {
++			fPending->hasText = true;
++			fPending->text.SetTo((const char*)data, size);
++			// some clients send the terminating 0
++			while (fPending->text.Length() > 0
++				&& fPending->text[fPending->text.Length() - 1] == '\0') {
++				fPending->text.Truncate(fPending->text.Length() - 1);
++			}
++		} else if (type == VD_AGENT_CLIPBOARD_FILE_LIST) {
++			// "copy" or "cut", then the paths, each ending with a 0 byte
++			const char* end = (const char*)data + size;
++			const char* item = (const char*)data;
++			item += strnlen(item, end - item) + 1;
++			fFilePaths.MakeEmpty();
++			while (item < end) {
++				size_t length = strnlen(item, end - item);
++				if (length > 0) {
++					BString path(item, length);
++					fFilePaths.Add(path);
++					int32 slash = path.FindLast('/');
++					fPending->fileNames.Add(path.String() + slash + 1);
++				}
++				item += length + 1;
++			}
++			if (!fFilePaths.IsEmpty()) {
++				fPending->hasFiles = true;
++				fPending->originator = fApplication;
++				fPending->token = ++fFilesToken;
++				if (!fPending->hasText) {
++					// what an editor gets when pasting
++					fPending->text = fPending->fileNames.Join("\n");
++				}
++			}
++		} else if (image_mime_type(type) != NULL) {
++			fPending->hasImage = true;
++			fPending->imageType = image_mime_type(type);
++			fPending->png.SetSize(0);
++			fPending->png.Seek(0, SEEK_SET);
++			fPending->png.Write(data, size);
++		}
++	}
++
++	_RequestNext();
++}
++
++
++void
++SpiceAgent::_HostRequests(const uint8* data, uint32 size)
++{
++	uint8 selection;
++	if (!_TakeSelection(data, size, selection) || size < 4)
++		return;
++
++	uint32 type = read_uint32(data);
++	if (selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD
++		|| GuestClipboard::IsFromHost()) {
++		_SendClipboard(type, NULL, 0);
++		return;
++	}
++
++	if (type == VD_AGENT_CLIPBOARD_UTF8_TEXT) {
++		BString text;
++		if (GuestClipboard::GetText(text) == B_OK) {
++			_SendClipboard(type, text.String(), text.Length());
++			return;
++		}
++	} else if (type == VD_AGENT_CLIPBOARD_IMAGE_PNG) {
++		BMallocIO png;
++		if (GuestClipboard::GetPNG(png) == B_OK) {
++			_SendClipboard(type, png.Buffer(), png.BufferLength());
++			return;
++		}
++	}
++
++	_SendClipboard(type, NULL, 0);
++}
++
++
++void
++SpiceAgent::_SendClipboard(uint32 type, const void* data, size_t size)
++{
++	if (fMaxClipboard >= 0 && size > (size_t)fMaxClipboard) {
++		syslog(LOG_INFO, "vm_agent: %" B_PRIuSIZE " bytes are more than the "
++			"host takes (%" B_PRId32 ")", size, fMaxClipboard);
++		size = 0;
++	}
++
++	uint32 header[2];
++	size_t headerSize = 0;
++	if (_HostHas(VD_AGENT_CAP_CLIPBOARD_SELECTION))
++		header[headerSize++] = B_HOST_TO_LENDIAN_INT32(
++			VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD);
++	header[headerSize++] = B_HOST_TO_LENDIAN_INT32(type);
++	_Send(VD_AGENT_CLIPBOARD, header, headerSize * sizeof(uint32), data,
++		size);
++}
++
++
++void
++SpiceAgent::GuestClipboardChanged()
++{
++	if (GuestClipboard::IsFromHost())
++		return;
++
++	uint32 grab[4];
++	size_t count = 0;
++	if (_HostHas(VD_AGENT_CAP_CLIPBOARD_SELECTION))
++		grab[count++] = B_HOST_TO_LENDIAN_INT32(
++			VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD);
++	size_t types = 0;
++	if (GuestClipboard::HasText()) {
++		grab[count++] = B_HOST_TO_LENDIAN_INT32(VD_AGENT_CLIPBOARD_UTF8_TEXT);
++		types++;
++	}
++	if (GuestClipboard::HasImage()) {
++		grab[count++] = B_HOST_TO_LENDIAN_INT32(VD_AGENT_CLIPBOARD_IMAGE_PNG);
++		types++;
++	}
++
++	BAutolock locker(fLock);
++	if (types == 0) {
++		// nothing the host could use: it should stop offering the guest's
++		// old clipboard
++		if (fGuestOwns) {
++			fGuestOwns = false;
++			_Send(VD_AGENT_CLIPBOARD_RELEASE, grab,
++				_HostHas(VD_AGENT_CAP_CLIPBOARD_SELECTION) ? 4 : 0);
++		}
++		return;
++	}
++
++	// a newer copy in the guest wins over a grab still being answered
++	delete fPending;
++	fPending = NULL;
++	fGrabCount = 0;
++	fRequested = VD_AGENT_CLIPBOARD_NONE;
++
++	if (_Send(VD_AGENT_CLIPBOARD_GRAB, grab, count * sizeof(uint32)) == B_OK)
++		fGuestOwns = true;
++}
++
++
++//	#pragma mark - files dropped onto the client's window
++
++
++static BString
++key_file_value(const BString& keyFile, const char* key)
++{
++	BString prefix(key);
++	prefix << "=";
++	int32 start = 0;
++	while (start < keyFile.Length()) {
++		int32 end = keyFile.FindFirst('\n', start);
++		if (end < 0)
++			end = keyFile.Length();
++		BString line(keyFile.String() + start, end - start);
++		start = end + 1;
++		if (!line.StartsWith(prefix))
++			continue;
++
++		// GLib's key file escapes
++		BString value;
++		const char* c = line.String() + prefix.Length();
++		for (; *c != '\0'; c++) {
++			if (*c != '\\' || c[1] == '\0') {
++				value.Append(c, 1);
++				continue;
++			}
++			c++;
++			switch (*c) {
++				case 's': value << ' '; break;
++				case 'n': value << '\n'; break;
++				case 't': value << '\t'; break;
++				case 'r': value << '\r'; break;
++				default: value.Append(c, 1); break;
++			}
++		}
++		return value;
++	}
++	return BString();
++}
++
++
++void
++SpiceAgent::_SendTransferStatus(uint32 id, uint32 result)
++{
++	VDAgentFileXferStatusMessage status;
++	status.id = B_HOST_TO_LENDIAN_INT32(id);
++	status.result = B_HOST_TO_LENDIAN_INT32(result);
++	_Send(VD_AGENT_FILE_XFER_STATUS, &status, sizeof(status));
++}
++
++
++void
++SpiceAgent::_TransferStart(const uint8* data, uint32 size)
++{
++	if (size < sizeof(VDAgentFileXferStartMessage))
++		return;
++	uint32 id = read_uint32(data);
++	BString keyFile((const char*)data + 4, size - 4);
++	BString name = safe_name(key_file_value(keyFile, "name").String());
++	uint64 fileSize = strtoull(key_file_value(keyFile, "size").String(),
++		NULL, 10);
++
++	BPath desktop;
++	if (find_directory(B_DESKTOP_DIRECTORY, &desktop, true) != B_OK) {
++		_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_ERROR);
++		return;
++	}
++
++	BDirectory directory(desktop.Path());
++	node_ref nodeRef;
++	directory.GetNodeRef(&nodeRef);
++	BVolume volume(nodeRef.device);
++	if (volume.InitCheck() == B_OK && volume.FreeBytes() >= 0
++		&& (uint64)volume.FreeBytes() < fileSize) {
++		_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_NOT_ENOUGH_SPACE);
++		return;
++	}
++
++	BString fileName = unique_name(directory, name.String(), false);
++	BPath path(desktop.Path(), fileName.String());
++	int fd = open(path.Path(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
++	if (fd < 0) {
++		syslog(LOG_ERR, "vm_agent: %s: %s", path.Path(), strerror(errno));
++		_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_ERROR);
++		return;
++	}
++
++	Transfer* transfer = new Transfer;
++	transfer->id = id;
++	transfer->fd = fd;
++	transfer->path = path.Path();
++	transfer->name = fileName;
++	transfer->size = fileSize;
++	transfer->received = 0;
++	transfer->lastNotification = 0;
++
++	{
++		BAutolock locker(fLock);
++		fTransfers[id] = transfer;
++	}
++	syslog(LOG_INFO, "vm_agent: receiving %s (%" B_PRIu64 " bytes)",
++		path.Path(), fileSize);
++
++	if (fileSize == 0) {
++		_EndTransfer(transfer, true);
++		return;
++	}
++	_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA);
++}
++
++
++void
++SpiceAgent::_TransferData(const uint8* data, uint32 size)
++{
++	if (size < sizeof(VDAgentFileXferDataMessage))
++		return;
++
++	VDAgentFileXferDataMessage header;
++	memcpy(&header, data, sizeof(header));
++	uint32 id = B_LENDIAN_TO_HOST_INT32(header.id);
++	uint64 length = B_LENDIAN_TO_HOST_INT64(header.size);
++	data += sizeof(header);
++	size -= sizeof(header);
++	if (length > size)
++		length = size;
++
++	Transfer* transfer;
++	{
++		BAutolock locker(fLock);
++		std::map<uint32, Transfer*>::iterator found = fTransfers.find(id);
++		if (found == fTransfers.end())
++			return;
++		transfer = found->second;
++	}
++
++	if (write_fully(transfer->fd, data, length) != B_OK) {
++		_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_ERROR);
++		_EndTransfer(transfer, false);
++		return;
++	}
++	transfer->received += length;
++
++	if (transfer->received >= transfer->size) {
++		_SendTransferStatus(id, VD_AGENT_FILE_XFER_STATUS_SUCCESS);
++		_EndTransfer(transfer, true);
++		return;
++	}
++
++	bigtime_t now = system_time();
++	if (transfer->size > 8 * 1024 * 1024
++		&& now - transfer->lastNotification > 500000) {
++		transfer->lastNotification = now;
++		BNotification notification(B_PROGRESS_NOTIFICATION);
++		notification.SetGroup(B_TRANSLATE("Virtual machine"));
++		notification.SetTitle(B_TRANSLATE("Receiving from the host"));
++		notification.SetContent(transfer->name);
++		notification.SetMessageID(BString("vm_agent-xfer-") << id);
++		notification.SetProgress((float)transfer->received / transfer->size);
++		notification.Send();
++	}
++}
++
++
++void
++SpiceAgent::_TransferStatus(const uint8* data, uint32 size)
++{
++	if (size < sizeof(VDAgentFileXferStatusMessage))
++		return;
++	uint32 id = read_uint32(data);
++	uint32 result = read_uint32(data + 4);
++	if (result == VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA)
++		return;
++
++	Transfer* transfer;
++	{
++		BAutolock locker(fLock);
++		std::map<uint32, Transfer*>::iterator found = fTransfers.find(id);
++		if (found == fTransfers.end())
++			return;
++		transfer = found->second;
++	}
++	// the client cancelled it, or failed
++	_EndTransfer(transfer, false);
++}
++
++
++void
++SpiceAgent::_EndTransfer(Transfer* transfer, bool success)
++{
++	{
++		BAutolock locker(fLock);
++		fTransfers.erase(transfer->id);
++	}
++
++	close(transfer->fd);
++
++	BNotification notification(success
++		? B_INFORMATION_NOTIFICATION : B_ERROR_NOTIFICATION);
++	notification.SetGroup(B_TRANSLATE("Virtual machine"));
++	notification.SetMessageID(BString("vm_agent-xfer-") << transfer->id);
++	if (success) {
++		update_mime_info(transfer->path.String(), false, true, false);
++		notification.SetTitle(B_TRANSLATE("Received from the host"));
++		BString content(B_TRANSLATE("%name% is on the Desktop."));
++		content.ReplaceFirst("%name%", transfer->name);
++		notification.SetContent(content);
++		entry_ref ref;
++		if (get_ref_for_path(transfer->path.String(), &ref) == B_OK)
++			notification.AddOnClickRef(&ref);
++		syslog(LOG_INFO, "vm_agent: received %s", transfer->path.String());
++	} else {
++		unlink(transfer->path.String());
++		notification.SetTitle(B_TRANSLATE("Not received from the host"));
++		notification.SetContent(transfer->name);
++		syslog(LOG_INFO, "vm_agent: %s not received", transfer->path.String());
++	}
++	notification.Send();
++
++	delete transfer;
++}
++
++
++void
++SpiceAgent::_CancelTransfers()
++{
++	while (true) {
++		Transfer* transfer;
++		{
++			BAutolock locker(fLock);
++			if (fTransfers.empty())
++				return;
++			transfer = fTransfers.begin()->second;
++		}
++		_EndTransfer(transfer, false);
++	}
++}
++
++
++//	#pragma mark - promised files
++
++
++struct PasteJob {
++	SpiceAgent*		agent;
++	BStringList		paths;
++	entry_ref		directory;
++};
++
++
++void
++SpiceAgent::PastePromisedFiles(const BMessage* request)
++{
++	int64 token;
++	entry_ref directory;
++	if (request->FindInt64("token", &token) != B_OK
++		|| request->FindRef("directory", &directory) != B_OK) {
++		return;
++	}
++
++	PasteJob* job = new PasteJob;
++	job->agent = this;
++	job->directory = directory;
++	{
++		BAutolock locker(fLock);
++		if (token != fFilesToken || fFilePaths.IsEmpty()) {
++			delete job;
++			return;
++		}
++		job->paths = fFilePaths;
++	}
++
++	thread_id thread = spawn_thread(_PasteEntry, "paste host files",
++		B_NORMAL_PRIORITY, job);
++	if (thread < 0) {
++		delete job;
++		return;
++	}
++	resume_thread(thread);
++}
++
++
++status_t
++SpiceAgent::_PasteEntry(void* data)
++{
++	PasteJob* job = (PasteJob*)data;
++	job->agent->_Paste(job->paths, job->directory);
++	delete job;
++	return B_OK;
++}
++
++
++struct PasteProgress {
++	BString		messageID;
++	BString		name;
++	off_t		done;		// bytes of earlier files
++	off_t		total;		// -1: unknown
++	bigtime_t	lastNotification;
++};
++
++
++static bool
++paste_progress(void* cookie, off_t bytes)
++{
++	PasteProgress* progress = (PasteProgress*)cookie;
++	bigtime_t now = system_time();
++	if (now - progress->lastNotification < 500000)
++		return true;
++	progress->lastNotification = now;
++
++	BNotification notification(B_PROGRESS_NOTIFICATION);
++	notification.SetGroup(B_TRANSLATE("Virtual machine"));
++	notification.SetTitle(B_TRANSLATE("Copying from the host"));
++	notification.SetContent(progress->name);
++	notification.SetMessageID(progress->messageID);
++	if (progress->total > 0)
++		notification.SetProgress((float)(progress->done + bytes) / progress->total);
++	else
++		notification.SetProgress(-1);
++	notification.Send();
++	return true;
++}
++
++
++static status_t
++fetch_entry(WebDAVChannel& webdav, const WebDAVChannel::Entry& entry,
++	BDirectory& target, PasteProgress& progress, int32& count)
++{
++	BString name = unique_name(target, safe_name(entry.name).String(),
++		entry.isFolder);
++
++	if (entry.isFolder) {
++		BDirectory folder;
++		status_t status = target.CreateDirectory(name.String(), &folder);
++		if (status != B_OK)
++			return status;
++
++		WebDAVChannel::Entry self;
++		WebDAVChannel::EntryList children;
++		status = webdav.List(entry.path.String(), self, children);
++		if (status != B_OK)
++			return status;
++		for (int32 i = 0; i < children.CountItems(); i++) {
++			status = fetch_entry(webdav, *children.ItemAt(i), folder, progress,
++				count);
++			if (status != B_OK)
++				return status;
++		}
++		return B_OK;
++	}
++
++	BFile file;
++	status_t status = target.CreateFile(name.String(), &file, true);
++	if (status != B_OK)
++		return status;
++
++	progress.name = name;
++	status = webdav.Get(entry.path.String(), file, paste_progress, &progress);
++	file.Unset();
++
++	BEntry fileEntry(&target, name.String());
++	if (status != B_OK) {
++		fileEntry.Remove();
++		return status;
++	}
++	BPath path;
++	if (fileEntry.GetPath(&path) == B_OK)
++		update_mime_info(path.Path(), false, true, false);
++	if (entry.size > 0)
++		progress.done += entry.size;
++	count++;
++	return B_OK;
++}
++
++
++void
++SpiceAgent::_Paste(BStringList paths, entry_ref directory)
++{
++	BDirectory target(&directory);
++	if (target.InitCheck() != B_OK)
++		return;
++
++	PasteProgress progress;
++	progress.messageID = BString("vm_agent-paste-") << system_time();
++	progress.done = 0;
++	progress.total = 0;
++	progress.lastNotification = 0;
++
++	// what is it, and how much?
++	WebDAVChannel::EntryList entries;
++	status_t status = B_OK;
++	for (int32 i = 0; i < paths.CountStrings() && status == B_OK; i++) {
++		WebDAVChannel::Entry* entry = new WebDAVChannel::Entry;
++		WebDAVChannel::EntryList children;
++		status = fWebDAV.List(paths.StringAt(i).String(), *entry, children);
++		if (status != B_OK) {
++			delete entry;
++			break;
++		}
++		if (entry->isFolder || entry->size < 0)
++			progress.total = -1;
++		else if (progress.total >= 0)
++			progress.total += entry->size;
++		entries.AddItem(entry);
++	}
++
++	int32 count = 0;
++	for (int32 i = 0; i < entries.CountItems() && status == B_OK; i++)
++		status = fetch_entry(fWebDAV, *entries.ItemAt(i), target, progress, count);
++
++	BNotification notification(status == B_OK
++		? B_INFORMATION_NOTIFICATION : B_ERROR_NOTIFICATION);
++	notification.SetGroup(B_TRANSLATE("Virtual machine"));
++	notification.SetMessageID(progress.messageID);
++	if (status == B_OK) {
++		notification.SetTitle(B_TRANSLATE("Copied from the host"));
++		BString content;
++		if (paths.CountStrings() == 1) {
++			int32 slash = paths.StringAt(0).FindLast('/');
++			content = paths.StringAt(0).String() + slash + 1;
++		} else {
++			content = B_TRANSLATE("%count% items");
++			content.ReplaceFirst("%count%",
++				BString() << paths.CountStrings());
++		}
++		notification.SetContent(content);
++		syslog(LOG_INFO, "vm_agent: pasted %" B_PRId32 " files from the host",
++			count);
++	} else {
++		notification.SetTitle(B_TRANSLATE("Could not copy from the host"));
++		if (status == B_DEV_NOT_READY || status == B_NO_INIT) {
++			notification.SetContent(B_TRANSLATE(
++				"The virtual machine's viewer is not connected."));
++		} else
++			notification.SetContent(strerror(status));
++		syslog(LOG_ERR, "vm_agent: paste from the host: %s", strerror(status));
++	}
++	notification.Send();
++}
+diff --git a/src/servers/vm_agent/SpiceAgent.h b/src/servers/vm_agent/SpiceAgent.h
+new file mode 100644
+index 00000000..351cdf18
+--- /dev/null
++++ b/src/servers/vm_agent/SpiceAgent.h
+@@ -0,0 +1,104 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef SPICE_AGENT_H
++#define SPICE_AGENT_H
++
++
++#include <map>
++
++#include <Locker.h>
++#include <Messenger.h>
++#include <String.h>
++#include <StringList.h>
++
++#include "Clipboard.h"
++#include "WebDAV.h"
++
++
++class SpiceAgent {
++public:
++								SpiceAgent(const BMessenger& application);
++								~SpiceAgent();
++
++			status_t			Start(const char* agentPort,
++									const char* webdavPort);
++
++			// on the application's thread
++			void				GuestClipboardChanged();
++			void				PastePromisedFiles(const BMessage* request);
++
++private:
++	struct Transfer;
++
++	static	status_t			_ReaderEntry(void* self);
++			void				_Reader();
++	static	status_t			_ConnectionEntry(void* self);
++			void				_WatchConnection();
++
++			void				_HandleMessage(uint32 type, const uint8* data,
++									uint32 size);
++			status_t			_Send(uint32 type, const void* data,
++									size_t size);
++			status_t			_Send(uint32 type, const void* header,
++									size_t headerSize, const void* data,
++									size_t size);
++			void				_AnnounceCapabilities(bool request);
++			bool				_HostHas(uint32 capability) const;
++
++			// clipboard
++			bool				_TakeSelection(const uint8*& data,
++									uint32& size, uint8& selection);
++			void				_HostGrabbed(const uint8* data, uint32 size);
++			void				_RequestNext();
++			void				_HostData(const uint8* data, uint32 size);
++			void				_HostRequests(const uint8* data, uint32 size);
++			void				_SendClipboard(uint32 type,
++									const void* data, size_t size);
++
++			// files dropped onto the client's window
++			void				_TransferStart(const uint8* data,
++									uint32 size);
++			void				_TransferData(const uint8* data,
++									uint32 size);
++			void				_TransferStatus(const uint8* data,
++									uint32 size);
++			void				_SendTransferStatus(uint32 id,
++									uint32 result);
++			void				_EndTransfer(Transfer* transfer,
++									bool success);
++			void				_CancelTransfers();
++
++	static	status_t			_PasteEntry(void* data);
++			void				_Paste(BStringList paths, entry_ref directory);
++
++			BMessenger			fApplication;
++			int					fFD;
++			thread_id			fReader;
++			thread_id			fConnectionWatcher;
++			BLocker				fWriteLock;
++			uint32				fHostCaps;
++			int32				fMaxClipboard;
++			bool				fQuit;
++
++			// what the host's clipboard has, while it is taken over
++			BLocker				fLock;
++			uint32				fGrabTypes[8];
++			int32				fGrabCount;
++			int32				fGrabNext;
++			uint32				fRequested;
++			HostClipboard*		fPending;
++			bool				fGuestOwns;
++				// the host was told the guest has the clipboard
++
++			// the host's files on the clipboard
++			int64				fFilesToken;
++			BStringList			fFilePaths;
++			WebDAVChannel		fWebDAV;
++
++			std::map<uint32, Transfer*> fTransfers;
++};
++
++
++#endif	// SPICE_AGENT_H
+diff --git a/src/servers/vm_agent/SpiceProtocol.h b/src/servers/vm_agent/SpiceProtocol.h
+new file mode 100644
+index 00000000..ce3be848
+--- /dev/null
++++ b/src/servers/vm_agent/SpiceProtocol.h
+@@ -0,0 +1,135 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef SPICE_PROTOCOL_H
++#define SPICE_PROTOCOL_H
++
++
++/*!	The SPICE guest agent protocol ("vdagent"), as spice-protocol's
++	spice/vd_agent.h defines it. Everything is little-endian.
++
++	The stream on the agent's port is a sequence of chunks, each a header and
++	at most kVDAgentMaxDataSize bytes. The chunks' payloads, joined, are a
++	sequence of messages: a VDAgentMessage header and its data.
++
++	The WebDAV channel ("org.spice-space.webdav.0") multiplexes HTTP
++	connections: each frame is a client number (int64), a size (uint16) and
++	that many bytes; a frame of size 0 ends that client's connection.
++*/
++
++
++#include <SupportDefs.h>
++
++
++#define VD_AGENT_PORT_NAME		"com.redhat.spice.0"
++#define VD_WEBDAV_PORT_NAME		"org.spice-space.webdav.0"
++
++
++enum {
++	VDP_CLIENT_PORT = 1,
++	VDP_SERVER_PORT = 2,
++};
++
++struct VDIChunkHeader {
++	uint32	port;
++	uint32	size;
++} _PACKED;
++
++struct VDAgentMessage {
++	uint32	protocol;
++	uint32	type;
++	uint64	opaque;
++	uint32	size;
++} _PACKED;
++
++static const uint32 kVDAgentProtocol = 1;
++static const uint32 kVDAgentMaxDataSize = 2048;
++
++enum {
++	VD_AGENT_MOUSE_STATE = 1,
++	VD_AGENT_MONITORS_CONFIG,
++	VD_AGENT_REPLY,
++	VD_AGENT_CLIPBOARD,
++	VD_AGENT_DISPLAY_CONFIG,
++	VD_AGENT_ANNOUNCE_CAPABILITIES,
++	VD_AGENT_CLIPBOARD_GRAB,
++	VD_AGENT_CLIPBOARD_REQUEST,
++	VD_AGENT_CLIPBOARD_RELEASE,
++	VD_AGENT_FILE_XFER_START,
++	VD_AGENT_FILE_XFER_STATUS,
++	VD_AGENT_FILE_XFER_DATA,
++	VD_AGENT_CLIENT_DISCONNECTED,
++	VD_AGENT_MAX_CLIPBOARD,
++	VD_AGENT_AUDIO_VOLUME_SYNC,
++	VD_AGENT_GRAPHICS_DEVICE_INFO,
++};
++
++enum {
++	VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA = 0,
++	VD_AGENT_FILE_XFER_STATUS_CANCELLED,
++	VD_AGENT_FILE_XFER_STATUS_ERROR,
++	VD_AGENT_FILE_XFER_STATUS_SUCCESS,
++	VD_AGENT_FILE_XFER_STATUS_NOT_ENOUGH_SPACE,
++	VD_AGENT_FILE_XFER_STATUS_SESSION_LOCKED,
++	VD_AGENT_FILE_XFER_STATUS_VDAGENT_NOT_CONNECTED,
++	VD_AGENT_FILE_XFER_STATUS_DISABLED,
++};
++
++struct VDAgentFileXferStatusMessage {
++	uint32	id;
++	uint32	result;
++} _PACKED;
++
++struct VDAgentFileXferStartMessage {
++	uint32	id;
++	// followed by a GLib key file: [vdagent-file-xfer] name=, size=
++} _PACKED;
++
++struct VDAgentFileXferDataMessage {
++	uint32	id;
++	uint64	size;
++	// followed by the data
++} _PACKED;
++
++enum {
++	VD_AGENT_CLIPBOARD_NONE = 0,
++	VD_AGENT_CLIPBOARD_UTF8_TEXT,
++	VD_AGENT_CLIPBOARD_IMAGE_PNG,
++	VD_AGENT_CLIPBOARD_IMAGE_BMP,
++	VD_AGENT_CLIPBOARD_IMAGE_TIFF,
++	VD_AGENT_CLIPBOARD_IMAGE_JPG,
++	VD_AGENT_CLIPBOARD_FILE_LIST,
++		// "copy" or "cut", then absolute paths on the client's WebDAV
++		// server, each ending with a 0 byte
++};
++
++enum {
++	VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD = 0,
++	VD_AGENT_CLIPBOARD_SELECTION_PRIMARY,
++	VD_AGENT_CLIPBOARD_SELECTION_SECONDARY,
++};
++
++enum {
++	VD_AGENT_CAP_MOUSE_STATE = 0,
++	VD_AGENT_CAP_MONITORS_CONFIG,
++	VD_AGENT_CAP_REPLY,
++	VD_AGENT_CAP_CLIPBOARD,
++	VD_AGENT_CAP_DISPLAY_CONFIG,
++	VD_AGENT_CAP_CLIPBOARD_BY_DEMAND,
++	VD_AGENT_CAP_CLIPBOARD_SELECTION,
++	VD_AGENT_CAP_SPARSE_MONITORS_CONFIG,
++	VD_AGENT_CAP_GUEST_LINEEND_LF,
++	VD_AGENT_CAP_GUEST_LINEEND_CRLF,
++	VD_AGENT_CAP_MAX_CLIPBOARD,
++	VD_AGENT_CAP_AUDIO_VOLUME_SYNC,
++	VD_AGENT_CAP_MONITORS_CONFIG_POSITION,
++	VD_AGENT_CAP_FILE_XFER_DISABLED,
++	VD_AGENT_CAP_FILE_XFER_DETAILED_ERRORS,
++	VD_AGENT_CAP_GRAPHICS_DEVICE_INFO,
++	VD_AGENT_CAP_CLIPBOARD_NO_RELEASE_ON_REGRAB,
++	VD_AGENT_CAP_CLIPBOARD_GRAB_SERIAL,
++};
++
++
++#endif	// SPICE_PROTOCOL_H
+diff --git a/src/servers/vm_agent/VMAgent.cpp b/src/servers/vm_agent/VMAgent.cpp
+new file mode 100644
+index 00000000..5d6048f1
+--- /dev/null
++++ b/src/servers/vm_agent/VMAgent.cpp
+@@ -0,0 +1,180 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	vm_agent: shares the clipboard, and files, with the host of the virtual
++	machine air/OS runs in (docs/airos/VM-AGENT.md).
++
++	- QEMU, libvirt, virt-manager, UTM: the SPICE agent protocol on the VirtIO
++	  serial port "com.redhat.spice.0" (SpiceAgent), with files copied on the
++	  host fetched over "org.spice-space.webdav.0" when there is one.
++	- VMware: the clipboard's text through the backdoor (VMwareAgent).
++
++	Started with every desktop session; it quits at once when there is no
++	such host.
++*/
++
++
++#include <dirent.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <Application.h>
++#include <Clipboard.h>
++
++#include <PromisedFiles.h>
++#include <virtio_console_driver.h>
++
++#include "SpiceAgent.h"
++#include "SpiceProtocol.h"
++#include "VMwareAgent.h"
++
++
++static const char* kSignature = "application/x-vnd.airOS-vm_agent";
++
++
++static bool
++under_hypervisor()
++{
++#if defined(__i386__) || defined(__x86_64__)
++	uint32 eax, ebx, ecx, edx;
++	asm volatile("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx)
++		: "a" (1), "c" (0));
++	return (ecx & (1u << 31)) != 0;
++#else
++	// no cheap test: the VirtIO port decides
++	return true;
++#endif
++}
++
++
++/*!	Looks for the port: listing /dev/misc has the VirtIO serial driver
++	attach, and the host announces its ports a moment later.
++*/
++static bool
++find_port(const char* name, BString& path, bigtime_t timeout)
++{
++	path.SetToFormat("%s/%s", VIRTIO_PORTS_DEVICE_DIRECTORY, name);
++
++	bigtime_t deadline = system_time() + timeout;
++	do {
++		DIR* dir = opendir("/dev/misc");
++		if (dir != NULL)
++			closedir(dir);
++
++		struct stat st;
++		if (stat(path.String(), &st) == 0)
++			return true;
++		snooze(100000);
++	} while (system_time() < deadline);
++	return false;
++}
++
++
++class VMAgent : public BApplication {
++public:
++								VMAgent();
++	virtual						~VMAgent();
++
++	virtual	void				ReadyToRun();
++	virtual	void				MessageReceived(BMessage* message);
++
++private:
++			SpiceAgent*			fSpice;
++			VMwareAgent*		fVMware;
++};
++
++
++VMAgent::VMAgent()
++	:
++	BApplication(kSignature),
++	fSpice(NULL),
++	fVMware(NULL)
++{
++}
++
++
++VMAgent::~VMAgent()
++{
++	be_clipboard->StopWatching(be_app_messenger);
++	delete fSpice;
++	delete fVMware;
++}
++
++
++void
++VMAgent::ReadyToRun()
++{
++	if (!under_hypervisor()) {
++		Quit();
++		return;
++	}
++
++	if (VMwareAgent::IsVMware()) {
++		fVMware = new VMwareAgent;
++		if (fVMware->Start() != B_OK) {
++			delete fVMware;
++			fVMware = NULL;
++		}
++	}
++
++	BString agentPort;
++	if (find_port(VD_AGENT_PORT_NAME, agentPort, 3000000)) {
++		BString webdavPort;
++		bool webdav = find_port(VD_WEBDAV_PORT_NAME, webdavPort, 0);
++
++		fSpice = new SpiceAgent(be_app_messenger);
++		status_t status = fSpice->Start(agentPort.String(),
++			webdav ? webdavPort.String() : NULL);
++		if (status != B_OK) {
++			syslog(LOG_ERR, "vm_agent: %s: %s", agentPort.String(),
++				strerror(status));
++			delete fSpice;
++			fSpice = NULL;
++		} else {
++			syslog(LOG_INFO, "vm_agent: SPICE agent on %s%s",
++				agentPort.String(), webdav ? ", with WebDAV" : "");
++		}
++	}
++
++	if (fSpice == NULL && fVMware == NULL) {
++		Quit();
++		return;
++	}
++
++	be_clipboard->StartWatching(be_app_messenger);
++}
++
++
++void
++VMAgent::MessageReceived(BMessage* message)
++{
++	switch (message->what) {
++		case B_CLIPBOARD_CHANGED:
++			if (fSpice != NULL)
++				fSpice->GuestClipboardChanged();
++			break;
++
++		case B_PROMISED_FILES_PASTE:
++			if (fSpice != NULL)
++				fSpice->PastePromisedFiles(message);
++			break;
++
++		default:
++			BApplication::MessageReceived(message);
++			break;
++	}
++}
++
++
++int
++main()
++{
++	VMAgent agent;
++	agent.Run();
++	return 0;
++}
+diff --git a/src/servers/vm_agent/VMwareAgent.cpp b/src/servers/vm_agent/VMwareAgent.cpp
+new file mode 100644
+index 00000000..2ac1bbad
+--- /dev/null
++++ b/src/servers/vm_agent/VMwareAgent.cpp
+@@ -0,0 +1,257 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "VMwareAgent.h"
++
++#include <stdlib.h>
++#include <string.h>
++#include <syslog.h>
++
++#if defined(__i386__) || defined(__x86_64__)
++#	include <cpuid.h>
++#endif
++
++#include "Clipboard.h"
++
++
++// The backdoor: an "in" from this port with the magic number in eax is
++// answered by the hypervisor, from user mode too. Only ever done after
++// IsVMware() said yes: elsewhere it is a protection fault.
++static const uint32 kBackdoorMagic = 0x564d5868;
++static const uint16 kBackdoorPort = 0x5658;
++
++enum {
++	BDOOR_CMD_GETPTRLOCATION = 4,
++	BDOOR_CMD_GETSELLENGTH = 6,
++	BDOOR_CMD_GETNEXTPIECE = 7,
++	BDOOR_CMD_SETSELLENGTH = 8,
++	BDOOR_CMD_SETNEXTPIECE = 9,
++	BDOOR_CMD_GETVERSION = 10,
++};
++
++// what GETPTRLOCATION answers while the pointer is outside the guest
++static const int16 kUngrabbedPosition = -100;
++// the most text the legacy protocol carries
++static const int32 kMaxSelection = 65436;
++
++static const bigtime_t kPollInterval = 100000;
++
++
++struct BackdoorRegisters {
++	uint32	eax;
++	uint32	ebx;
++	uint32	ecx;
++	uint32	edx;
++	uint32	esi;
++	uint32	edi;
++};
++
++
++static void
++backdoor(BackdoorRegisters& regs, uint32 command, uint32 parameter = 0)
++{
++#if defined(__i386__) || defined(__x86_64__)
++	regs.eax = kBackdoorMagic;
++	regs.ebx = parameter;
++	regs.ecx = command;
++	regs.edx = kBackdoorPort;
++	regs.esi = 0;
++	regs.edi = 0;
++#	if defined(__i386__) && defined(__PIC__)
++	// ebx holds the GOT pointer
++	asm volatile(
++		"xchgl %%ebx, %1\n\t"
++		"inl %%dx, %%eax\n\t"
++		"xchgl %%ebx, %1"
++		: "+a" (regs.eax), "+r" (regs.ebx), "+c" (regs.ecx), "+d" (regs.edx),
++			"+S" (regs.esi), "+D" (regs.edi)
++		:
++		: "memory");
++#	else
++	asm volatile(
++		"inl %%dx, %%eax"
++		: "+a" (regs.eax), "+b" (regs.ebx), "+c" (regs.ecx), "+d" (regs.edx),
++			"+S" (regs.esi), "+D" (regs.edi)
++		:
++		: "memory");
++#	endif
++#else
++	memset(&regs, 0xff, sizeof(regs));
++#endif
++}
++
++
++VMwareAgent::VMwareAgent()
++	:
++	fThread(-1),
++	fQuit(false)
++{
++}
++
++
++VMwareAgent::~VMwareAgent()
++{
++	fQuit = true;
++	if (fThread >= 0) {
++		status_t result;
++		wait_for_thread(fThread, &result);
++	}
++}
++
++
++/*static*/ bool
++VMwareAgent::IsVMware()
++{
++#if defined(__i386__) || defined(__x86_64__)
++	uint32 eax, ebx, ecx, edx;
++	__cpuid(1, eax, ebx, ecx, edx);
++	if ((ecx & (1u << 31)) == 0) {
++		// not under a hypervisor
++		return false;
++	}
++
++	__cpuid(0x40000000, eax, ebx, ecx, edx);
++	char vendor[13];
++	memcpy(vendor, &ebx, 4);
++	memcpy(vendor + 4, &ecx, 4);
++	memcpy(vendor + 8, &edx, 4);
++	vendor[12] = '\0';
++	if (strcmp(vendor, "VMwareVMware") != 0)
++		return false;
++
++	BackdoorRegisters regs;
++	backdoor(regs, BDOOR_CMD_GETVERSION);
++	return regs.ebx == kBackdoorMagic;
++#else
++	return false;
++#endif
++}
++
++
++status_t
++VMwareAgent::Start()
++{
++	fThread = spawn_thread(_ThreadEntry, "vmware clipboard",
++		B_LOW_PRIORITY, this);
++	if (fThread < 0)
++		return fThread;
++	return resume_thread(fThread);
++}
++
++
++status_t
++VMwareAgent::_ThreadEntry(void* self)
++{
++	((VMwareAgent*)self)->_Run();
++	return B_OK;
++}
++
++
++bool
++VMwareAgent::_PointerGrabbed()
++{
++	BackdoorRegisters regs;
++	backdoor(regs, BDOOR_CMD_GETPTRLOCATION);
++	int16 x = (int16)(regs.eax >> 16);
++	return x != kUngrabbedPosition;
++}
++
++
++void
++VMwareAgent::_Run()
++{
++	syslog(LOG_INFO, "vm_agent: sharing the clipboard's text with VMware");
++
++	bool grabbed = _PointerGrabbed();
++	int32 tries = grabbed ? 9 : 0;
++
++	while (!fQuit) {
++		snooze(kPollInterval);
++
++		bool nowGrabbed = _PointerGrabbed();
++		if (nowGrabbed && !grabbed) {
++			// The pointer came in: the host's clipboard may have changed
++			// while it was away. The host has it ready a moment later.
++			tries = 9;
++		} else if (!nowGrabbed && grabbed) {
++			tries = 0;
++			_SendGuestText();
++		}
++		grabbed = nowGrabbed;
++
++		if (tries > 0) {
++			tries--;
++			if (tries < 6)
++				_FetchHostText(tries);
++		}
++	}
++}
++
++
++void
++VMwareAgent::_FetchHostText(int32& tries)
++{
++	BackdoorRegisters regs;
++	backdoor(regs, BDOOR_CMD_GETSELLENGTH);
++	int32 length = (int32)regs.eax;
++	if (length < 0 || length > kMaxSelection) {
++		// not ready yet, or no text to exchange
++		return;
++	}
++	tries = 0;
++	if (length == 0)
++		return;
++
++	char* text = (char*)malloc(length + 4);
++	if (text == NULL)
++		return;
++	for (int32 offset = 0; offset < length; offset += 4) {
++		backdoor(regs, BDOOR_CMD_GETNEXTPIECE);
++		memcpy(text + offset, &regs.eax, 4);
++	}
++	text[length] = '\0';
++
++	BString hostText(text, strnlen(text, length));
++	free(text);
++
++	// Unchanged on the host: what the guest copied since stays.
++	if (hostText == fLastHostText)
++		return;
++	fLastHostText = hostText;
++
++	BString guestText;
++	if (GuestClipboard::GetText(guestText) == B_OK && guestText == hostText)
++		return;
++
++	HostClipboard host;
++	host.hasText = true;
++	host.text = hostText;
++	GuestClipboard::Put(host);
++}
++
++
++void
++VMwareAgent::_SendGuestText()
++{
++	BString text;
++	if (GuestClipboard::GetText(text) != B_OK)
++		text = "";
++	if (text.Length() > kMaxSelection - 4)
++		text.Truncate(kMaxSelection - 4);
++
++	// the host now has this; fetching it back is no change
++	fLastHostText = text;
++
++	BackdoorRegisters regs;
++	backdoor(regs, BDOOR_CMD_SETSELLENGTH, text.Length());
++	const char* bytes = text.String();
++	for (int32 offset = 0; offset < text.Length(); offset += 4) {
++		uint32 piece = 0;
++		memcpy(&piece, bytes + offset, std::min((int32)4,
++			text.Length() - offset));
++		backdoor(regs, BDOOR_CMD_SETNEXTPIECE, piece);
++	}
++}
+diff --git a/src/servers/vm_agent/VMwareAgent.h b/src/servers/vm_agent/VMwareAgent.h
+new file mode 100644
+index 00000000..17bab8aa
+--- /dev/null
++++ b/src/servers/vm_agent/VMwareAgent.h
+@@ -0,0 +1,41 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef VMWARE_AGENT_H
++#define VMWARE_AGENT_H
++
++
++#include <OS.h>
++#include <String.h>
++
++
++/*!	Text on the clipboard with a VMware host (Workstation, Fusion, Player),
++	through the "backdoor" I/O port: the host's text is fetched when the
++	pointer enters the virtual machine's window, and the guest's is handed
++	over when it leaves, as VMware's own tools do for guests without its
++	newer copy and paste protocol.
++*/
++class VMwareAgent {
++public:
++								VMwareAgent();
++								~VMwareAgent();
++
++	static	bool				IsVMware();
++
++			status_t			Start();
++
++private:
++	static	status_t			_ThreadEntry(void* self);
++			void				_Run();
++			bool				_PointerGrabbed();
++			void				_FetchHostText(int32& tries);
++			void				_SendGuestText();
++
++			thread_id			fThread;
++	volatile bool				fQuit;
++			BString				fLastHostText;
++};
++
++
++#endif	// VMWARE_AGENT_H
+diff --git a/src/servers/vm_agent/WebDAV.cpp b/src/servers/vm_agent/WebDAV.cpp
+new file mode 100644
+index 00000000..b2dcbb20
+--- /dev/null
++++ b/src/servers/vm_agent/WebDAV.cpp
+@@ -0,0 +1,627 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "WebDAV.h"
++
++#include <ctype.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <string>
++
++#include <Autolock.h>
++#include <ByteOrder.h>
++#include <OS.h>
++
++
++static const bigtime_t kReadTimeout = 60000000;
++static const size_t kMaxFrame = 65535;
++
++
++struct WebDAVChannel::Client {
++	int64			id;
++	std::string		buffer;
++	size_t			offset;
++	bool			closed;
++	pthread_cond_t	condition;
++};
++
++
++static status_t
++read_fully(int fd, void* buffer, size_t size)
++{
++	uint8* bytes = (uint8*)buffer;
++	while (size > 0) {
++		ssize_t bytesRead = read(fd, bytes, size);
++		if (bytesRead < 0) {
++			if (errno == B_INTERRUPTED)
++				continue;
++			return errno;
++		}
++		if (bytesRead == 0)
++			return B_FILE_ERROR;
++		bytes += bytesRead;
++		size -= bytesRead;
++	}
++	return B_OK;
++}
++
++
++static status_t
++write_fully(int fd, const void* buffer, size_t size)
++{
++	const uint8* bytes = (const uint8*)buffer;
++	while (size > 0) {
++		ssize_t written = write(fd, bytes, size);
++		if (written < 0) {
++			if (errno == B_INTERRUPTED)
++				continue;
++			return errno;
++		}
++		bytes += written;
++		size -= written;
++	}
++	return B_OK;
++}
++
++
++WebDAVChannel::WebDAVChannel()
++	:
++	fFD(-1),
++	fReader(-1),
++	fWriteLock("webdav write"),
++	fNextClient(0),
++	fFailed(false)
++{
++	pthread_mutex_init(&fLock, NULL);
++}
++
++
++WebDAVChannel::~WebDAVChannel()
++{
++	Close();
++	pthread_mutex_destroy(&fLock);
++}
++
++
++status_t
++WebDAVChannel::Open(const char* devicePath)
++{
++	fFD = open(devicePath, O_RDWR | O_CLOEXEC);
++	if (fFD < 0)
++		return errno;
++
++	// Numbers of an earlier run may still be known to the client.
++	fNextClient = (int64)(system_time() & 0xffffffffLL) << 16;
++	fFailed = false;
++
++	fReader = spawn_thread(_ReaderEntry, "webdav reader", B_NORMAL_PRIORITY,
++		this);
++	if (fReader < 0) {
++		close(fFD);
++		fFD = -1;
++		return fReader;
++	}
++	resume_thread(fReader);
++	return B_OK;
++}
++
++
++void
++WebDAVChannel::Close()
++{
++	if (fFD < 0)
++		return;
++
++	// closing the port ends the reader's read()
++	close(fFD);
++	fFD = -1;
++	if (fReader >= 0) {
++		status_t result;
++		wait_for_thread(fReader, &result);
++		fReader = -1;
++	}
++}
++
++
++status_t
++WebDAVChannel::_ReaderEntry(void* self)
++{
++	((WebDAVChannel*)self)->_Reader();
++	return B_OK;
++}
++
++
++void
++WebDAVChannel::_Reader()
++{
++	uint8* payload = (uint8*)malloc(kMaxFrame);
++	while (payload != NULL) {
++		uint8 header[10];
++		if (read_fully(fFD, header, sizeof(header)) != B_OK)
++			break;
++
++		int64 id;
++		uint16 size;
++		memcpy(&id, header, sizeof(id));
++		memcpy(&size, header + 8, sizeof(size));
++		id = B_LENDIAN_TO_HOST_INT64(id);
++		size = B_LENDIAN_TO_HOST_INT16(size);
++
++		if (size > 0 && read_fully(fFD, payload, size) != B_OK)
++			break;
++
++		pthread_mutex_lock(&fLock);
++		std::map<int64, Client*>::iterator found = fClients.find(id);
++		if (found != fClients.end()) {
++			Client* client = found->second;
++			if (size == 0)
++				client->closed = true;
++			else
++				client->buffer.append((const char*)payload, size);
++			pthread_cond_broadcast(&client->condition);
++		}
++		pthread_mutex_unlock(&fLock);
++	}
++
++	free(payload);
++
++	pthread_mutex_lock(&fLock);
++	fFailed = true;
++	for (std::map<int64, Client*>::iterator it = fClients.begin();
++			it != fClients.end(); it++) {
++		it->second->closed = true;
++		pthread_cond_broadcast(&it->second->condition);
++	}
++	pthread_mutex_unlock(&fLock);
++}
++
++
++WebDAVChannel::Client*
++WebDAVChannel::_NewClient()
++{
++	Client* client = new Client;
++	client->offset = 0;
++	client->closed = false;
++	pthread_cond_init(&client->condition, NULL);
++
++	pthread_mutex_lock(&fLock);
++	client->id = ++fNextClient;
++	fClients[client->id] = client;
++	pthread_mutex_unlock(&fLock);
++	return client;
++}
++
++
++void
++WebDAVChannel::_RemoveClient(Client* client)
++{
++	pthread_mutex_lock(&fLock);
++	bool closed = client->closed || fFailed;
++	fClients.erase(client->id);
++	pthread_mutex_unlock(&fLock);
++
++	if (!closed)
++		_SendFrame(client->id, NULL, 0);
++
++	pthread_cond_destroy(&client->condition);
++	delete client;
++}
++
++
++status_t
++WebDAVChannel::_SendFrame(int64 id, const void* data, uint16 size)
++{
++	BAutolock locker(fWriteLock);
++	if (fFD < 0)
++		return B_FILE_ERROR;
++
++	uint8 header[10];
++	int64 leID = B_HOST_TO_LENDIAN_INT64(id);
++	uint16 leSize = B_HOST_TO_LENDIAN_INT16(size);
++	memcpy(header, &leID, sizeof(leID));
++	memcpy(header + 8, &leSize, sizeof(leSize));
++
++	// one write per frame, so frames of different clients don't mix
++	uint8 frame[sizeof(header) + kMaxFrame];
++	memcpy(frame, header, sizeof(header));
++	if (size > 0)
++		memcpy(frame + sizeof(header), data, size);
++	return write_fully(fFD, frame, sizeof(header) + size);
++}
++
++
++status_t
++WebDAVChannel::_Read(Client* client, void* buffer, size_t size,
++	size_t* _read, bool exactly)
++{
++	uint8* bytes = (uint8*)buffer;
++	size_t done = 0;
++
++	pthread_mutex_lock(&fLock);
++	while (done < size) {
++		size_t available = client->buffer.size() - client->offset;
++		if (available > 0) {
++			size_t chunk = std::min(available, size - done);
++			memcpy(bytes + done, client->buffer.data() + client->offset,
++				chunk);
++			client->offset += chunk;
++			done += chunk;
++			if (client->offset == client->buffer.size()) {
++				client->buffer.clear();
++				client->offset = 0;
++			}
++			if (!exactly)
++				break;
++			continue;
++		}
++
++		if (client->closed)
++			break;
++
++		struct timespec deadline;
++		clock_gettime(CLOCK_REALTIME, &deadline);
++		deadline.tv_sec += kReadTimeout / 1000000;
++		if (pthread_cond_timedwait(&client->condition, &fLock, &deadline)
++				== ETIMEDOUT) {
++			pthread_mutex_unlock(&fLock);
++			*_read = done;
++			return B_TIMED_OUT;
++		}
++	}
++	pthread_mutex_unlock(&fLock);
++
++	*_read = done;
++	if (exactly && done < size)
++		return B_PARTIAL_READ;
++	return B_OK;
++}
++
++
++status_t
++WebDAVChannel::_ReadLine(Client* client, BString& line)
++{
++	line.Truncate(0);
++	while (true) {
++		char c;
++		size_t bytesRead;
++		status_t status = _Read(client, &c, 1, &bytesRead, true);
++		if (status != B_OK)
++			return status;
++		if (c == '\n')
++			break;
++		if (c != '\r')
++			line.Append(c, 1);
++		if (line.Length() > 16384)
++			return B_BAD_DATA;
++	}
++	return B_OK;
++}
++
++
++status_t
++WebDAVChannel::_Exchange(const BString& request, int32& statusCode,
++	BDataIO& body, ProgressFunction progress, void* cookie)
++{
++	statusCode = 0;
++	if (fFD < 0 || fFailed)
++		return B_NO_INIT;
++
++	Client* client = _NewClient();
++
++	status_t status = B_OK;
++	for (int32 offset = 0; offset < request.Length() && status == B_OK;
++			offset += kMaxFrame) {
++		size_t size = std::min((size_t)(request.Length() - offset), kMaxFrame);
++		status = _SendFrame(client->id, request.String() + offset, size);
++	}
++
++	BString line;
++	if (status == B_OK)
++		status = _ReadLine(client, line);
++	if (status == B_OK) {
++		// HTTP/1.1 200 OK
++		int32 space = line.FindFirst(' ');
++		statusCode = space > 0 ? atoi(line.String() + space + 1) : 0;
++		if (statusCode == 0)
++			status = B_BAD_DATA;
++	}
++
++	off_t contentLength = -1;
++	bool chunked = false;
++	while (status == B_OK) {
++		status = _ReadLine(client, line);
++		if (status != B_OK || line.IsEmpty())
++			break;
++		if (line.IFindFirst("content-length:") == 0)
++			contentLength = strtoll(line.String() + 15, NULL, 10);
++		else if (line.IFindFirst("transfer-encoding:") == 0
++			&& line.IFindFirst("chunked") > 0) {
++			chunked = true;
++		}
++	}
++
++	// an error's explanation is not the file asked for
++	BMallocIO discarded;
++	BDataIO& sink = statusCode >= 200 && statusCode < 300
++		? body : (BDataIO&)discarded;
++
++	off_t total = 0;
++	char buffer[16384];
++	while (status == B_OK) {
++		off_t wanted;
++		if (chunked) {
++			status = _ReadLine(client, line);
++			if (status != B_OK)
++				break;
++			wanted = strtoll(line.String(), NULL, 16);
++			if (wanted == 0) {
++				// trailers end with an empty line
++				while (_ReadLine(client, line) == B_OK && !line.IsEmpty())
++					;
++				break;
++			}
++		} else if (contentLength >= 0) {
++			wanted = contentLength - total;
++			if (wanted == 0)
++				break;
++		} else
++			wanted = -1;
++
++		// one chunk, the rest of the content, or everything until the
++		// server closes the connection
++		while (status == B_OK && (wanted < 0 || wanted > 0)) {
++			size_t size = sizeof(buffer);
++			if (wanted > 0 && wanted < (off_t)size)
++				size = wanted;
++			size_t bytesRead;
++			status = _Read(client, buffer, size, &bytesRead, wanted >= 0);
++			if (bytesRead > 0) {
++				ssize_t written = sink.Write(buffer, bytesRead);
++				if (written < 0)
++					status = written;
++				else if ((size_t)written != bytesRead)
++					status = B_IO_ERROR;
++				total += bytesRead;
++				if (wanted > 0)
++					wanted -= bytesRead;
++				if (progress != NULL && !progress(cookie, total))
++					status = B_CANCELED;
++			}
++			if (wanted < 0 && bytesRead == 0)
++				break;
++		}
++		if (wanted < 0)
++			break;
++		if (chunked && status == B_OK)
++			status = _ReadLine(client, line);
++				// the line break after a chunk
++		if (!chunked)
++			break;
++	}
++
++	_RemoveClient(client);
++	return status;
++}
++
++
++BString
++WebDAVChannel::EncodePath(const char* path)
++{
++	static const char* kHex = "0123456789ABCDEF";
++	BString encoded;
++	for (const uint8* c = (const uint8*)path; *c != '\0'; c++) {
++		if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z')
++			|| (*c >= '0' && *c <= '9') || strchr("/-._~", *c) != NULL) {
++			encoded.Append((const char*)c, 1);
++		} else {
++			char escaped[4] = { '%', kHex[*c >> 4], kHex[*c & 15], 0 };
++			encoded.Append(escaped);
++		}
++	}
++	return encoded;
++}
++
++
++BString
++WebDAVChannel::DecodePath(const char* path)
++{
++	BString decoded;
++	for (const char* c = path; *c != '\0'; c++) {
++		if (*c == '%' && isxdigit(c[1]) && isxdigit(c[2])) {
++			char hex[3] = { c[1], c[2], 0 };
++			char byte = (char)strtol(hex, NULL, 16);
++			decoded.Append(&byte, 1);
++			c += 2;
++		} else
++			decoded.Append(c, 1);
++	}
++	return decoded;
++}
++
++
++//	#pragma mark - PROPFIND
++
++
++/*!	Finds the next element named \a name, with any namespace prefix, from
++	\a from on. Returns the start of its content and sets \a _contentEnd and
++	\a _end (behind the closing tag); an empty element has no content.
++*/
++static int32
++find_element(const BString& xml, const char* name, int32 from,
++	int32* _contentEnd, int32* _end)
++{
++	int32 nameLength = strlen(name);
++	while ((from = xml.FindFirst('<', from)) >= 0) {
++		int32 start = from + 1;
++		if (xml[start] == '/' || xml[start] == '?' || xml[start] == '!') {
++			from = start;
++			continue;
++		}
++		int32 tagEnd = xml.FindFirst('>', start);
++		if (tagEnd < 0)
++			return -1;
++
++		// the tag's name, without a prefix
++		int32 nameEnd = start;
++		while (nameEnd < tagEnd && !isspace(xml[nameEnd]) && xml[nameEnd] != '/')
++			nameEnd++;
++		int32 local = start;
++		for (int32 i = start; i < nameEnd; i++) {
++			if (xml[i] == ':')
++				local = i + 1;
++		}
++		if (nameEnd - local != nameLength
++			|| strncmp(xml.String() + local, name, nameLength) != 0) {
++			from = tagEnd;
++			continue;
++		}
++
++		if (xml[tagEnd - 1] == '/') {
++			// <name/>
++			*_contentEnd = tagEnd + 1;
++			*_end = tagEnd + 1;
++			return tagEnd + 1;
++		}
++
++		// the closing tag, with the same prefix
++		BString closing("</");
++		closing.Append(xml.String() + start, nameEnd - start);
++		int32 close = xml.FindFirst(closing, tagEnd);
++		if (close < 0)
++			return -1;
++		*_contentEnd = close;
++		*_end = xml.FindFirst('>', close) + 1;
++		return tagEnd + 1;
++	}
++	return -1;
++}
++
++
++status_t
++WebDAVChannel::List(const char* path, Entry& self, EntryList& children)
++{
++	BString body("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
++		"<D:propfind xmlns:D=\"DAV:\"><D:prop>"
++		"<D:resourcetype/><D:getcontentlength/>"
++		"</D:prop></D:propfind>");
++
++	BString request;
++	request.SetToFormat("PROPFIND %s HTTP/1.1\r\n"
++		"Host: localhost\r\n"
++		"Connection: close\r\n"
++		"Depth: 1\r\n"
++		"Content-Type: application/xml; charset=utf-8\r\n"
++		"Content-Length: %" B_PRId32 "\r\n\r\n",
++		EncodePath(path).String(), body.Length());
++	request << body;
++
++	BMallocIO output;
++	int32 statusCode;
++	status_t status = _Exchange(request, statusCode, output, NULL, NULL);
++	if (status != B_OK)
++		return status;
++	if (statusCode == 404)
++		return B_ENTRY_NOT_FOUND;
++	if (statusCode != 207) {
++		syslog(LOG_WARNING, "vm_agent: PROPFIND %s: HTTP %" B_PRId32, path,
++			statusCode);
++		return B_ERROR;
++	}
++
++	BString xml((const char*)output.Buffer(), output.BufferLength());
++	BString selfPath(path);
++	if (selfPath.EndsWith("/"))
++		selfPath.Truncate(selfPath.Length() - 1);
++
++	bool foundSelf = false;
++	int32 from = 0;
++	int32 contentEnd, end;
++	int32 start;
++	while ((start = find_element(xml, "response", from, &contentEnd, &end))
++			>= 0) {
++		BString response(xml.String() + start, contentEnd - start);
++		from = end;
++
++		int32 hrefEnd, hrefElementEnd;
++		int32 href = find_element(response, "href", 0, &hrefEnd,
++			&hrefElementEnd);
++		if (href < 0)
++			continue;
++		BString entryPath(response.String() + href, hrefEnd - href);
++		entryPath.Trim();
++		// an absolute URL: keep the path
++		int32 scheme = entryPath.FindFirst("://");
++		if (scheme >= 0) {
++			int32 slash = entryPath.FindFirst('/', scheme + 3);
++			entryPath.Remove(0, slash >= 0 ? slash : entryPath.Length());
++		}
++		entryPath = DecodePath(entryPath);
++
++		Entry* entry = new Entry;
++		entry->isFolder = find_element(response, "collection", 0, &hrefEnd,
++			&hrefElementEnd) >= 0;
++		entry->size = -1;
++		int32 lengthEnd, lengthElementEnd;
++		int32 length = find_element(response, "getcontentlength", 0,
++			&lengthEnd, &lengthElementEnd);
++		if (length >= 0 && lengthEnd > length)
++			entry->size = strtoll(response.String() + length, NULL, 10);
++
++		if (entryPath.EndsWith("/"))
++			entryPath.Truncate(entryPath.Length() - 1);
++		entry->path = entryPath;
++		int32 slash = entryPath.FindLast('/');
++		entry->name = entryPath.String() + slash + 1;
++
++		if (entryPath == selfPath) {
++			self = *entry;
++			delete entry;
++			foundSelf = true;
++		} else
++			children.AddItem(entry);
++	}
++
++	if (!foundSelf) {
++		self.path = selfPath;
++		int32 slash = selfPath.FindLast('/');
++		self.name = selfPath.String() + slash + 1;
++		self.isFolder = !children.IsEmpty();
++		self.size = -1;
++	}
++	return B_OK;
++}
++
++
++status_t
++WebDAVChannel::Get(const char* path, BDataIO& output,
++	ProgressFunction progress, void* cookie)
++{
++	BString request;
++	request.SetToFormat("GET %s HTTP/1.1\r\n"
++		"Host: localhost\r\n"
++		"Connection: close\r\n\r\n", EncodePath(path).String());
++
++	int32 statusCode;
++	status_t status = _Exchange(request, statusCode, output, progress,
++		cookie);
++	if (status != B_OK)
++		return status;
++	if (statusCode == 404)
++		return B_ENTRY_NOT_FOUND;
++	if (statusCode != 200) {
++		syslog(LOG_WARNING, "vm_agent: GET %s: HTTP %" B_PRId32, path,
++			statusCode);
++		return B_ERROR;
++	}
++	return B_OK;
++}
+diff --git a/src/servers/vm_agent/WebDAV.h b/src/servers/vm_agent/WebDAV.h
+new file mode 100644
+index 00000000..c15efc39
+--- /dev/null
++++ b/src/servers/vm_agent/WebDAV.h
+@@ -0,0 +1,82 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef VM_AGENT_WEBDAV_H
++#define VM_AGENT_WEBDAV_H
++
++
++#include <map>
++#include <pthread.h>
++
++#include <DataIO.h>
++#include <Locker.h>
++#include <ObjectList.h>
++#include <String.h>
++
++
++/*!	A WebDAV client over SPICE's WebDAV channel: the files a SPICE client
++	(virt-viewer, virt-manager, remote-viewer) shares, among them the files
++	copied on the host while the clipboard is shared, are served by a WebDAV
++	server inside the client. Each HTTP connection is a numbered stream
++	multiplexed onto the channel.
++*/
++class WebDAVChannel {
++public:
++	struct Entry {
++		BString		path;		// decoded absolute path on the server
++		BString		name;
++		bool		isFolder;
++		off_t		size;		// -1 if unknown
++	};
++	typedef BObjectList<Entry, true> EntryList;
++
++	typedef bool (*ProgressFunction)(void* cookie, off_t bytes);
++		// return false to cancel
++
++								WebDAVChannel();
++								~WebDAVChannel();
++
++			status_t			Open(const char* devicePath);
++			void				Close();
++			bool				IsOpen() const { return fFD >= 0; }
++
++			// Lists a folder (depth 1, without the folder itself), or
++			// describes a file (only that entry, isFolder false).
++			status_t			List(const char* path, Entry& self,
++									EntryList& children);
++			status_t			Get(const char* path, BDataIO& output,
++									ProgressFunction progress, void* cookie);
++
++	static	BString				EncodePath(const char* path);
++	static	BString				DecodePath(const char* path);
++
++private:
++	struct Client;
++
++			status_t			_Exchange(const BString& request,
++									int32& statusCode, BDataIO& body,
++									ProgressFunction progress, void* cookie);
++			Client*				_NewClient();
++			void				_RemoveClient(Client* client);
++			status_t			_SendFrame(int64 id, const void* data,
++									uint16 size);
++			status_t			_Read(Client* client, void* buffer,
++									size_t size, size_t* _read,
++									bool exactly);
++			status_t			_ReadLine(Client* client, BString& line);
++
++	static	status_t			_ReaderEntry(void* self);
++			void				_Reader();
++
++			int					fFD;
++			thread_id			fReader;
++			BLocker				fWriteLock;
++			pthread_mutex_t		fLock;
++			std::map<int64, Client*> fClients;
++			int64				fNextClient;
++			bool				fFailed;
++};
++
++
++#endif	// VM_AGENT_WEBDAV_H
+diff --git a/src/servers/vm_agent/vm_agent.rdef b/src/servers/vm_agent/vm_agent.rdef
+new file mode 100644
+index 00000000..b7b7afd9
+--- /dev/null
++++ b/src/servers/vm_agent/vm_agent.rdef
+@@ -0,0 +1,15 @@
++resource app_signature "application/x-vnd.airOS-vm_agent";
++
++resource app_flags B_EXCLUSIVE_LAUNCH | B_BACKGROUND_APP;
++
++resource app_version {
++	major  = 1,
++	middle = 0,
++	minor  = 0,
++
++	variety = B_APPV_FINAL,
++	internal = 0,
++
++	short_info = "vm_agent",
++	long_info = "vm_agent ©2026 air/OS"
++};

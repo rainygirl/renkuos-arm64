@@ -1323,6 +1323,18 @@ qemu_args_for() {
 		-device usb-kbd,bus=usb.0 \
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
+	# SPICE's agent and WebDAV ports (arm64-patch 0083, 0085, 0086) on UNIX
+	# sockets in RENKU_AGENT_SOCKETS (agent.sock, webdav.sock), as UTM or a
+	# SPICE client would give them: for tests/vm-agent.sh, which plays the
+	# client. Not for everyday use: the launcher shares the clipboard and a
+	# folder itself.
+	if [ -n "${RENKU_AGENT_SOCKETS:-}" ]; then
+		printf '%s\n' -device virtio-serial-pci,id=vser \
+			-chardev socket,id=vdagent,path="$RENKU_AGENT_SOCKETS/agent.sock",server=on,wait=off \
+			-device virtserialport,bus=vser.0,chardev=vdagent,name=com.redhat.spice.0 \
+			-chardev socket,id=vdwebdav,path="$RENKU_AGENT_SOCKETS/webdav.sock",server=on,wait=off \
+			-device virtserialport,bus=vser.0,chardev=vdwebdav,name=org.spice-space.webdav.0
+	fi
 	# Memory back to the Mac (arm64-patch 0061): RenkuOS reports the memory
 	# it has no use for through a virtio balloon, and QEMU lets go of it --
 	# for good on a Mac only with the dylib (see "Memory RenkuOS gives back"

@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0081
+### Beyond audio: 0005-0086
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -145,6 +145,11 @@ in the image rather than worked around in it:
 | `0079-clipboard-files` | Files and folders on the clipboard, both ways. renku_clipboard (0065) sends Tracker's copied entries (its `r<dev>_<ino>` refs) as a tar archive, `application/x-renku-files`, up to 256 MB, with their paths as text when nothing else is; files coming from the Mac are put in `~/config/cache/renku-clipboard/` and on the clipboard as Tracker's copy, so a Tracker window pastes them. `--files` prints what is copied, `--copy-files` copies paths. The dylib does the same with the Finder's file URLs, unpacking into `~/Library/Caches/RenkuOS/Clipboard`. |
 | `0080-window-menus-for-mac` | renku_windows (0067) reads a window's menu bar through its own scripting (`MenuBar`, `Menu`, `MenuItem`: label, enabled, marked, two submenu levels) and invokes an item for the Mac (`menus <token>`, `menu <token> <path>`), so in seamless mode the Mac's menu bar shows the front window's menus and choosing one there chooses it in RenkuOS. |
 | `0081-drag-files-out` | renku_windows puts an unseen window of its own under the Mac's pointer once a press in a seamless window has left them all (`drag <x> <y>`); a drag carrying refs (Tracker's) coming over it is reported to the Mac (`dragged`), which starts a drag of file promises and lets go of RenkuOS's button, and fetches each item as a tar archive (`fetch`) once the Finder takes it. `renku_windows --drag-test <path>` drags a path as Tracker would, for the window test. |
+| `0082-hvif-translator-only-hvif` | From air/OS (haiku#241, MIT): the HVIF translator claimed any data it was offered, so other translators' formats could be taken for icons; it now identifies only HVIF data. |
+| `0083-virtio-console` | From air/OS (haiku#241, MIT): a `virtio_console` driver (multiport, named ports under `/dev/ports/`), the device manager probing PCI's "communications, other" class for it, and virtio's queue limit raised from 8 to 64. What vm_agent (0085) talks to the host through. |
+| `0084-tracker-promised-files` | From air/OS (haiku#241, MIT): Tracker takes file promises (`B_PROMISED_FILES_PASTE`, PromisedFiles.h) -- files that exist only once asked for, as a SPICE client's drop gives them. |
+| `0085-vm-agent` | From air/OS (haiku#241, MIT): `vm_agent`, a system server speaking SPICE's agent protocol over `com.redhat.spice.0` (UTM, virt-manager, any SPICE client): the clipboard both ways (text, images, files), the screen size following the window, files dropped on the window put on the Desktop. With no such port (the launcher's own setup) it quits within seconds and renku_clipboard (0065) does the work. `vm_cliptool` is its test tool. |
+| `0086-shared-folder-over-webdav` | This port's own: vm_agent also bridges `org.spice-space.webdav.0` (UTM's "SPICE WebDAV" shared directory) to renku_macfs's line protocol on 127.0.0.1:2284 -- PROPFIND, ranged GET, whole-file PUT after a second idle, MKCOL, DELETE, MOVE, changes polled every 2 s -- and mounts it as /Mac (renku-mac-folder), so a shared directory is the same /Mac the launcher's share is. renku_macfs tries the bridge before 10.0.2.100. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
