@@ -18,6 +18,14 @@ on:
         description: "Only the window test, on the live ISO of this earlier run (its id)"
         required: false
         default: ""
+      soak_runs:
+        description: "Only desktop e2e, again and again, on the live ISOs of these earlier runs (ids, space separated): how often a guest stops answering"
+        required: false
+        default: ""
+      soak_count:
+        description: "With soak_runs: boots of each ISO, side by side"
+        required: false
+        default: "6"
 
 permissions:
   contents: read
@@ -28,7 +36,7 @@ env:
 
 jobs:
   build:
-    if: inputs.iso_run == ''
+    if: inputs.iso_run == '' && inputs.soak_runs == ''
     permissions:
       contents: write   # the build-deps release
     runs-on: ubuntu-24.04-arm
@@ -78,6 +86,23 @@ jobs:
           path: out/*.iso
           retention-days: 7
           compression-level: 0
+      # the kernel and the add-ons a hang has been looked for in, with their
+      # symbols: for PCs a test sampled (tests/desktop-e2e.sh, cpu_samples)
+      - name: Kernel symbols
+        run: |
+          mkdir -p out-symbols
+          obj="$RENKU_WORK_DIR/generated.arm64/objects/haiku/arm64/release"
+          find "$obj" -type f \( -name kernel_arm64 -o -name xhci -o -name usb \
+            -o -name usb_disk -o -name virtio_balloon -o -name virtio_gpu \
+            -o -name virtio_pci -o -name virtio_block -o -name packagefs \
+            -o -name bfs -o -name hda \) -exec cp {} out-symbols/ \; || true
+          ls -l out-symbols
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-symbols
+          path: out-symbols
+          retention-days: 7
+          if-no-files-found: warn
       # a C++ program linked by the cross-compiler as ports outside Haiku's
       # build link one: no unwinder of its own; boot-smoke runs it in the guest
       - name: C++ exceptions, cross-compiled
@@ -160,6 +185,7 @@ jobs:
             ${{ runner.temp }}/e2e/serial.log.*
             ${{ runner.temp }}/e2e/*.ppm
             ${{ runner.temp }}/e2e/fail-*.txt
+            ${{ runner.temp }}/e2e/*-cpus.txt
             ${{ runner.temp }}/e2e/reports/
             ${{ runner.temp }}/vm-agent/*.log
           if-no-files-found: ignore
@@ -204,4 +230,66 @@ jobs:
             ${{ runner.temp }}/window/*.log
             ${{ runner.temp }}/window/*.ppm
             ${{ runner.temp }}/window/reports/
+          if-no-files-found: ignore
+
+  # How often a guest stops answering: desktop e2e alone, soak_count times
+  # side by side on each ISO named (Actions > Build ISO > Run workflow, with
+  # soak_runs). Each job's own pass or failure is the count; a guest that
+  # stops answering leaves its CPUs' registers (*-cpus.txt).
+  soak-matrix:
+    if: inputs.soak_runs != ''
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      runs: ${{ steps.m.outputs.runs }}
+      boots: ${{ steps.m.outputs.boots }}
+    steps:
+      - id: m
+        env:
+          RUNS: ${{ inputs.soak_runs }}
+          COUNT: ${{ inputs.soak_count }}
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          runs = [r for r in os.environ["RUNS"].split() if r.isdigit()]
+          count = max(1, min(int(os.environ.get("COUNT") or 6), 20))
+          print("runs=" + json.dumps(runs))
+          print("boots=" + json.dumps(list(range(1, count + 1))))
+          PY
+
+  soak:
+    needs: soak-matrix
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.soak-matrix.outputs.runs) }}
+        boot: ${{ fromJSON(needs.soak-matrix.outputs.boots) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The ISO of run ${{ matrix.run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ matrix.run }}" -R "${{ github.repository }}" -n renku-arm64-iso -D out
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils netcat-openbsd python3-pil
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Desktop end to end
+        timeout-minutes: 75
+        env:
+          E2E_DIR: ${{ runner.temp }}/e2e
+        run: tests/desktop-e2e.sh out/renku-arm64-live.iso
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.run }}-${{ matrix.boot }}
+          path: |
+            ${{ runner.temp }}/e2e/*.log
+            ${{ runner.temp }}/e2e/fail-*.txt
+            ${{ runner.temp }}/e2e/*-cpus.txt
+            ${{ runner.temp }}/e2e/*.ppm
           if-no-files-found: ignore

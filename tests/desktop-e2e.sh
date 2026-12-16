@@ -180,6 +180,26 @@ diagnose() {	# $1 = the check
 	} > "$out" 2>&1
 	[ -S "${RENKU_QMP:-}" ] && qmp screendump "$E2E_DIR/fail-$n.ppm" >/dev/null 2>&1 || true
 	echo "      (what the guest was doing: $(basename "$out"))"
+	# a guest that answers nothing: where its CPUs are
+	if grep -q '(no answer over SSH)' "$out" 2>/dev/null; then
+		cpu_samples "$E2E_DIR/fail-$n-cpus.txt"
+	fi
+}
+# Every vCPU's registers, a few times over: PCs that stay put in one place
+# are a spin, the idle loop on all of them a deadlock of sleeping threads
+# (Build ISO run 49781374534: a guest that stopped answering on its first
+# boot, with nothing on the serial console). Symbols: the kernel-symbols
+# artifact of the run that built the ISO.
+cpu_samples() {	# $1 = file
+	[ -S "${RENKU_QMP:-}" ] || return 0
+	local i
+	for i in 1 2 3 4 5; do
+		echo "=== sample $i, $(date -u +%T)"
+		qmp_json human-monitor-command '{"command-line": "info registers -a"}' 2>&1 \
+			| python3 -I -c 'import json, sys; print(json.load(sys.stdin))' 2>&1
+		sleep 2
+	done > "$1" 2>&1 || true
+	echo "      (its CPUs, sampled: $(basename "$1"))"
 }
 fail() { echo "FAIL  $*"; FAILED=1; FAILS=$((FAILS + 1)); diagnose "$*" || true; }
 pass() { echo "ok    $*"; }
@@ -402,6 +422,7 @@ SSH_TIMEOUT="${SSH_TIMEOUT:-$STEP_TIMEOUT}"
 ssh_diagnose_more() {
 	echo "      QEMU: $(qmp_json query-status 2>&1 | head -c 200)"
 	screenshot ssh-failed >/dev/null 2>&1 || true
+	ssh_banner || cpu_samples "$E2E_DIR/ssh-failed-cpus.txt"
 }
 # shellcheck source=tests/ssh-login.sh
 . "$DIR/tests/ssh-login.sh"
