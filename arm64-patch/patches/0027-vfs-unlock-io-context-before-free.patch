@@ -21,7 +21,7 @@ syslog at "low resource memory: critical":
 
 Release the lock, destroy it, and then free the context.
 
-Signed-off-by: rainygirl <rainygirl@gmail.com>
+Signed-off-by: RENKU <renku@localhost>
 
 Upstream: https://github.com/RenkuOS/Source (branch fork-io-context-oom, PR pending)
 ---
