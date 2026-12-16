@@ -59,6 +59,24 @@ explicitly lists every boot script and launch file it packages (that is
 how SetupEnvironment and data/launch/system/user get in at all), so this
 also adds SshdKeygen to its bootScripts list and a matching
 AddFilesToPackage block for data/launch/sshd.
+
+SshdKeygen also waits for sshd's privilege separation user before the
+exec. The package declares it (users/groups in its .PackageInfo), and
+package_daemon adds it with useradd/groupadd only when first boot
+processing reaches openssh -- on a new live overlay that is near the end,
+after the desktop is up. Under TCG the host keys can be done before that,
+and sshd then exits at once with status 255, "Privilege separation user
+sshd does not exist" (confirmed by booting a Build ISO image from a new
+overlay: launch_roster log shows the sshd job terminating with 255 twice
+in the second before /etc/passwd gets the user, the same exit sshd gives
+by hand without the user). launch_daemon relaunches a service that exits,
+at most once a second, so sshd did come back there -- but only by
+crash-looping through first boot (a Build ISO run once got no SSH login
+for a full minute; its logs do not say why). The wait is bounded (600s); if the user never comes (first
+boot processing failed or never reached the package), SshdKeygen adds it
+as package_daemon would. Not before: adding it while package_daemon does
+makes package_daemon's own groupadd fail, and with it the whole first boot
+transaction.
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
 index 39625875777..a27e4be199c 100644
 --- a/build/jam/DefaultBuildProfiles
@@ -116,10 +134,10 @@ index 00000000000..ebb30a89a0d
 +}
 diff --git a/data/system/boot/SshdKeygen b/data/system/boot/SshdKeygen
 new file mode 100755
-index 00000000000..3c90d3588c0
+index 00000000000..ddef98dd3b0
 --- /dev/null
 +++ b/data/system/boot/SshdKeygen
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,30 @@
 +#!/bin/sh
 +# Materializes openssh's writable settings and generates host keys on first
 +# boot. The openssh package ships only data/openssh/*.default -- packagefs
@@ -131,4 +149,22 @@ index 00000000000..3c90d3588c0
 +[ -f "$dir/sshd_config" ] || cp /boot/system/data/openssh/sshd_config.default "$dir/sshd_config"
 +[ -f "$dir/ssh_config" ] || cp /boot/system/data/openssh/ssh_config.default "$dir/ssh_config"
 +[ -f "$dir/ssh_host_rsa_key" ] || /boot/system/bin/ssh-keygen -A >/dev/null 2>&1
++
++# sshd exits at once without its privilege separation user ("Privilege
++# separation user sshd does not exist"). The package declares it, but
++# package_daemon adds it only when first boot processing reaches openssh,
++# which on a new overlay can be after the host keys are done. Wait for it;
++# if it never comes, add it as package_daemon would -- only then, as adding
++# it while package_daemon does would fail its whole transaction.
++waited=0
++while ! id sshd >/dev/null 2>&1; do
++	if [ "$waited" -ge 600 ]; then
++		groupadd sshd 2>/dev/null
++		useradd -n "sshd user" -d /boot/system/data/openssh/empty -s /bin/true \
++			-g sshd sshd
++		break
++	fi
++	sleep 1
++	waited=$((waited + 1))
++done
 +exit 0

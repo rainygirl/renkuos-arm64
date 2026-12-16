@@ -26,7 +26,8 @@
 #
 # Opens windows on the screen: only where that is wanted (CI's macOS
 # runners): set E2E_WINDOWS=1. TCG where the Mac offers no hypervisor (CI).
-# Environment: BOOT_TIMEOUT (default 900), E2E_DIR, RENKU_*.
+# Environment: BOOT_TIMEOUT (default 900), SSH_TIMEOUT (sshd's banner and a
+# login, default 300; see tests/ssh-login.sh), E2E_DIR, RENKU_*.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +36,7 @@ ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"
 [ "$(uname -s)" = Darwin ] || { echo "skip  QEMU's window is the Mac's: macOS only"; exit 0; }
 [ "${E2E_WINDOWS:-0}" = 1 ] || { echo "this opens QEMU windows on the screen; E2E_WINDOWS=1 to run it" >&2; exit 2; }
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-900}"
+SSH_TIMEOUT="${SSH_TIMEOUT:-300}"
 E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
 mkdir -p "$E2E_DIR"
 SOCKS="$(mktemp -d /tmp/rwe.XXXXXX)"	# unix sockets want short paths
@@ -90,6 +92,9 @@ FAILED=0
 fail() { echo "FAIL  $*"; FAILED=1; diagnose 2>&1 || true; }
 pass() { echo "ok    $*"; }
 note() { echo "      $*"; }
+# put_key, ssh_login: sshd's banner, then a login, and which never came
+# shellcheck source=tests/ssh-login.sh
+. "$DIR/tests/ssh-login.sh"
 
 wait_for() {	# $1 = seconds, rest = command
 	local limit="$1" start
@@ -238,10 +243,6 @@ rm -f "$OVERLAY" "$OVERLAY.clean" "$OVERLAY.vmstate" "$OVERLAY.vmstate.info"
 start_guest || exit 1
 # (under TCG the share can answer before it has this run's key, or before
 # the home volume is there: try for a while)
-put_key() {
-	curl -fs -m 10 -X MKCOL "$SHARE/config/settings/ssh/" >/dev/null 2>&1 || true
-	curl -fs -m 10 -T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys" >/dev/null
-}
 if ! wait_for 300 put_key; then
 	fail "the share does not take this run's key (HTTP $(curl -s -m 60 -o /dev/null -w '%{http_code}' \
 		-T "$KEY.pub" "$SHARE/config/settings/ssh/authorized_keys"))"
@@ -249,12 +250,13 @@ if ! wait_for 300 put_key; then
 	# that, and ask the host's key channel from inside the guest
 	SHARE="http://127.0.0.1:$SHARE_PORT/RenkuOS"
 	wait_for 60 put_key || exit 1
-	wait_for 120 guest true || exit 1
+	ssh_login "$SSH_TIMEOUT" "ssh through the share without its key" 1 || exit 1
 	echo "      from the guest, 10.0.2.100:2281 says: $(guest 'nc -w 5 10.0.2.100 2281 </dev/null 2>&1 | head -c 400' \
 		| tr -c '[:print:]' '.' | sed -E 's/[0-9a-f]{32}/<key>/g')"
 	echo "      renku_webdavd: $(guest 'grep -h renku_webdavd /var/log/syslog* 2>/dev/null | tail -3' | tr '\n' '|')"
 fi
-wait_for 120 guest true || { fail "no ssh login"; exit 1; }
+ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1 \
+	|| { fail "ssh: no login with the key put in through the share within ${SSH_TIMEOUT}s"; exit 1; }
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
