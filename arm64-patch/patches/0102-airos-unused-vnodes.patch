@@ -1,0 +1,192 @@
+From: RENKU arm64
+Subject: [PATCH] VFS from air/OS: unused vnodes nobody came back to for 2 minutes are freed
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS. A walk over a large tree (Tracker's folder sizes,
+find, a backup, a WebDAV or SMB share mounted at /Mac) left a vnode, a
+file system node and a file cache object behind for every entry, freed
+only when memory ran low -- for this guest's memory to go back to the Mac
+(0061 free page reporting, 0073), it has to be free first.
+
+- 6fd366dc84 "kernel/vfs: unused vnodes nobody came back to for 2 minutes
+  are freed" (#284): the vnode undertaker frees, every 10 seconds, unused
+  vnodes not used for 2 minutes, while more than kMaxUnusedVnodes (8192)
+  are unused; one whose file cache still holds pages is kept. The slabs
+  they leave go back with 0092's 55a050aeed. Applied unchanged.
+---
+diff --git a/src/system/kernel/fs/Vnode.h b/src/system/kernel/fs/Vnode.h
+index c223e01a..740becbb 100644
+--- a/src/system/kernel/fs/Vnode.h
++++ b/src/system/kernel/fs/Vnode.h
+@@ -35,6 +35,9 @@ struct vnode : fs_vnode, DoublyLinkedListLinkImpl<vnode> {
+ 			ino_t				id;
+ 			dev_t				device;
+ 			int32				ref_count;
++			uint32				unused_since;
++				// seconds of system time when the vnode was put into the
++				// unused list (fills what would be padding)
+ 
+ public:
+ 	inline	bool				IsBusy() const;
+diff --git a/src/system/kernel/fs/unused_vnodes.h b/src/system/kernel/fs/unused_vnodes.h
+index 10d2c8c0..58eae766 100644
+--- a/src/system/kernel/fs/unused_vnodes.h
++++ b/src/system/kernel/fs/unused_vnodes.h
+@@ -17,11 +17,26 @@
+ 
+ 
+ const static uint32 kMaxUnusedVnodes = 8192;
+-	// This is the maximum number of unused vnodes that the system
+-	// will keep around (weak limit, if there is enough memory left,
+-	// they won't get flushed even when hitting that limit).
+-	// It may be chosen with respect to the available memory or enhanced
+-	// by some timestamp/frequency heurism.
++	// This is the number of unused vnodes that the system keeps around
++	// however long they have not been used. Above it, unused vnodes are
++	// freed when memory runs low, and those that have not been used for
++	// kUnusedVnodeIdleTime are freed anyway (see free_idle_unused_vnodes()).
++
++const static uint32 kUnusedVnodeIdleTime = 120;
++	// seconds: a walk over a large tree (find, a backup, Tracker working out
++	// folder sizes) leaves a vnode, a file system node and a file cache for
++	// every entry it looked at. Those that nobody comes back to give their
++	// memory back after this long, instead of only when memory runs low,
++	// which on a machine with lots of memory may never happen. The blocks
++	// they were read from stay in the block cache, so getting one again is
++	// cheap.
++
++
++static inline uint32
++unused_vnode_clock()
++{
++	return (uint32)(system_time() / 1000000);
++}
+ 
+ 
+ /*!	\brief Guards sUnusedVnodeList and sUnusedVnodes.
+@@ -54,6 +69,7 @@ flush_hot_vnodes_locked()
+ 	InterruptsSpinLocker unusedLocker(sUnusedVnodesLock);
+ 
+ 	int32 count = std::min(sNextHotVnodeIndex, kMaxHotVnodes);
++	const uint32 now = unused_vnode_clock();
+ 	for (int32 i = 0; i < count; i++) {
+ 		Vnode* vnode = sHotVnodes[i];
+ 		if (vnode == NULL)
+@@ -61,6 +77,7 @@ flush_hot_vnodes_locked()
+ 
+ 		if (vnode->IsHot()) {
+ 			if (vnode->IsUnused()) {
++				vnode->unused_since = now;
+ 				sUnusedVnodeList.Add(vnode);
+ 				sUnusedVnodes++;
+ 			}
+diff --git a/src/system/kernel/fs/vfs.cpp b/src/system/kernel/fs/vfs.cpp
+index c8624a6f..1f49bc3e 100644
+--- a/src/system/kernel/fs/vfs.cpp
++++ b/src/system/kernel/fs/vfs.cpp
+@@ -1399,6 +1399,72 @@ free_unused_vnodes(int32 level)
+ }
+ 
+ 
++/*!	Frees unused vnodes that nobody has used for kUnusedVnodeIdleTime, as
++	long as more than kMaxUnusedVnodes are unused. Unlike free_unused_vnodes(),
++	this does not wait for memory to run low: one walk over a large tree would
++	otherwise keep a vnode (and the file system's node and file cache objects)
++	for each entry it looked at until then, which on a machine with lots of
++	memory is never (#284).
++	A vnode whose file cache still holds pages is kept: freeing it would throw
++	those pages away too, and they are left to the page daemon. It goes to the
++	end of the list to be looked at again later.
++*/
++static void
++free_idle_unused_vnodes()
++{
++	static const uint32 kMaxExaminedPerRun = 4096;
++
++	const uint32 now = unused_vnode_clock();
++
++	for (uint32 i = 0; i < kMaxExaminedPerRun; i++) {
++		ReadLocker vnodesReadLocker(sVnodeLock);
++
++		// get the first (least recently used) node, if it has been unused
++		// long enough
++		rw_lock_read_lock(&sHotVnodesLock);
++		InterruptsSpinLocker unusedVnodesLocker(sUnusedVnodesLock);
++		struct vnode* vnode = NULL;
++		if (sUnusedVnodes > kMaxUnusedVnodes) {
++			vnode = sUnusedVnodeList.First();
++			if (vnode != NULL && now - vnode->unused_since < kUnusedVnodeIdleTime)
++				vnode = NULL;
++		}
++		unusedVnodesLocker.Unlock();
++		rw_lock_read_unlock(&sHotVnodesLock);
++
++		if (vnode == NULL)
++			break;
++
++		AutoLocker<Vnode> nodeLocker(vnode);
++
++		// still unused and not touched since (see free_unused_vnodes())
++		if (vnode != sUnusedVnodeList.First())
++			continue;
++
++		ASSERT(!vnode->IsBusy() && vnode->ref_count == 0);
++
++		if (vnode->cache != NULL && vnode->cache->page_count > 0) {
++			ReadLocker hotReadLocker(sHotVnodesLock);
++			InterruptsSpinLocker unusedLocker(sUnusedVnodesLock);
++			sUnusedVnodeList.Remove(vnode);
++			vnode->unused_since = now;
++			sUnusedVnodeList.Add(vnode);
++			continue;
++		}
++
++		// grab a reference
++		inc_vnode_ref_count(vnode);
++		vnode_used(vnode);
++
++		nodeLocker.Unlock();
++		vnodesReadLocker.Unlock();
++
++		dec_vnode_ref_count(vnode, true, false);
++			// this frees the vnode when it is still unused
++	}
++}
++
++
+ /*!	\brief Thread that frees vnodes.
+ 
+ 	Freeing vnodes usually requires acquiring filesystem locks and sometimes doing
+@@ -1409,12 +1475,18 @@ free_unused_vnodes(int32 level)
+ static status_t
+ vnode_undertaker(void*)
+ {
++	static const bigtime_t kIdleCheckInterval = 10000000;
++	bigtime_t nextIdleCheck = system_time() + kIdleCheckInterval;
++
+ 	while (true) {
+ 		{
+ 			ConditionVariableEntry entry;
+ 			sVnodeUndertakerCondition.Add(&entry);
+-			if (sToBeFreedVnodes.IsEmpty() && atomic_get(&sFreeUnusedVnodes) == 0)
+-				entry.Wait();
++			bigtime_t timeout = nextIdleCheck - system_time();
++			if (sToBeFreedVnodes.IsEmpty() && atomic_get(&sFreeUnusedVnodes) == 0
++				&& timeout > 0) {
++				entry.Wait(B_RELATIVE_TIMEOUT, timeout);
++			}
+ 		}
+ 
+ 		while (true) {
+@@ -1429,6 +1501,11 @@ vnode_undertaker(void*)
+ 
+ 		if (atomic_get_and_set(&sFreeUnusedVnodes, 0) != 0)
+ 			free_unused_vnodes();
++
++		if (system_time() >= nextIdleCheck) {
++			free_idle_unused_vnodes();
++			nextIdleCheck = system_time() + kIdleCheckInterval;
++		}
+ 	}
+ }
+ 

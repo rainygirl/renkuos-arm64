@@ -1,0 +1,349 @@
+From: RENKU arm64
+Subject: [PATCH] arm64 from air/OS: LSE atomics where the CPU has them; ASIDs published in order
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS. This guest runs on cores that all have LSE
+(Apple Silicon under hvf's -cpu host, QEMU's -cpu max in CI), yet GCC's
+outline atomics in the kernel and its add-ons always took the
+load/store-exclusive loops, because nothing set libgcc's flag there; on
+an M1 air/OS saw spinlocks contended that way end up held by nobody. And
+a new ASID was put in TTBR0 before the TLB entries its previous owner
+left were invalidated.
+
+- 1c7d0e4536 "arm64: LSE atomics in the kernel and its add-ons where
+  the CPU has them (#334)": the boot CPU sets the kernel's copy of
+  libgcc's __aarch64_have_lse_atomics in arch_cpu_preboot_init_percpu()
+  when ID_AA64ISAR0_EL1.Atomic >= 2; kernel add-ons export the address
+  of theirs (new kernel_add_on_glue.c, in the add-on begin glue) and
+  elf.cpp sets it right after relocating them, before any of their code
+  runs. CPUs without LSE keep the exclusive loops; arch_cpu_init() logs
+  which kind is used. Ported by hand: arch_cpu.cpp has this port's own
+  CTR_EL0/ISA-level code, so its hunks went in by hand; the comment no
+  longer says user land sets its flag (air/OS's a0332226e3 does that in
+  init_term_dyn.c with getauxval(), not carried here). The rest applied
+  unchanged.
+- 0acd2974ff "arm64: Order ASID publication and release around table
+  switches": a newly assigned ASID is invalidated before it is published
+  and installed, and the outgoing map's reference is dropped only after
+  the TTBR switch. Ported by hand: air/OS's version rewrites its
+  lock-free SwitchUserMap() (a1f54ee052, #104) and its VMSAv8TLBBatch
+  (9a8903b119, #236), neither of which this tree has. Here every ASID
+  change and every user TLB invalidation still runs under sAsidLock, so
+  only the order in SwitchUserMap() (now with _InstallUserTable()) and
+  arm64_isb() in arch_vm_install_empty_table_ttbr0() apply; the batch's
+  ASID sampling has nothing to apply to (Flush() already reads fASID
+  under the lock after the page writes), and air/OS's rock5-itx tests
+  are not in this tree.
+---
+diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
+index 121b9b79..9e4a9af4 100644
+--- a/build/jam/ArchitectureRules
++++ b/build/jam/ArchitectureRules
+@@ -609,7 +609,8 @@ rule KernelArchitectureSetup architecture
+ 
+ 	# kernel add-on glue code
+ 	HAIKU_KERNEL_ADDON_BEGIN_GLUE_CODE = <$(architecture)>crtbeginS.o
+-		<src!system!glue!$(architecture)>haiku_version_glue.o ;
++		<src!system!glue!$(architecture)>haiku_version_glue.o
++		<src!system!glue!$(architecture)>kernel_add_on_glue.o ;
+ 	HAIKU_KERNEL_ADDON_END_GLUE_CODE = <$(architecture)>crtendS.o ;
+ }
+ 
+diff --git a/src/system/glue/Jamfile b/src/system/glue/Jamfile
+index f82649dd..05c08df5 100644
+--- a/src/system/glue/Jamfile
++++ b/src/system/glue/Jamfile
+@@ -14,6 +14,9 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+ 			;
+ 		MergeObject <$(architecture)>glue_common.o : $(sources) ;
+ 
++		# linked into kernel add-ons only (HAIKU_KERNEL_ADDON_BEGIN_GLUE_CODE)
++		Objects kernel_add_on_glue.c ;
++
+ 		if $(HAIKU_CC_IS_CLANG_$(architecture)) = 1 {
+ 			MergeObject <$(architecture)>crtbeginS.o : crtbegin.c ;
+ 			MergeObject <$(architecture)>crtendS.o : crtend.c ;
+diff --git a/src/system/glue/kernel_add_on_glue.c b/src/system/glue/kernel_add_on_glue.c
+new file mode 100644
+index 00000000..7b8c5f82
+--- /dev/null
++++ b/src/system/glue/kernel_add_on_glue.c
+@@ -0,0 +1,27 @@
++/*
++ * Copyright 2026, air/OS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	Linked into every kernel add-on (HAIKU_KERNEL_ADDON_BEGIN_GLUE_CODE).
++
++	arm64: GCC turns every atomic operation into a call of a libgcc helper
++	that picks the LSE instructions or load/store-exclusive loops by a flag
++	of its own, hidden in each image. A kernel add-on has no constructors
++	that could set it, so it is exported here by address, and the kernel
++	sets it when it loads the add-on, as it has set its own (elf.cpp,
++	arch_cpu.cpp; airos-works/haiku#334).
++*/
++
++
++typedef int kernel_add_on_glue_not_empty;
++
++
++#if defined(__aarch64__)
++
++extern _Bool __aarch64_have_lse_atomics __attribute__((visibility("hidden")));
++
++_Bool* const __haiku_kernel_add_on_lse_atomics = &__aarch64_have_lse_atomics;
++
++#endif
+diff --git a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
+index 47afad9d..8edb58bb 100644
+--- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
++++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
+@@ -174,50 +174,56 @@ VMSAv8TranslationMap::SwitchUserMap(VMSAv8TranslationMap *from, VMSAv8Translatio
+ {
+ 	InterruptsSpinLocker locker(sAsidLock);
+ 
+-	if (!from->fIsKernel) {
+-		from->fRefcount--;
+-	}
+-
+-	if (!to->fIsKernel) {
+-		to->fRefcount++;
+-	} else {
++	if (to->fIsKernel)
+ 		arch_vm_install_empty_table_ttbr0();
+-		return;
++	else {
++		to->fRefcount++;
++		to->_InstallUserTable();
+ 	}
+ 
+-	ASSERT(to->fPageTable != 0);
+-	uint64_t ttbr = to->fPageTable | ((fHwFeature & HW_COMMON_NOT_PRIVATE) != 0 ? 1 : 0);
++	// Only now, with the TTBR switch complete, can the outgoing table's ASID
++	// be given to another map.
++	if (!from->fIsKernel)
++		from->fRefcount--;
++}
+ 
+-	if (to->fASID != -1) {
+-		WRITE_SPECIALREG(TTBR0_EL1, ((uint64_t)to->fASID << 48) | ttbr);
+-		arm64_isb();
+-		return;
+-	}
+ 
+-	size_t allocatedAsid = alloc_first_free_asid();
+-	if (allocatedAsid != kNumAsids) {
+-		to->fASID = allocatedAsid;
+-		sAsidMapping[allocatedAsid] = to;
++// Puts this map into TTBR0, with an ASID assigned first if it has none.
++// The caller holds sAsidLock.
++void
++VMSAv8TranslationMap::_InstallUserTable()
++{
++	ASSERT(fPageTable != 0);
++	uint64_t ttbr = fPageTable | ((fHwFeature & HW_COMMON_NOT_PRIVATE) != 0 ? 1 : 0);
+ 
+-		WRITE_SPECIALREG(TTBR0_EL1, (allocatedAsid << 48) | ttbr);
+-		flush_tlb_whole_asid(allocatedAsid);
++	if (fASID != -1) {
++		WRITE_SPECIALREG(TTBR0_EL1, ((uint64_t)fASID << 48) | ttbr);
++		arm64_isb();
+ 		return;
+ 	}
+ 
+-	// The reserved entry has no user translation map.
+-	for (size_t i = 1; i < kNumAsids; ++i) {
+-		if (sAsidMapping[i]->fRefcount == 0) {
+-			sAsidMapping[i]->fASID = -1;
+-			to->fASID = i;
+-			sAsidMapping[i] = to;
+-
+-			WRITE_SPECIALREG(TTBR0_EL1, (i << 48) | ttbr);
+-			flush_tlb_whole_asid(i);
+-			return;
++	size_t asid = alloc_first_free_asid();
++	if (asid == kNumAsids) {
++		// The reserved entry has no user translation map.
++		for (asid = 1; asid < kNumAsids; ++asid) {
++			if (sAsidMapping[asid]->fRefcount == 0) {
++				sAsidMapping[asid]->fASID = -1;
++				break;
++			}
+ 		}
++		if (asid == kNumAsids)
++			panic("cannot assign ASID");
+ 	}
+ 
+-	panic("cannot assign ASID");
++	// What the ASID's previous owner left in the TLBs is invalidated before
++	// the ASID is published and before this CPU can walk the new table with
++	// it: stale entries next to new ones of the same ASID could conflict.
++	flush_tlb_whole_asid(asid);
++	fASID = asid;
++	sAsidMapping[asid] = this;
++
++	WRITE_SPECIALREG(TTBR0_EL1, ((uint64_t)asid << 48) | ttbr);
++	arm64_isb();
+ }
+ 
+ 
+diff --git a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
+index 9347b5ad..b7680389 100644
+--- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
++++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
+@@ -122,6 +122,7 @@ private:
+ private:
+ 	static uint8_t MairIndex(uint8_t type);
+ 	bool ValidateVa(addr_t va);
++	void _InstallUserTable();
+ 	uint64_t* TableFromPa(phys_addr_t pa);
+ 	void FreeTable(phys_addr_t ptPa, uint64_t va, int level, vm_page_reservation* reservation);
+ 	phys_addr_t GetOrMakeTable(phys_addr_t ptPa, int level, int index, vm_page_reservation* reservation);
+diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
+index 2e1154b2..a54ffdd8 100644
+--- a/src/system/kernel/arch/arm64/arch_cpu.cpp
++++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
+@@ -33,10 +33,56 @@ read_ctr_el0()
+ }
+ 
+ 
++/*!	libgcc's switch between its two kinds of atomic operations. GCC compiles
++	every atomic operation into a call of an "outline atomic" helper, which
++	uses the LSE instructions (CAS, SWP, LDADD, ...) when this flag is set
++	and load/store-exclusive loops (LDAXR/STLXR) otherwise. Every image has
++	its own copy of the flag, hidden; libgcc's Linux build sets it from the
++	CPU's features, Haiku's never does: the kernel sets it here, its
++	add-ons get it set when they are loaded (elf.cpp). (air/OS sets it for
++	user land in init_term_dyn.c too; that is not carried here.)
++*/
++extern "C" bool __aarch64_have_lse_atomics
++	__attribute__((visibility("hidden")));
++
++
++/*!	Whether the kernel and its add-ons use the LSE atomic instructions:
++	wherever the CPU has them (ARMv8.1 and later).
++
++	On the M1 (Apple Silicon) the kernel runs at EL2. There spinlocks taken
++	by load/store-exclusive exchanges could end up held by nobody when
++	several cores contended for one with interrupts off: in a condition
++	variable's _RemoveFromVariable(), three cores spun for ever on a lock
++	whose value was the tag one of them had swapped in, and none of them
++	had taken it (airos-works/haiku#334). macOS and Linux use the LSE
++	instructions on these cores; with them the hang is gone. A Cortex-A72
++	(Raspberry Pi 4) has no LSE and keeps the exclusive loops.
++*/
++static void
++arm64_enable_lse_atomics()
++{
++	const uint64 isar0 = READ_SPECIALREG(ID_AA64ISAR0_EL1);
++	if (((isar0 >> 20) & 0xf) >= 2)
++		__aarch64_have_lse_atomics = true;
++}
++
++
++bool
++arm64_have_lse_atomics()
++{
++	return __aarch64_have_lse_atomics;
++}
++
++
+ status_t
+ arch_cpu_preboot_init_percpu(kernel_args *args, int curr_cpu)
+ {
+ 	WRITE_SPECIALREG(VBAR_EL1, _exception_vectors);
++
++	// The boot CPU decides, before the others run: all cores of a system
++	// support the same instruction set.
++	if (curr_cpu == 0)
++		arm64_enable_lse_atomics();
+ 	return B_OK;
+ }
+ 
+@@ -98,6 +144,8 @@ arch_cpu_init(kernel_args *args)
+ {
+ 	sPsciConduit = args->arch_args.psci_conduit;
+ 	dprintf("arm64: CTR_EL0 %#" B_PRIx64 "\n", read_ctr_el0());
++	dprintf("arm64: atomic operations: %s\n", __aarch64_have_lse_atomics
++		? "LSE instructions" : "load/store-exclusive loops");
+ 
+ 	for (uint32 i = 0; i < args->num_cpus; i++) {
+ 		cpu_ent* cpu = &gCPU[i];
+diff --git a/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp b/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
+index e7386a14..7e4a03e4 100644
+--- a/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
++++ b/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ 
++#include <arch/cpu.h>
+ #include <arch/vm_translation_map.h>
+ #include <boot/kernel_args.h>
+ #include <vm/VMAddressSpace.h>
+@@ -26,7 +27,7 @@ void
+ arch_vm_install_empty_table_ttbr0(void)
+ {
+ 	WRITE_SPECIALREG(TTBR0_EL1, sEmptyTable);
+-	asm("isb");
++	arm64_isb();
+ }
+ 
+ 
+diff --git a/src/system/kernel/elf.cpp b/src/system/kernel/elf.cpp
+index c2d2021e..e4462611 100644
+--- a/src/system/kernel/elf.cpp
++++ b/src/system/kernel/elf.cpp
+@@ -1414,6 +1414,34 @@ error1:
+ }
+ 
+ 
++#if defined(__aarch64__)
++extern "C" bool __aarch64_have_lse_atomics
++	__attribute__((visibility("hidden")));
++#endif
++
++
++/*!	arm64: an add-on's atomic operations as the kernel's own, with the LSE
++	instructions where the CPU has them (kernel_add_on_glue.c,
++	arch_cpu.cpp). Its copy of libgcc's flag is set once it is relocated,
++	before any of its code runs.
++*/
++static void
++set_add_on_atomics(struct elf_image_info* image)
++{
++#if defined(__aarch64__)
++	if (!__aarch64_have_lse_atomics)
++		return;
++	elf_sym* symbol = elf_find_symbol(image,
++		"__haiku_kernel_add_on_lse_atomics", NULL, true);
++	if (symbol == NULL || symbol->st_shndx == SHN_UNDEF)
++		return;
++	bool* flag = *(bool**)(symbol->st_value + image->text_region.delta);
++	if (flag != NULL)
++		*flag = true;
++#endif
++}
++
++
+ static status_t
+ insert_preloaded_image(preloaded_elf_image *preloadedImage, bool kernel)
+ {
+@@ -1455,6 +1483,7 @@ insert_preloaded_image(preloaded_elf_image *preloadedImage, bool kernel)
+ 		status = elf_relocate(image, sKernelImage);
+ 		if (status != B_OK)
+ 			goto error1;
++		set_add_on_atomics(image);
+ 	} else
+ 		sKernelImage = image;
+ 
+@@ -2546,6 +2575,7 @@ load_kernel_add_on(const char *path)
+ 	status = elf_relocate(image, sKernelImage);
+ 	if (status < B_OK)
+ 		goto error5;
++	set_add_on_atomics(image);
+ 
+ 	// We needed to read in the contents of the "text" area, but
+ 	// now we can protect it read-only/execute, unless this is a

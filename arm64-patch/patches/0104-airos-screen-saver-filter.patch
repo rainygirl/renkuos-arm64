@@ -1,0 +1,34 @@
+From: RENKU arm64
+Subject: [PATCH] screen_saver from air/OS: the renderer kept out of input_server
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS.
+
+- 0eea51b2b0 "screen_saver: Keep the renderer out of input_server"
+  (#254): the input_server filter only reads the screen saver's settings,
+  but linked all of libscreensaver, and with it libgame (BDirectWindow)
+  and libmedia, into input_server. It now builds the settings code
+  alone. Less loaded into input_server, which every key and pointer
+  event of this guest goes through. Applied unchanged.
+
+Its companions e6f85abad8 (BMenuField's mouse filter removed on detach)
+and cabe533fc5 (media_addon_server keeps its add-ons through shutdown)
+are already in RenkuOS/Source, the second in its own words.
+---
+diff --git a/src/add-ons/input_server/filters/screen_saver/Jamfile b/src/add-ons/input_server/filters/screen_saver/Jamfile
+index 16687749..238f6f7a 100644
+--- a/src/add-ons/input_server/filters/screen_saver/Jamfile
++++ b/src/add-ons/input_server/filters/screen_saver/Jamfile
+@@ -2,6 +2,11 @@ SubDir HAIKU_TOP src add-ons input_server filters screen_saver ;
+ 
+ UsePrivateHeaders screen_saver ;
+ 
++# The filter only reads settings. Linking the full runner brings libgame
++# and libmedia into input_server for the BDirectWindow support.
++SEARCH_SOURCE += [ FDirName $(HAIKU_TOP) src kits screensaver ] ;
++
+ Addon screen_saver :
+ 	ScreenSaverFilter.cpp
+-	: be libscreensaver.so input_server [ TargetLibsupc++ ] ;
++	ScreenSaverSettings.cpp
++	: be input_server [ TargetLibsupc++ ] ;

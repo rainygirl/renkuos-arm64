@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0097
+### Beyond audio: 0005-0105
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -161,6 +161,13 @@ in the image rather than worked around in it:
 | `0095-seamless-window-pixels` | In seamless mode, a window another covers in RenkuOS shows its own pixels there on the Mac: app_server's window capture from air/OS (MIT; 0fec0a7d2b, 5da6c97a3b, fixes from 5a13342fa6 and 310947c190) redraws a covered window offscreen; renku_windows marks covered windows (a fourth field) and answers `pixels <token>` with a PNG of the contents, which the dylib asks for when what shows of the window changes (five times a second at most, one at a time) and lays over the covered parts. Left out: air/OS's green "being captured" tab. After a capture only what was due on screen is drawn again, so the Mac's asking does not keep itself going. `RENKU_SEAMLESS_PIXELS=0` turns it off. |
 | `0096-mac-folder-one-run` | `renku-mac-folder` runs one at a time (a lock in `/tmp`): under UTM the login's run (3 tries, for the launcher's folder) and vm_agent's (0086) start together, and the first removed `/Mac` at its end, now and then between the other's `mkdir` and its mounts. The mount point is made before each try, and removed only when nothing is mounted there. And `renku_macfs` asks vm_agent's `127.0.0.1` first on every mount: userlandfs runs its `main()` again in the same server, and a try before the bridge was up had left it asking only the launcher's `10.0.2.100`. |
 | `0097-deskbar-dock-icon` | In seamless mode, the Mac's Dock shows Deskbar as the RenkuOS wordmark its menu shows (light-menu colours, on a light rounded square), drawn by `renku_windows` from Deskbar's own resources, instead of Deskbar's app icon. Only the icon sent to the Mac changes. |
+| `0099-virtio-gpu-active-scanout` | virtio_gpu from air/OS ff1710390c: each mode gets a backing of its own size, and only the scanout's is wired; a new mode's resource is created, attached and shown before the old one is released (detached and unreferenced, its area freed only once the device answered). Replaces 0040's one framebuffer sized for 8K up front; 8K stays the largest mode. The update thread lets go of the command lock between frames, so a mode change waits a frame at most. |
+| `0100-airos-arm64-lse-asid` | arm64 from air/OS: LSE atomics in the kernel and its add-ons where the CPU has them (1c7d0e4536; Apple Silicon under hvf and TCG's `-cpu max` do), and a new ASID's TLB flushed before it is published and installed, the outgoing map's reference dropped only after the switch (from 0acd2974ff, the parts this tree's locked ASID scheme has). |
+| `0101-airos-vm-fixes` | VM from air/OS: the page writer waits for the notification to finish before reusing its condition variable (12c3b12979), and a page run search lets the free page queues go every 8192 pages, one search at a time (0f9e2fc46b). |
+| `0102-airos-unused-vnodes` | VFS from air/OS 6fd366dc84: unused vnodes not used for 2 minutes are freed every 10 s while more than 8192 are unused, so a walk over a big tree (Tracker's folder sizes, `/Mac`, an SMB share) gives its memory back, for 0061 to return to the Mac. |
+| `0103-airos-usb` | USB from air/OS: hub power-on delays overlapped and the root hub's connected ports debounced together (cc78329d33; this guest's ISO, disks, keyboard and tablet are all on xHCI root ports), and xHCI cancellation synchronized with completions queued or running (2d3c3c1dc9). |
+| `0104-airos-screen-saver-filter` | screen_saver from air/OS 0eea51b2b0: the input_server filter builds only the settings code, not all of libscreensaver with libgame and libmedia. |
+| `0105-airos-hidpi-polish` | Interface Kit from air/OS: menu shortcut modifiers drawn as keycaps in the menu font (db750a6187, 2e507884dc), not 11-pixel bitmaps, tiny at 2x. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

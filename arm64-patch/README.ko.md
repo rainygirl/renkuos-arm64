@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0097
+### 오디오 너머: 0005-0105
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -158,6 +158,13 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0095-seamless-window-pixels` | 심리스에서 RenkuOS 안에서 다른 창에 가려진 창이 Mac에서는 그 부분까지 자기 화소로 보입니다. air/OS의 창 캡처(MIT; 0fec0a7d2b, 5da6c97a3b, 5a13342fa6과 310947c190의 고침)가 가려진 창을 화면 밖에서 다시 그립니다. renku_windows는 가려진 창을 표시하고(넷째 필드) `pixels <token>`에 내용의 PNG로 답하며, dylib은 창의 보이는 부분이 바뀔 때 요청해(초당 최대 다섯 번, 한 번에 하나) 가려진 부분에 덮어 그립니다. air/OS의 초록색 "캡처 중" 탭은 뺐습니다. 캡처 뒤에는 화면에 그려야 했던 부분만 다시 그려, Mac의 요청이 스스로 이어지지 않게 했습니다. `RENKU_SEAMLESS_PIXELS=0`이면 끕니다. |
 | `0096-mac-folder-one-run` | `renku-mac-folder`가 한 번에 하나만 돕니다(`/tmp`의 잠금). UTM에서는 로그인 때의 실행(런처 폴더용 3번 시도)과 vm_agent의 실행(0086)이 함께 시작되는데, 앞의 것이 끝에 `/Mac`을 지워, 가끔 뒤의 것이 `mkdir`한 뒤 마운트하기 전에 사라졌습니다. 마운트 지점은 시도마다 만들고, 아무것도 마운트되지 않았을 때만 지웁니다. 또 `renku_macfs`는 마운트할 때마다 vm_agent의 `127.0.0.1`부터 묻습니다. userlandfs가 같은 서버에서 `main()`을 다시 돌리는데, 다리가 뜨기 전의 시도가 런처의 `10.0.2.100`만 묻게 남겨 두었기 때문입니다. |
 | `0097-deskbar-dock-icon` | 심리스에서 Deskbar가 앞에 있을 때 맥 Dock에 Deskbar의 앱 아이콘 대신 Deskbar 메뉴의 RenkuOS 로고(밝은 메뉴용 색, 밝은 둥근 사각형 위)를 보여 줍니다. `renku_windows`가 Deskbar의 리소스에서 그립니다. 맥에 보내는 아이콘만 바뀝니다. |
+| `0099-virtio-gpu-active-scanout` | air/OS ff1710390c의 virtio_gpu: 모드마다 그 크기의 backing을 따로 두고 화면에 나간 것만 고정합니다. 새 모드의 리소스를 만들어 붙이고 보인 뒤에 옛 것을 놓습니다(장치가 답한 뒤에야 영역을 해제). 0040의 8K 크기 framebuffer 하나를 대신하며, 8K는 여전히 가장 큰 모드입니다. 갱신 스레드가 프레임 사이에 명령 잠금을 놓아, 모드 변경은 길어야 한 프레임 기다립니다. |
+| `0100-airos-arm64-lse-asid` | air/OS의 arm64: CPU가 지원하면 커널과 애드온이 LSE 원자 명령을 씁니다(1c7d0e4536; hvf의 Apple Silicon과 TCG `-cpu max`가 지원). 새 ASID는 TLB를 먼저 비운 뒤 알리고 설치하며, 나가는 맵의 참조는 전환이 끝난 뒤 놓습니다(0acd2974ff 중 이 트리의 잠금 방식에 해당하는 부분). |
+| `0101-airos-vm-fixes` | air/OS의 VM: page writer가 알림이 끝나기를 기다린 뒤 조건 변수를 다시 씁니다(12c3b12979). 연속 페이지 검색은 8192페이지마다 빈 페이지 큐를 놓고, 한 번에 하나만 돕니다(0f9e2fc46b). |
+| `0102-airos-unused-vnodes` | air/OS 6fd366dc84의 VFS: 2분 동안 쓰이지 않은 vnode를 10초마다(8192개 넘게 쌓였을 때) 해제합니다. 큰 트리를 훑은 뒤(Tracker의 폴더 크기, `/Mac`, SMB 공유) 메모리가 돌아오고, 0061이 그것을 맥에 돌려줍니다. |
+| `0103-airos-usb` | air/OS의 USB: 허브 전원 대기를 겹치고, 루트 허브에 연결된 포트들을 함께 디바운스합니다(cc78329d33; 이 게스트의 ISO, 디스크, 키보드, 태블릿이 모두 xHCI 루트 포트). xHCI 취소를 대기 중이거나 실행 중인 완료와 동기화합니다(2d3c3c1dc9). |
+| `0104-airos-screen-saver-filter` | air/OS 0eea51b2b0의 screen_saver: input_server 필터가 libscreensaver 전체(libgame, libmedia 포함) 대신 설정 코드만 빌드합니다. |
+| `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
