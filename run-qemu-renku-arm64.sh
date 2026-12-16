@@ -1603,7 +1603,9 @@ panic_watchdog() {
 	# dialog and leaves the rest running; quitting QEMU for it threw the
 	# whole session away, unsaved.)
 	while alive "$pid"; do
-		if [ -f "$SERIAL" ] && tail -c 4096 "$SERIAL" 2>/dev/null \
+		# (the first line of the last 4 KB is cut: an application's crash
+		# line, its "debug_server: " gone, read as the kernel's)
+		if [ -f "$SERIAL" ] && tail -c 4096 "$SERIAL" 2>/dev/null | sed 1d \
 				| grep -v '^debug_server: ' | grep -qE 'PANIC:|^kdebug>|entered the debugger'; then
 			echo "PANIC: the guest's kernel crashed -- the serial log shows it, not QEMU hanging. Quitting cleanly instead of leaving an unresponsive window; the disk this VM boots from may be corrupted (see AGENTS.md's \"Shut the guest down properly\" note) and may need reinstalling." >&2
 			qmp quit

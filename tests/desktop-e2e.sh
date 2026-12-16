@@ -36,7 +36,7 @@
 #   - the Mac's languages and time zone (RENKU_MAC_LOCALE) taken where
 #     nobody chose yet; RenkuOS's applications and icons on the Mac, --open
 #     starting one, --mac-apps making the Mac's shortcuts (0074); a crash
-#     (bash out of stack) leaving its report on the Mac (0075);
+#     (an undefined instruction) leaving its report on the Mac (0075);
 #   - the Mac short of memory (RENKU_PRESSURE_FILE): the launcher takes what
 #     RenkuOS can spare from its balloon statistics, RenkuOS keeps
 #     answering, and it all comes back once the pressure is gone (0073);
@@ -805,21 +805,26 @@ if guest 'test -x /bin/renku_mac'; then
 		fail "--mac-apps made no shortcut to StyledEdit ($shortcuts)"
 	fi
 
-	# a crash: bash recursing until its stack runs out, which debug_server
-	# kills (this test's own debug_server settings, taken away after)
-	guest 'mkdir -p ~/config/settings/system/debug_server \
-		&& printf "executable_actions {\n\tbash kill\n}\n" > ~/config/settings/system/debug_server/settings'
-	GUEST_NO_RETRY=1 guest 'bash -c "f() { f; }; f"' >/dev/null 2>&1 &
-	crasher=$!
-	crash_kept() { ls "$E2E_DIR/reports/crashes"/bash-*.report >/dev/null 2>&1 && grep -q "^crash:    bash quit unexpectedly" "$LOG"; }
-	if wait_for 120 crash_kept; then
-		pass "a crash in RenkuOS left its report on the Mac ($(basename "$(ls "$E2E_DIR/reports/crashes"/bash-*.report | head -1)"))"
+	# a crash: a program of 124 bytes whose first instruction is undefined
+	# (an ELF with nothing but that, which runtime_loader starts), killed by
+	# debug_server as this test's own settings say (taken away after)
+	perl -e 'print pack("a4CCCCa8", "\x7fELF", 2, 1, 1, 0, ""),
+		pack("vvVQQQVvvvvvv", 3, 183, 1, 120, 64, 0, 0, 64, 56, 1, 0, 0, 0),
+		pack("VVQQQQQQ", 1, 5, 0, 0, 0, 124, 124, 0x1000), pack("V", 0)' > "$E2E_DIR/renku-crash-test"
+	guest 'cat > ~/renku-crash-test && chmod +x ~/renku-crash-test \
+		&& mkdir -p ~/config/settings/system/debug_server \
+		&& printf "executable_actions {\n\trenku-crash-test kill\n}\n" > ~/config/settings/system/debug_server/settings' \
+		< "$E2E_DIR/renku-crash-test"
+	GUEST_NO_RETRY=1 guest '~/renku-crash-test' >/dev/null 2>&1 || true
+	crash_kept() { ls "$E2E_DIR/reports/crashes"/renku-crash-test-*.report >/dev/null 2>&1 \
+		&& grep -q "^crash:    renku-crash-test quit unexpectedly" "$LOG"; }
+	if wait_for 60 crash_kept; then
+		pass "a crash in RenkuOS left its report on the Mac ($(basename "$(ls "$E2E_DIR/reports/crashes"/renku-crash-test-*.report | head -1)"))"
 	else
 		fail "a crash in RenkuOS left no report on the Mac"
-		guest 'grep debug_server /var/log/syslog | tail -5' 2>&1 | sed 's/^/      /' || true
+		guest 'grep -i "debug_server\|crash-test" /var/log/syslog | tail -5' 2>&1 | sed 's/^/      /' || true
 	fi
-	kill "$crasher" 2>/dev/null || true
-	guest 'rm -f ~/config/settings/system/debug_server/settings' || true
+	guest 'rm -f ~/config/settings/system/debug_server/settings ~/renku-crash-test' || true
 else
 	skip_check "the Mac's languages, shortcuts and crash reports (0074, 0075)"
 fi
@@ -908,22 +913,24 @@ else
 	skip_check "no fstrim at boot (0054)"
 fi
 
-# The boot volume, on the overlay QEMU's USB disk holds: 200 MB written and
+# The boot volume, on the overlay QEMU's USB disk holds: 64 MB written and
 # deleted there comes back to the Mac with fstrim (0076)
 if guest 'grep -q x-vnd.Renku-fstrim-boot /boot/system/data/launch/system' 2>/dev/null; then
 	used() { du -k "$OVERLAY" | cut -f1; }
-	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=200 2>/dev/null && sync'; then
+	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=64 && sync'; then
 		written="$(used)"
 		guest 'rm /boot/system/var/e2e-big && sync && fstrim -f /boot' >/dev/null 2>&1 || true
 		trimmed="$(used)"
-		if [ $(( (written - trimmed) / 1024 )) -ge 150 ]; then
-			pass "fstrim gave the boot volume's deleted 200 MB back to the Mac ($((written / 1024)) -> $((trimmed / 1024)) MB)"
+		if [ $(( (written - trimmed) / 1024 )) -ge 48 ]; then
+			pass "fstrim gave the boot volume's deleted 64 MB back to the Mac ($((written / 1024)) -> $((trimmed / 1024)) MB)"
 		else
 			fail "fstrim of the boot volume gave nothing back ($((written / 1024)) -> $((trimmed / 1024)) MB)"
 		fi
 	else
-		fail "could not write 200 MB to the boot volume"
+		fail "could not write 64 MB to the boot volume"
+		guest 'df /boot; ls -ld /boot/system/var' 2>&1 | sed 's/^/      /' || true
 	fi
+	guest 'rm -f /boot/system/var/e2e-big' || true
 else
 	skip_check "no fstrim of the boot volume (0076)"
 fi

@@ -14,15 +14,17 @@ launcher attaches the overlay with discard=unmap, so QEMU gives the space
 back (with a backing file, a discarded cluster reads as zeros).
 
 data/launch/system trims /boot once a boot as well, next to /boot/home
-(0054), after a sync: a block freed in a transaction not yet written would
-otherwise be trimmed while the disk still names it.
+(0054): two minutes after the boot, as the trim holds the volume's block
+allocator while it looks at all of its free space, and after a sync, as a
+block freed in a transaction not yet written would otherwise be trimmed
+while the disk still names it.
 
 ---
 diff --git a/data/launch/system b/data/launch/system
-index 4a66d115..b920a636 100644
+index 4a66d115..4aa325a5 100644
 --- a/data/launch/system
 +++ b/data/launch/system
-@@ -84,6 +84,17 @@ job x-vnd.Renku-fstrim {
+@@ -84,6 +84,20 @@ job x-vnd.Renku-fstrim {
  	on initial_volumes_mounted
  }
  
@@ -30,9 +32,12 @@ index 4a66d115..b920a636 100644
 +	# The same for the boot volume: the live session's system overlay is
 +	# QEMU's USB disk, which takes discards (usb_disk's UNMAP, only for
 +	# QEMU's disk) -- what was installed and removed, caches and logs gone,
-+	# goes back to the Mac. sync first: a block freed in a transaction not
-+	# yet written would otherwise be trimmed while the disk still names it.
-+	launch /bin/sh -c "sync; exec /bin/fstrim -f /boot"
++	# goes back to the Mac. Two minutes after the boot: the trim holds the
++	# volume's block allocator while it looks at all of its free space,
++	# and the boot writes to it. sync first: a block freed in a transaction
++	# not yet written would otherwise be trimmed while the disk still names
++	# it.
++	launch /bin/sh -c "sleep 120; sync; exec /bin/fstrim -f /boot"
 +	no_safemode
 +	on initial_volumes_mounted
 +}
