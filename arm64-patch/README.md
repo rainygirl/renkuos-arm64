@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0089
+### Beyond audio: 0005-0094
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -153,6 +153,11 @@ in the image rather than worked around in it:
 | `0087-airos-kernel-fixes` | From air/OS (MIT): the arm64 timer tick installed with `B_NO_LOCK_VECTOR` (every CPU's tick took one spinlock; on QEMU/HVF a sound player started and stopped in a loop panicked with "Failed to acquire spinlock"), virtio_net's header size for VirtIO 1 devices (#257), and three packagefs fixes: `fstat()` of a file a package change replaced (#262, next to 0036), a removed or updated package's memory freed again (#263), `last_modified` queries (#261). |
 | `0088-network-shares-smbfs` | From air/OS (MIT; libsmb2 LGPL-2.1): SMB2/SMB3 shares. `smbfs` (a userlandfs add-on, in userland_fs.hpkg next to renku_macfs) on libsmb2 6.2, mount_server keeping shares and mounting them at boot, and a "Network shares" page in Tracker's preferences plus the Mount menu. Passwords go in the key store. |
 | `0089-clipper-clipboard-history` | Clipper from air/OS (MIT): clipboard history in the Deskbar -- text, styled text, pictures, files, searched, pinned, pasted back where it was opened from (hold Alt+V, or Shift+Alt+V). Its Alt+V filter is changed to act only while Clipper runs (checked once a second off the input thread), so until someone starts it paste is as before. |
+| `0090-dark-mode` | Dark mode from air/OS (MIT, ee481831a8): a light and a dark appearance, each with its own palette, switched with Screen's "Dark mode" check box or `screenmode --dark-mode on\|off` (`screenmode --dark-mode` prints which). app_server keeps the flag in its shared memory (`ui_dark_mode()`, `set_ui_dark_mode()`; `ui_is_dark()` stays: what the colors look like); controls and the decorator lighten dark colors less; `B_COLORS_UPDATED` carries the colors replaced, so text in the old system colors is recolored. Deskbar's own icon switch (RenkuOS's) is kept rather than air/OS's. |
+| `0091-airos-boot-time` | Boot time, from air/OS (MIT): the loader keeps the last two decompressed chunks of a package and four BFS blocks a volume, and reads an unaligned run in one firmware request; the post-mount device reprobe reuses its driver lists (689 directory walks down to 11 in air/OS's QEMU arm64 measure); app_server opens each font once while discovering them; package_daemon skips first-boot preparation a package does not need. Left out: what builds on air/OS changes this tree lacks (font metadata cache, ICU on demand, input_server lazy loading, packagefs deep nodes). |
+| `0092-airos-memory` | Memory given back, from air/OS (MIT): empty slabs left by a burst go back over time, runtime_loader frees its large symbol caches after relocating, app_server returns freed bitmap pages and gives big bitmaps no growth reservation, and free memory is read from the page counters. |
+| `0093-airos-hardening` | User land hardening, from air/OS (MIT): non-executable stacks, RELRO and BIND_NOW for what this tree builds, RELRO made read-only after relocation (also in prebuilt packages that carry it), the stack canary's first byte zero, symlink expansion bounded, `_FORTIFY_SOURCE` headers (unused unless a program asks), and the key store (SMB passwords, 0088) private: 0700/0600, no symlinks, a damaged database kept rather than wiped. |
+| `0094-follow-mac-appearance` | renku_windows (0067) takes "appearance dark\|light" from the Mac and switches dark mode (0090) to match: the qemu-notch dylib sends it on connecting and when the Mac's appearance changes. `RENKU_FOLLOW_MAC_APPEARANCE=0` turns it off. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

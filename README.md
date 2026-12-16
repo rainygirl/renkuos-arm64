@@ -436,6 +436,14 @@ change, and Tracker and Deskbar restart to show them; applications already
 open keep theirs until they start again. Resizing a window changes no
 density, and so no scale. `RENKU_RES` keeps full screen at that size.
 
+## Light and dark
+
+RenkuOS has a dark appearance (from air/OS: `0090`), and in a window it
+turns light or dark with the Mac (`0094`), at start and whenever the Mac
+switches. Screen's "Dark mode" check box, or `screenmode --dark-mode on`
+or `off` in Terminal, switches it by hand; `RENKU_FOLLOW_MAC_APPEARANCE=0`
+leaves it there.
+
 ## Trackpad scrolling
 
 Two-finger scrolling on a Mac trackpad scrolls RenkuOS smoothly, by as

@@ -1,0 +1,1696 @@
+From: RENKU arm64
+Subject: [PATCH] User land hardening from air/OS: RELRO, noexecstack, FORTIFY, canary, keystore
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS:
+
+- 6bdae50f74 "build: non-executable stack marks, RELRO and BIND_NOW for
+  user land": every target object is assembled with --noexecstack, the
+  glue's crti/crtn carry .note.GNU-stack, user land is linked with
+  -z noexecstack -z relro -z now, kernel add-ons with -z norelro, the
+  kernel with -z noexecstack. Only what this tree builds is affected: the
+  flags are HAIKU_*FLAGS_<arch> of the in-tree build, so packages taken
+  prebuilt from repositories (HaikuWebKit, R Chromium, OpenSSL, ...) are
+  not relinked. runtime_loader is linked with Ld and TARGET_LDFLAGS, not
+  these flags, and the kernel's user-image loader looks only at PT_LOAD
+  and PT_DYNAMIC. Binding was already eager here (this runtime_loader has
+  no lazy binding), so -z now changes only where .got.plt sits. Applied
+  unchanged.
+- b0afd6cf55 "runtime_loader: make PT_GNU_RELRO read-only after
+  relocation": remap_images() makes each relocated image's RELRO range
+  (whole pages only, as glibc) read-only after the area protections. The
+  three callers relocate every newly loaded image before remap_images(),
+  so no image is protected before it is relocated; gcc2-ABI images are
+  skipped. This also applies to prebuilt binaries that carry PT_GNU_RELRO
+  (lld and Rust emit it by default), as on every other ELF system; a
+  failure to protect is logged and loading goes on. Taken without its
+  lazy_binding.cpp hunk: that file does not exist in this tree.
+- def44109ff "libroot, headers: _FORTIFY_SOURCE": checking wrappers in
+  headers/posix/fortify and glibc-compatible __*_chk functions in libroot.
+  Inert unless a program is compiled with -D_FORTIFY_SOURCE and
+  optimization; nothing in this tree's build defines it. The libroot stub
+  lists got __getcwd_chk by hand (context differed).
+- 73abe38361 "libroot: the stack protector canary starts with a zero
+  byte", as glibc does. Applied unchanged.
+- 9abe7bbba4 "runtime_loader: Bound symlink expansion by the remaining
+  path space" (#260): with $ORIGIN or %A in a search path the length check
+  used the whole buffer after the placeholder had used part of it, and a
+  relative symlink was copied with a bound past the buffer's end. Applied
+  unchanged.
+- 4fbd98f661 "keystore_server: create private stores and secure existing
+  databases": the key store directory becomes 0700 and its database 0600,
+  owned by the server's user, opened without following links, and the
+  checked descriptor is the one used for I/O. This matters here since
+  0088 keeps SMB share passwords in the key store. Behaviour change, as
+  in air/OS: an unreadable database is kept for recovery instead of being
+  overwritten, and the server then exits instead of running without one.
+  Its unit test and air/OS CI hook are not taken.
+---
+diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
+index 570974f6..121b9b79 100644
+--- a/build/jam/ArchitectureRules
++++ b/build/jam/ArchitectureRules
+@@ -152,6 +152,23 @@ rule ArchitectureSetup architecture
+ 	# TODO: Temporary work-around. Should be defined in the compiler specs
+ 	HAIKU_LINKFLAGS_$(architecture) += -Xlinker --no-undefined ;
+ 
++	if $(HAIKU_CC_IS_LEGACY_GCC_$(architecture)) != 1 {
++		# Hardening. Every object says its stack is not executable (GCC for
++		# Haiku does not emit .note.GNU-stack by itself; the kernel never
++		# makes a stack executable anyway), and binaries are marked so even
++		# when an object from the tool chain (libgcc, crtbegin) lacks the
++		# note. Relocated data the program does not write (GOT, vtables,
++		# init arrays) is mapped read-only after relocation (PT_GNU_RELRO,
++		# runtime_loader), all of it since the GOT is bound at load time.
++		# Kernel add-ons undo RELRO (HAIKU_KERNEL_ADDON_LINKFLAGS).
++		HAIKU_CCFLAGS_$(architecture) += -Wa,--noexecstack ;
++		HAIKU_C++FLAGS_$(architecture) += -Wa,--noexecstack ;
++		HAIKU_ASFLAGS_$(architecture) += -Wa,--noexecstack ;
++		# (-z, not -Xlinker: the compiler driver passes all -z options to the
++		# linker ahead of the -Xlinker ones, and a later -z norelro must win)
++		HAIKU_LINKFLAGS_$(architecture) += -z noexecstack -z relro -z now ;
++	}
++
+ 	# private shared kernel/libroot headers
+ 	HAIKU_PRIVATE_SYSTEM_HEADERS_$(architecture)
+ 		= [ PrivateHeaders $(DOT) system system/arch/$(cpu) ] ;
+@@ -380,6 +397,10 @@ rule KernelArchitectureSetup architecture
+ 	if $(HAIKU_CC_IS_CLANG_$(architecture)) = 1 {
+ 		HAIKU_KERNEL_PIC_LINKFLAGS += -z noseparate-code -z norelro --no-rosegment ;
+ 		HAIKU_KERNEL_ADDON_LINKFLAGS += -z noseparate-code -z norelro -Wl,--no-rosegment ;
++	} else {
++		# HAIKU_LINKFLAGS asks for RELRO, which the kernel's ELF loader
++		# does not apply
++		HAIKU_KERNEL_ADDON_LINKFLAGS += -z norelro ;
+ 	}
+ 
+ 	# Common boot-related flags which apply to all loaders.
+diff --git a/build/jam/KernelRules b/build/jam/KernelRules
+index b3c03ba3..a8cef6b0 100644
+--- a/build/jam/KernelRules
++++ b/build/jam/KernelRules
+@@ -48,6 +48,11 @@ rule KernelLd
+ 	LINK on $(1) = $(TARGET_LD_$(HAIKU_KERNEL_ARCH)) ;
+ 
+ 	LINKFLAGS on $(1) = $(4) ;
++	if $(HAIKU_CC_IS_LEGACY_GCC_$(TARGET_KERNEL_ARCH)) != 1 {
++		# The objects say their stack is not executable (-Wa,--noexecstack),
++		# libgcc's do not: without this the kernel would be marked RWE.
++		LINKFLAGS on $(1) += -z noexecstack ;
++	}
+ 	if $(3) {
+ 		LINKFLAGS on $(1) += --script=$(3) ;
+ 		Depends $(1) : $(3) ;
+diff --git a/headers/posix/fortify/fortify.h b/headers/posix/fortify/fortify.h
+new file mode 100644
+index 00000000..c2f07513
+--- /dev/null
++++ b/headers/posix/fortify/fortify.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _FORTIFY_FORTIFY_H_
++#define _FORTIFY_FORTIFY_H_
++
++/* _FORTIFY_SOURCE: with optimization on, the string, stdio, unistd and
++ * stdlib headers wrap the functions that write to a caller's buffer. Where
++ * the compiler knows the size of the buffer, the wrapper passes it to a
++ * checking function in libroot (__memcpy_chk() and friends), which aborts the
++ * program with "buffer overflow detected" instead of writing past the end.
++ * Where the size is known not to be exceeded, or not known at all, the
++ * compiler calls the plain function.
++ *
++ * Level 1 checks against the size of the whole object a pointer points
++ * into, level 2 against the closest member of a struct for the string
++ * functions, level 3 also takes sizes known only at run time
++ * (__builtin_dynamic_object_size()), like glibc.
++ */
++
++#if defined(_FORTIFY_SOURCE) && _FORTIFY_SOURCE > 0 \
++	&& defined(__OPTIMIZE__) && __OPTIMIZE__ > 0 \
++	&& (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 4))
++
++#	if defined(__has_builtin)
++#		if __has_builtin(__builtin_dynamic_object_size)
++#			define __HAIKU_HAVE_DYNAMIC_OBJECT_SIZE 1
++#		endif
++#	elif !defined(__clang__) && __GNUC__ >= 12
++#		define __HAIKU_HAVE_DYNAMIC_OBJECT_SIZE 1
++#	endif
++
++#	if _FORTIFY_SOURCE > 2 && defined(__HAIKU_HAVE_DYNAMIC_OBJECT_SIZE)
++#		define __HAIKU_FORTIFY_LEVEL 3
++#		define __haiku_bos(ptr)		__builtin_dynamic_object_size((ptr), 1)
++#		define __haiku_bos0(ptr)	__builtin_dynamic_object_size((ptr), 0)
++#	elif _FORTIFY_SOURCE > 1
++#		define __HAIKU_FORTIFY_LEVEL 2
++#		define __haiku_bos(ptr)		__builtin_object_size((ptr), 1)
++#		define __haiku_bos0(ptr)	__builtin_object_size((ptr), 0)
++#	else
++#		define __HAIKU_FORTIFY_LEVEL 1
++#		define __haiku_bos(ptr)		__builtin_object_size((ptr), 0)
++#		define __haiku_bos0(ptr)	__builtin_object_size((ptr), 0)
++#	endif
++
++/* An inline definition only: the out of line function stays libroot's. */
++#	define __haiku_fortify_function \
++		extern __inline __attribute__((__always_inline__, __gnu_inline__))
++
++/* The libroot function itself, for a wrapper that has the same name. */
++#	define __haiku_fortify_alias(name)	__asm__(#name)
++
++/* Whether a size of known value (n) cannot overflow the buffer (size). */
++#	define __haiku_fortify_safe(n, size) \
++		((size) == (size_t)-1 \
++			|| (__builtin_constant_p((n) <= (size)) && (n) <= (size)))
++
++#endif
++
++#endif	/* _FORTIFY_FORTIFY_H_ */
+diff --git a/headers/posix/fortify/stdio.h b/headers/posix/fortify/stdio.h
+new file mode 100644
+index 00000000..d19cecae
+--- /dev/null
++++ b/headers/posix/fortify/stdio.h
+@@ -0,0 +1,77 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _FORTIFY_STDIO_H_
++#define _FORTIFY_STDIO_H_
++
++/* Included by <stdio.h>, inside its extern "C" block. */
++
++#include <fortify/fortify.h>
++
++#ifdef __HAIKU_FORTIFY_LEVEL
++
++extern int	__sprintf_chk(char *string, int flag, size_t stringSize,
++	const char *format, ...);
++extern int	__snprintf_chk(char *string, size_t size, int flag,
++	size_t stringSize, const char *format, ...);
++extern int	__vsprintf_chk(char *string, int flag, size_t stringSize,
++	const char *format, va_list ap);
++extern int	__vsnprintf_chk(char *string, size_t size, int flag,
++	size_t stringSize, const char *format, va_list ap);
++extern char	*__fgets_chk(char *string, size_t stringSize, int stringLength,
++	FILE *stream);
++extern char	*__haiku_fgets_alias(char *string, int stringLength, FILE *stream)
++	__haiku_fortify_alias(fgets);
++
++
++#if !defined(__clang__)
++/* Clang has no __builtin_va_arg_pack(): it checks only vsprintf() and
++ * vsnprintf(). */
++
++__haiku_fortify_function int
++sprintf(char *string, const char *format, ...)
++{
++	return __builtin___sprintf_chk(string, __HAIKU_FORTIFY_LEVEL - 1,
++		__haiku_bos(string), format, __builtin_va_arg_pack());
++}
++
++
++__haiku_fortify_function int
++snprintf(char *string, size_t size, const char *format, ...)
++{
++	return __builtin___snprintf_chk(string, size, __HAIKU_FORTIFY_LEVEL - 1,
++		__haiku_bos(string), format, __builtin_va_arg_pack());
++}
++
++#endif	/* !__clang__ */
++
++
++__haiku_fortify_function int
++vsprintf(char *string, const char *format, va_list ap)
++{
++	return __builtin___vsprintf_chk(string, __HAIKU_FORTIFY_LEVEL - 1,
++		__haiku_bos(string), format, ap);
++}
++
++
++__haiku_fortify_function int
++vsnprintf(char *string, size_t size, const char *format, va_list ap)
++{
++	return __builtin___vsnprintf_chk(string, size, __HAIKU_FORTIFY_LEVEL - 1,
++		__haiku_bos(string), format, ap);
++}
++
++
++__haiku_fortify_function char *
++fgets(char *string, int stringLength, FILE *stream)
++{
++	size_t size = __haiku_bos(string);
++	if (stringLength >= 0 && __haiku_fortify_safe((size_t)stringLength, size))
++		return __haiku_fgets_alias(string, stringLength, stream);
++	return __fgets_chk(string, size, stringLength, stream);
++}
++
++#endif	/* __HAIKU_FORTIFY_LEVEL */
++
++#endif	/* _FORTIFY_STDIO_H_ */
+diff --git a/headers/posix/fortify/stdlib.h b/headers/posix/fortify/stdlib.h
+new file mode 100644
+index 00000000..a0ae58e3
+--- /dev/null
++++ b/headers/posix/fortify/stdlib.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _FORTIFY_STDLIB_H_
++#define _FORTIFY_STDLIB_H_
++
++/* Included by <stdlib.h>, inside its extern "C" block. */
++
++#include <fortify/fortify.h>
++#include <limits.h>
++
++#ifdef __HAIKU_FORTIFY_LEVEL
++
++extern char	*__realpath_chk(const char *path, char *resolved,
++	size_t resolvedSize);
++extern char	*__haiku_realpath_alias(const char *path, char *resolved)
++	__haiku_fortify_alias(realpath);
++
++
++/* realpath() writes up to PATH_MAX bytes to resolved: a smaller buffer is an
++ * error even if the path would fit (as glibc). */
++__haiku_fortify_function char *
++realpath(const char *path, char *resolved)
++{
++	size_t size = __haiku_bos(resolved);
++	if (resolved == 0 || __haiku_fortify_safe((size_t)PATH_MAX, size))
++		return __haiku_realpath_alias(path, resolved);
++	return __realpath_chk(path, resolved, size);
++}
++
++#endif	/* __HAIKU_FORTIFY_LEVEL */
++
++#endif	/* _FORTIFY_STDLIB_H_ */
+diff --git a/headers/posix/fortify/string.h b/headers/posix/fortify/string.h
+new file mode 100644
+index 00000000..de764c95
+--- /dev/null
++++ b/headers/posix/fortify/string.h
+@@ -0,0 +1,95 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _FORTIFY_STRING_H_
++#define _FORTIFY_STRING_H_
++
++/* Included by <string.h>, inside its extern "C" block. */
++
++#include <fortify/fortify.h>
++
++#ifdef __HAIKU_FORTIFY_LEVEL
++
++extern void	*__memcpy_chk(void *dest, const void *source, size_t length,
++	size_t destSize);
++extern void	*__memmove_chk(void *dest, const void *source, size_t length,
++	size_t destSize);
++extern void	*__memset_chk(void *dest, int value, size_t length,
++	size_t destSize);
++extern char	*__strcpy_chk(char *dest, const char *source, size_t destSize);
++extern char	*__stpcpy_chk(char *dest, const char *source, size_t destSize);
++extern char	*__strncpy_chk(char *dest, const char *source, size_t length,
++	size_t destSize);
++extern char	*__stpncpy_chk(char *dest, const char *source, size_t length,
++	size_t destSize);
++extern char	*__strcat_chk(char *dest, const char *source, size_t destSize);
++extern char	*__strncat_chk(char *dest, const char *source, size_t length,
++	size_t destSize);
++
++
++__haiku_fortify_function void *
++memcpy(void *dest, const void *source, size_t length)
++{
++	return __builtin___memcpy_chk(dest, source, length, __haiku_bos0(dest));
++}
++
++
++__haiku_fortify_function void *
++memmove(void *dest, const void *source, size_t length)
++{
++	return __builtin___memmove_chk(dest, source, length, __haiku_bos0(dest));
++}
++
++
++__haiku_fortify_function void *
++memset(void *dest, int value, size_t length)
++{
++	return __builtin___memset_chk(dest, value, length, __haiku_bos0(dest));
++}
++
++
++__haiku_fortify_function char *
++strcpy(char *dest, const char *source)
++{
++	return __builtin___strcpy_chk(dest, source, __haiku_bos(dest));
++}
++
++
++__haiku_fortify_function char *
++stpcpy(char *dest, const char *source)
++{
++	return __builtin___stpcpy_chk(dest, source, __haiku_bos(dest));
++}
++
++
++__haiku_fortify_function char *
++strncpy(char *dest, const char *source, size_t length)
++{
++	return __builtin___strncpy_chk(dest, source, length, __haiku_bos(dest));
++}
++
++
++__haiku_fortify_function char *
++stpncpy(char *dest, const char *source, size_t length)
++{
++	return __builtin___stpncpy_chk(dest, source, length, __haiku_bos(dest));
++}
++
++
++__haiku_fortify_function char *
++strcat(char *dest, const char *source)
++{
++	return __builtin___strcat_chk(dest, source, __haiku_bos(dest));
++}
++
++
++__haiku_fortify_function char *
++strncat(char *dest, const char *source, size_t length)
++{
++	return __builtin___strncat_chk(dest, source, length, __haiku_bos(dest));
++}
++
++#endif	/* __HAIKU_FORTIFY_LEVEL */
++
++#endif	/* _FORTIFY_STRING_H_ */
+diff --git a/headers/posix/fortify/unistd.h b/headers/posix/fortify/unistd.h
+new file mode 100644
+index 00000000..f8d468f0
+--- /dev/null
++++ b/headers/posix/fortify/unistd.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _FORTIFY_UNISTD_H_
++#define _FORTIFY_UNISTD_H_
++
++/* Included by <unistd.h>, inside its extern "C" block. */
++
++#include <fortify/fortify.h>
++
++#ifdef __HAIKU_FORTIFY_LEVEL
++
++extern ssize_t	__read_chk(int fd, void *buffer, size_t count,
++	size_t bufferSize);
++extern ssize_t	__pread_chk(int fd, void *buffer, size_t count, off_t pos,
++	size_t bufferSize);
++extern ssize_t	__readlink_chk(const char *path, char *buffer,
++	size_t bufferSize, size_t realBufferSize);
++extern char		*__getcwd_chk(char *buffer, size_t size, size_t bufferSize);
++
++extern ssize_t	__haiku_read_alias(int fd, void *buffer, size_t count)
++	__haiku_fortify_alias(read);
++extern ssize_t	__haiku_pread_alias(int fd, void *buffer, size_t count,
++	off_t pos) __haiku_fortify_alias(pread);
++extern ssize_t	__haiku_readlink_alias(const char *path, char *buffer,
++	size_t bufferSize) __haiku_fortify_alias(readlink);
++extern char		*__haiku_getcwd_alias(char *buffer, size_t size)
++	__haiku_fortify_alias(getcwd);
++
++
++__haiku_fortify_function ssize_t
++read(int fd, void *buffer, size_t count)
++{
++	size_t size = __haiku_bos0(buffer);
++	if (__haiku_fortify_safe(count, size))
++		return __haiku_read_alias(fd, buffer, count);
++	return __read_chk(fd, buffer, count, size);
++}
++
++
++__haiku_fortify_function ssize_t
++pread(int fd, void *buffer, size_t count, off_t pos)
++{
++	size_t size = __haiku_bos0(buffer);
++	if (__haiku_fortify_safe(count, size))
++		return __haiku_pread_alias(fd, buffer, count, pos);
++	return __pread_chk(fd, buffer, count, pos, size);
++}
++
++
++__haiku_fortify_function ssize_t
++readlink(const char *path, char *buffer, size_t bufferSize)
++{
++	size_t size = __haiku_bos(buffer);
++	if (__haiku_fortify_safe(bufferSize, size))
++		return __haiku_readlink_alias(path, buffer, bufferSize);
++	return __readlink_chk(path, buffer, bufferSize, size);
++}
++
++
++__haiku_fortify_function char *
++getcwd(char *buffer, size_t size)
++{
++	size_t bufferSize = __haiku_bos(buffer);
++	if (__haiku_fortify_safe(size, bufferSize))
++		return __haiku_getcwd_alias(buffer, size);
++	return __getcwd_chk(buffer, size, bufferSize);
++}
++
++#endif	/* __HAIKU_FORTIFY_LEVEL */
++
++#endif	/* _FORTIFY_UNISTD_H_ */
+diff --git a/headers/posix/stdio.h b/headers/posix/stdio.h
+index e1210586..ff33e5e7 100644
+--- a/headers/posix/stdio.h
++++ b/headers/posix/stdio.h
+@@ -200,6 +200,8 @@ extern char 	*tmpnam_r(char *nameBuffer);
+ 
+ #include <stdio_post.h>
+ 
++#include <fortify/stdio.h>
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/headers/posix/stdlib.h b/headers/posix/stdlib.h
+index 94357d6b..2a6709ef 100644
+--- a/headers/posix/stdlib.h
++++ b/headers/posix/stdlib.h
+@@ -173,6 +173,8 @@ extern int		unlockpt(int masterFD);
+ /* internal accessor to value for MB_CUR_MAX */
+ extern unsigned short __ctype_get_mb_cur_max(void);
+ 
++#include <fortify/stdlib.h>
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+diff --git a/headers/posix/string.h b/headers/posix/string.h
+index f2b23338..491d97a0 100644
+--- a/headers/posix/string.h
++++ b/headers/posix/string.h
+@@ -84,6 +84,8 @@ extern size_t	strxfrm_l(char *string1, const char *string2, size_t length, local
+ /* for compatibility, pull in functions declared in strings.h */
+ #include <strings.h>
+ 
++#include <fortify/string.h>
++
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/headers/posix/unistd.h b/headers/posix/unistd.h
+index 5a2ef1a9..7062085b 100644
+--- a/headers/posix/unistd.h
++++ b/headers/posix/unistd.h
+@@ -508,6 +508,8 @@ int				getentropy(void *buf, size_t buflen);
+ extern char *optarg;
+ extern int optind, opterr, optopt;
+ 
++#include <fortify/unistd.h>
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/headers/private/runtime_loader/runtime_loader.h b/headers/private/runtime_loader/runtime_loader.h
+index 68b9ed39..916bdc4d 100644
+--- a/headers/private/runtime_loader/runtime_loader.h
++++ b/headers/private/runtime_loader/runtime_loader.h
+@@ -170,6 +170,11 @@ typedef struct image_t {
+ 	struct RuntimeLoaderSymbolPatcher	*defined_symbol_patchers;
+ 	struct RuntimeLoaderSymbolPatcher	*undefined_symbol_patchers;
+ 
++	// PT_GNU_RELRO: made read-only once the image is relocated (link time
++	// address before the image is mapped, run time address after)
++	addr_t				relro_start;
++	size_t				relro_size;
++
+ 	// describes the text and data regions
+ 	uint32				num_regions;
+ 	elf_region_t		regions[1];
+diff --git a/src/servers/keystore/Jamfile b/src/servers/keystore/Jamfile
+index 4c026a89..2f78c19f 100644
+--- a/src/servers/keystore/Jamfile
++++ b/src/servers/keystore/Jamfile
+@@ -2,6 +2,7 @@ SubDir HAIKU_TOP src servers keystore ;
+ 
+ UsePrivateHeaders app ;
+ UsePrivateHeaders shared ;
++UsePrivateHeaders storage ;
+ 
+ Application keystore_server :
+ 	AppAccessRequestWindow.cpp
+diff --git a/src/servers/keystore/KeyStoreDatabase.h b/src/servers/keystore/KeyStoreDatabase.h
+new file mode 100644
+index 00000000..cef650f7
+--- /dev/null
++++ b/src/servers/keystore/KeyStoreDatabase.h
+@@ -0,0 +1,89 @@
++/*
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _KEY_STORE_DATABASE_H
++#define _KEY_STORE_DATABASE_H
++
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++
++namespace KeyStoreDatabase {
++
++
++static inline int
++OpenDirectory(int parent, const char* name, mode_t mode)
++{
++	if (mkdirat(parent, name, mode) != 0 && errno != EEXIST)
++		return -1;
++
++	return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++}
++
++
++// Check the opened object before changing anything. Reuse the same descriptor
++// for I/O so a concurrent rename cannot substitute another database.
++static inline bool
++MakePrivate(int fd, mode_t mode)
++{
++	struct stat info;
++	if (fstat(fd, &info) != 0)
++		return false;
++	if (info.st_uid != geteuid() || (mode == 0600
++			&& (!S_ISREG(info.st_mode) || info.st_nlink != 1))) {
++		errno = EPERM;
++		return false;
++	}
++
++	if ((info.st_mode & 07777) == mode)
++		return true;
++	if (fchmod(fd, mode) != 0 || fstat(fd, &info) != 0)
++		return false;
++	if ((info.st_mode & 07777) != mode) {
++		errno = EACCES;
++		return false;
++	}
++	return true;
++}
++
++
++static inline int
++Open(const char* settingsPath)
++{
++	int settings = open(settingsPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (settings < 0)
++		return -1;
++
++	int system = OpenDirectory(settings, "system", 0755);
++	close(settings);
++	if (system < 0)
++		return -1;
++
++	int directory = OpenDirectory(system, "keystore", 0700);
++	close(system);
++	if (directory < 0)
++		return -1;
++	if (!MakePrivate(directory, 0700)) {
++		close(directory);
++		return -1;
++	}
++
++	int database = openat(directory, "keystore_database",
++		O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
++	close(directory);
++	if (database < 0)
++		return -1;
++	if (!MakePrivate(database, 0600)) {
++		close(database);
++		return -1;
++	}
++
++	return database;
++}
++
++
++} // namespace KeyStoreDatabase
++
++#endif // _KEY_STORE_DATABASE_H
+diff --git a/src/servers/keystore/KeyStoreServer.cpp b/src/servers/keystore/KeyStoreServer.cpp
+index 31b32883..23f12db2 100644
+--- a/src/servers/keystore/KeyStoreServer.cpp
++++ b/src/servers/keystore/KeyStoreServer.cpp
+@@ -9,10 +9,10 @@
+ #include "AppAccessRequestWindow.h"
+ #include "KeyRequestWindow.h"
+ #include "Keyring.h"
++#include "KeyStoreDatabase.h"
+ 
+ #include <KeyStoreDefs.h>
+ 
+-#include <Directory.h>
+ #include <Entry.h>
+ #include <FindDirectory.h>
+ #include <Path.h>
+@@ -67,27 +67,26 @@ KeyStoreServer::KeyStoreServer()
+ 	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK)
+ 		return;
+ 
+-	BDirectory settingsDir(path.Path());
+-	path.Append("system");
+-	if (!settingsDir.Contains(path.Path()))
+-		settingsDir.CreateDirectory(path.Path(), NULL);
+-
+-	settingsDir.SetTo(path.Path());
+-	path.Append("keystore");
+-	if (!settingsDir.Contains(path.Path()))
+-		settingsDir.CreateDirectory(path.Path(), NULL);
+-
+-	settingsDir.SetTo(path.Path());
+-	path.Append("keystore_database");
+-
+-	fKeyStoreFile.SetTo(path.Path(), B_READ_WRITE
+-		| (settingsDir.Contains(path.Path()) ? 0 : B_CREATE_FILE));
++	int fd = KeyStoreDatabase::Open(path.Path());
++	if (fd < 0) {
++		perror("keystore_server: cannot open private key store");
++		return;
++	}
++	fKeyStoreFile.SetTo(fd, true);
+ 
+-	_ReadKeyStoreDatabase();
++	off_t size;
++	if (fKeyStoreFile.GetSize(&size) != B_OK)
++		return;
++	if (size == 0) {
++		if (_WriteKeyStoreDatabase() != B_OK)
++			return;
++	} else if (_ReadKeyStoreDatabase() != B_OK)
++		return;
+ 
+ 	if (fMasterKeyring == NULL) {
+ 		fMasterKeyring = new(std::nothrow) Keyring(kMasterKeyringName);
+-		fKeyrings.BinaryInsert(fMasterKeyring, &Keyring::Compare);
++		if (fMasterKeyring != NULL)
++			fKeyrings.BinaryInsert(fMasterKeyring, &Keyring::Compare);
+ 	}
+ }
+ 
+@@ -478,8 +477,7 @@ KeyStoreServer::_ReadKeyStoreDatabase()
+ 	status_t result = keystore.Unflatten(&fKeyStoreFile);
+ 	if (result != B_OK) {
+ 		printf("failed to read keystore database\n");
+-		_WriteKeyStoreDatabase();
+-			// Reinitializes the database.
++		// Preserve an unreadable database for recovery.
+ 		return result;
+ 	}
+ 
+@@ -794,6 +792,11 @@ main(int argc, char* argv[])
+ 	if (app == NULL)
+ 		return 1;
+ 
++	if (!app->IsReady()) {
++		delete app;
++		return 1;
++	}
++
+ 	app->Run();
+ 	delete app;
+ 	return 0;
+diff --git a/src/servers/keystore/KeyStoreServer.h b/src/servers/keystore/KeyStoreServer.h
+index 2820051a..6e934544 100644
+--- a/src/servers/keystore/KeyStoreServer.h
++++ b/src/servers/keystore/KeyStoreServer.h
+@@ -7,7 +7,7 @@
+ 
+ 
+ #include <Application.h>
+-#include <File.h>
++#include <FdIO.h>
+ #include <Key.h>
+ #include <ObjectList.h>
+ 
+@@ -23,6 +23,8 @@ public:
+ 									KeyStoreServer();
+ virtual								~KeyStoreServer();
+ 
++		bool						IsReady() const { return fMasterKeyring != NULL; }
++
+ virtual	void						MessageReceived(BMessage* message);
+ 
+ private:
+@@ -57,7 +59,7 @@ private:
+ 
+ 		Keyring*					fMasterKeyring;
+ 		KeyringList					fKeyrings;
+-		BFile						fKeyStoreFile;
++		BFdIO						fKeyStoreFile;
+ };
+ 
+ 
+diff --git a/src/system/boot/loader/elf.cpp b/src/system/boot/loader/elf.cpp
+index eba4ebec..346aa684 100644
+--- a/src/system/boot/loader/elf.cpp
++++ b/src/system/boot/loader/elf.cpp
+@@ -258,6 +258,8 @@ ELFLoader<Class>::Load(int fd, preloaded_image* _image)
+ 				continue;
+ 			case PT_INTERP:
+ 			case PT_PHDR:
++			case PT_STACK:
++			case PT_RELRO:
+ 			case PT_ARM_UNWIND:
+ 			case PT_RISCV_ATTRIBUTES:
+ 				// known but unused type
+diff --git a/src/system/glue/arch/arm/crti.S b/src/system/glue/arch/arm/crti.S
+index af9f5aac..8d17013e 100644
+--- a/src/system/glue/arch/arm/crti.S
++++ b/src/system/glue/arch/arm/crti.S
+@@ -31,3 +31,6 @@ FUNCTION(_init):
+ FUNCTION(_fini):
+ 	sub		sp, sp, #8
+ 	str		lr, [sp]
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/arm/crtn.S b/src/system/glue/arch/arm/crtn.S
+index 68556edc..b45bcd1c 100644
+--- a/src/system/glue/arch/arm/crtn.S
++++ b/src/system/glue/arch/arm/crtn.S
+@@ -21,3 +21,6 @@
+ 	add		sp, sp, #8
+ 	bx		lr
+ 
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/arm64/crti.S b/src/system/glue/arch/arm64/crti.S
+index b95f2d71..0bbf7e20 100644
+--- a/src/system/glue/arch/arm64/crti.S
++++ b/src/system/glue/arch/arm64/crti.S
+@@ -30,3 +30,6 @@ FUNCTION(_init):
+ FUNCTION(_fini):
+ 	sub		sp, sp, #16
+ 	str		lr, [sp]
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/arm64/crtn.S b/src/system/glue/arch/arm64/crtn.S
+index eb2822a2..4d91ea29 100644
+--- a/src/system/glue/arch/arm64/crtn.S
++++ b/src/system/glue/arch/arm64/crtn.S
+@@ -12,3 +12,6 @@
+ 	ldr		lr, [sp]
+ 	add		sp, sp, #16
+ 	ret
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/m68k/crti.S b/src/system/glue/arch/m68k/crti.S
+index f415ef49..73c9ea90 100644
+--- a/src/system/glue/arch/m68k/crti.S
++++ b/src/system/glue/arch/m68k/crti.S
+@@ -26,3 +26,6 @@ FUNCTION(_init):
+ .section .fini
+ FUNCTION(_fini):
+ 	// crtbegin.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/m68k/crtn.S b/src/system/glue/arch/m68k/crtn.S
+index 0a5519b7..d8d8c275 100644
+--- a/src/system/glue/arch/m68k/crtn.S
++++ b/src/system/glue/arch/m68k/crtn.S
+@@ -15,3 +15,6 @@
+ .section .fini
+ 	// the image ID and program args are still on the stack
+ 	rts
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/ppc/crti.S b/src/system/glue/arch/ppc/crti.S
+index f415ef49..73c9ea90 100644
+--- a/src/system/glue/arch/ppc/crti.S
++++ b/src/system/glue/arch/ppc/crti.S
+@@ -26,3 +26,6 @@ FUNCTION(_init):
+ .section .fini
+ FUNCTION(_fini):
+ 	// crtbegin.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/ppc/crtn.S b/src/system/glue/arch/ppc/crtn.S
+index 91aae447..c29d45a3 100644
+--- a/src/system/glue/arch/ppc/crtn.S
++++ b/src/system/glue/arch/ppc/crtn.S
+@@ -15,3 +15,6 @@
+ .section .fini
+ 	// the image ID and program args are still on the stack
+ 	blr
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/riscv64/crti.S b/src/system/glue/arch/riscv64/crti.S
+index a810498c..894d91c0 100644
+--- a/src/system/glue/arch/riscv64/crti.S
++++ b/src/system/glue/arch/riscv64/crti.S
+@@ -30,3 +30,6 @@ FUNCTION(_fini):
+ 	addi sp, sp, -16
+ 	sd   ra, 8(sp)
+ 	// crtend.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/riscv64/crtn.S b/src/system/glue/arch/riscv64/crtn.S
+index 572f60e1..e8ff7852 100644
+--- a/src/system/glue/arch/riscv64/crtn.S
++++ b/src/system/glue/arch/riscv64/crtn.S
+@@ -18,3 +18,6 @@
+ 	ld   ra, 8(sp)
+ 	addi sp, sp, 16
+ 	ret
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/sparc/crti.S b/src/system/glue/arch/sparc/crti.S
+index 5b907ede..18a4fb6f 100644
+--- a/src/system/glue/arch/sparc/crti.S
++++ b/src/system/glue/arch/sparc/crti.S
+@@ -27,3 +27,6 @@
+ .global _fini
+ .type _fini, #function
+ 	// crtend.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/sparc/crtn.S b/src/system/glue/arch/sparc/crtn.S
+index cb8bef1c..7ae8aa29 100644
+--- a/src/system/glue/arch/sparc/crtn.S
++++ b/src/system/glue/arch/sparc/crtn.S
+@@ -13,3 +13,6 @@
+ .section .init
+ 
+ .section .fini
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/x86/crti.S b/src/system/glue/arch/x86/crti.S
+index 40632622..77575d32 100644
+--- a/src/system/glue/arch/x86/crti.S
++++ b/src/system/glue/arch/x86/crti.S
+@@ -34,3 +34,6 @@ FUNCTION(_fini):
+ 	sub     $4,%esp		// Keep stack aligned
+ 	pushl	8(%ebp)
+ 	// crtend.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/x86/crtn.S b/src/system/glue/arch/x86/crtn.S
+index 793d0286..31416c62 100644
+--- a/src/system/glue/arch/x86/crtn.S
++++ b/src/system/glue/arch/x86/crtn.S
+@@ -19,3 +19,6 @@
+ 	movl	%ebp, %esp
+ 	popl	%ebp
+ 	ret
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/x86_64/crti.S b/src/system/glue/arch/x86_64/crti.S
+index dff0deed..c30109a6 100644
+--- a/src/system/glue/arch/x86_64/crti.S
++++ b/src/system/glue/arch/x86_64/crti.S
+@@ -42,3 +42,6 @@ FUNCTION(_fini):
+ 	sub		$0x8, %rsp
+ 
+ 	// crtend.o stuff comes here
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/glue/arch/x86_64/crtn.S b/src/system/glue/arch/x86_64/crtn.S
+index 5a4b4139..96f0bc8d 100644
+--- a/src/system/glue/arch/x86_64/crtn.S
++++ b/src/system/glue/arch/x86_64/crtn.S
+@@ -27,3 +27,6 @@
+ 	movq	%rbp, %rsp
+ 	pop		%rbp
+ 	ret
++
++/* The stack of a program linked with this object is not executable. */
++.section .note.GNU-stack, "", %progbits
+diff --git a/src/system/kernel/elf.cpp b/src/system/kernel/elf.cpp
+index 0bccc8a9..c2d2021e 100644
+--- a/src/system/kernel/elf.cpp
++++ b/src/system/kernel/elf.cpp
+@@ -2442,7 +2442,8 @@ load_kernel_add_on(const char *path)
+ 				continue;
+ 			case PT_PHDR:
+ 			case PT_STACK:
+-				// we don't use it
++			case PT_RELRO:
++				// we don't use it (kernel add-ons are linked without RELRO)
+ 				continue;
+ 			case PT_EH_FRAME:
+ 				// not implemented yet, but can be ignored
+diff --git a/src/system/libroot/os/stack_protector.cpp b/src/system/libroot/os/stack_protector.cpp
+index c8a26c10..e3772371 100644
+--- a/src/system/libroot/os/stack_protector.cpp
++++ b/src/system/libroot/os/stack_protector.cpp
+@@ -24,7 +24,14 @@ __init_stack_protector()
+ 		return;
+ 
+ 	int status = getentropy(&__stack_chk_guard, sizeof(__stack_chk_guard));
+-	if (status != 0) {
++	if (status == 0) {
++		// As glibc does: the first byte in memory is zero, so that a string
++		// function that overflows into the canary cannot read it out or
++		// write it back.
++		((unsigned char*)&__stack_chk_guard)[0] = 0;
++		if (__stack_chk_guard == 0)
++			__stack_chk_guard = 0xff00;
++	} else {
+ 		unsigned char* p = (unsigned char *)&__stack_chk_guard;
+ 		p[0] = 0;
+ 		p[1] = 0;
+diff --git a/src/system/libroot/posix/Jamfile b/src/system/libroot/posix/Jamfile
+index 8749bbdf..af1f7487 100644
+--- a/src/system/libroot/posix/Jamfile
++++ b/src/system/libroot/posix/Jamfile
+@@ -34,6 +34,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+ 			dirent.cpp
+ 			errno.c
+ 			fcntl.cpp
++			fortify.c
+ 			glob.c
+ 			inttypes.c
+ 			math.c
+diff --git a/src/system/libroot/posix/fortify.c b/src/system/libroot/posix/fortify.c
+new file mode 100644
+index 00000000..b4bdffc3
+--- /dev/null
++++ b/src/system/libroot/posix/fortify.c
+@@ -0,0 +1,290 @@
++/*
++ * Copyright 2026, Haiku, Inc. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	The checking functions programs built with _FORTIFY_SOURCE call
++	(headers/posix/fortify): each gets the size of the destination buffer as
++	the compiler knows it and ends the program instead of writing past it.
++	The names, arguments and checks are glibc's, so that objects built against
++	either library agree.
++*/
++
++
++#include <limits.h>
++#include <signal.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++
++void __chk_fail(void) __attribute__((__noreturn__));
++
++void* __memcpy_chk(void* dest, const void* source, size_t length,
++	size_t destSize);
++void* __mempcpy_chk(void* dest, const void* source, size_t length,
++	size_t destSize);
++void* __memmove_chk(void* dest, const void* source, size_t length,
++	size_t destSize);
++void* __memset_chk(void* dest, int value, size_t length, size_t destSize);
++char* __strcpy_chk(char* dest, const char* source, size_t destSize);
++char* __stpcpy_chk(char* dest, const char* source, size_t destSize);
++char* __strncpy_chk(char* dest, const char* source, size_t length,
++	size_t destSize);
++char* __stpncpy_chk(char* dest, const char* source, size_t length,
++	size_t destSize);
++char* __strcat_chk(char* dest, const char* source, size_t destSize);
++char* __strncat_chk(char* dest, const char* source, size_t length,
++	size_t destSize);
++int __sprintf_chk(char* string, int flag, size_t stringSize,
++	const char* format, ...);
++int __snprintf_chk(char* string, size_t size, int flag, size_t stringSize,
++	const char* format, ...);
++int __vsprintf_chk(char* string, int flag, size_t stringSize,
++	const char* format, va_list ap);
++int __vsnprintf_chk(char* string, size_t size, int flag, size_t stringSize,
++	const char* format, va_list ap);
++char* __fgets_chk(char* string, size_t stringSize, int stringLength,
++	FILE* stream);
++ssize_t __read_chk(int fd, void* buffer, size_t count, size_t bufferSize);
++ssize_t __pread_chk(int fd, void* buffer, size_t count, off_t pos,
++	size_t bufferSize);
++ssize_t __readlink_chk(const char* path, char* buffer, size_t bufferSize,
++	size_t realBufferSize);
++char* __getcwd_chk(char* buffer, size_t size, size_t bufferSize);
++char* __realpath_chk(const char* path, char* resolved, size_t resolvedSize);
++
++
++void
++__chk_fail(void)
++{
++	static const char kMessage[] = "*** buffer overflow detected ***: "
++		"terminated\n";
++	sigset_t mask;
++
++	write(STDERR_FILENO, kMessage, sizeof(kMessage) - 1);
++
++	// as __stack_chk_fail(): nothing but the abort shall run
++	sigfillset(&mask);
++	sigdelset(&mask, SIGABRT);
++	sigprocmask(SIG_BLOCK, &mask, NULL);
++
++	abort();
++}
++
++
++void*
++__memcpy_chk(void* dest, const void* source, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return memcpy(dest, source, length);
++}
++
++
++void*
++__mempcpy_chk(void* dest, const void* source, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return (char*)memcpy(dest, source, length) + length;
++}
++
++
++void*
++__memmove_chk(void* dest, const void* source, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return memmove(dest, source, length);
++}
++
++
++void*
++__memset_chk(void* dest, int value, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return memset(dest, value, length);
++}
++
++
++char*
++__strcpy_chk(char* dest, const char* source, size_t destSize)
++{
++	size_t length = strlen(source);
++	if (length >= destSize)
++		__chk_fail();
++	return memcpy(dest, source, length + 1);
++}
++
++
++char*
++__stpcpy_chk(char* dest, const char* source, size_t destSize)
++{
++	size_t length = strlen(source);
++	if (length >= destSize)
++		__chk_fail();
++	memcpy(dest, source, length + 1);
++	return dest + length;
++}
++
++
++char*
++__strncpy_chk(char* dest, const char* source, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return strncpy(dest, source, length);
++}
++
++
++char*
++__stpncpy_chk(char* dest, const char* source, size_t length, size_t destSize)
++{
++	if (length > destSize)
++		__chk_fail();
++	return stpncpy(dest, source, length);
++}
++
++
++char*
++__strcat_chk(char* dest, const char* source, size_t destSize)
++{
++	size_t destLength = strnlen(dest, destSize);
++	size_t sourceLength = strlen(source);
++	if (destLength == destSize || sourceLength >= destSize - destLength)
++		__chk_fail();
++	memcpy(dest + destLength, source, sourceLength + 1);
++	return dest;
++}
++
++
++char*
++__strncat_chk(char* dest, const char* source, size_t length, size_t destSize)
++{
++	size_t destLength = strnlen(dest, destSize);
++	size_t sourceLength = strnlen(source, length);
++	if (destLength == destSize || sourceLength >= destSize - destLength)
++		__chk_fail();
++	memcpy(dest + destLength, source, sourceLength);
++	dest[destLength + sourceLength] = '\0';
++	return dest;
++}
++
++
++int
++__vsprintf_chk(char* string, int flag, size_t stringSize, const char* format,
++	va_list ap)
++{
++	int length;
++
++	(void)flag;
++	if (stringSize == 0)
++		__chk_fail();
++	if (stringSize > INT_MAX)
++		return vsprintf(string, format, ap);
++
++	// writes at most stringSize bytes; a longer result would have overflowed
++	length = vsnprintf(string, stringSize, format, ap);
++	if (length >= 0 && (size_t)length >= stringSize)
++		__chk_fail();
++	return length;
++}
++
++
++int
++__sprintf_chk(char* string, int flag, size_t stringSize, const char* format,
++	...)
++{
++	va_list ap;
++	int length;
++
++	va_start(ap, format);
++	length = __vsprintf_chk(string, flag, stringSize, format, ap);
++	va_end(ap);
++	return length;
++}
++
++
++int
++__vsnprintf_chk(char* string, size_t size, int flag, size_t stringSize,
++	const char* format, va_list ap)
++{
++	(void)flag;
++	if (size > stringSize)
++		__chk_fail();
++	return vsnprintf(string, size, format, ap);
++}
++
++
++int
++__snprintf_chk(char* string, size_t size, int flag, size_t stringSize,
++	const char* format, ...)
++{
++	va_list ap;
++	int length;
++
++	va_start(ap, format);
++	length = __vsnprintf_chk(string, size, flag, stringSize, format, ap);
++	va_end(ap);
++	return length;
++}
++
++
++char*
++__fgets_chk(char* string, size_t stringSize, int stringLength, FILE* stream)
++{
++	if (stringLength > 0 && (size_t)stringLength > stringSize)
++		__chk_fail();
++	return fgets(string, stringLength, stream);
++}
++
++
++ssize_t
++__read_chk(int fd, void* buffer, size_t count, size_t bufferSize)
++{
++	if (count > bufferSize)
++		__chk_fail();
++	return read(fd, buffer, count);
++}
++
++
++ssize_t
++__pread_chk(int fd, void* buffer, size_t count, off_t pos, size_t bufferSize)
++{
++	if (count > bufferSize)
++		__chk_fail();
++	return pread(fd, buffer, count, pos);
++}
++
++
++ssize_t
++__readlink_chk(const char* path, char* buffer, size_t bufferSize,
++	size_t realBufferSize)
++{
++	if (bufferSize > realBufferSize)
++		__chk_fail();
++	return readlink(path, buffer, bufferSize);
++}
++
++
++char*
++__getcwd_chk(char* buffer, size_t size, size_t bufferSize)
++{
++	if (size > bufferSize)
++		__chk_fail();
++	return getcwd(buffer, size);
++}
++
++
++char*
++__realpath_chk(const char* path, char* resolved, size_t resolvedSize)
++{
++	if (resolvedSize < PATH_MAX)
++		__chk_fail();
++	return realpath(path, resolved);
++}
+diff --git a/src/system/libroot/stubbed/libroot_stubs.c b/src/system/libroot/stubbed/libroot_stubs.c
+index e1811dcd..8207dc8f 100644
+--- a/src/system/libroot/stubbed/libroot_stubs.c
++++ b/src/system/libroot/stubbed/libroot_stubs.c
+@@ -595,6 +595,7 @@ void __ccoshl() {}
+ void __cexp() {}
+ void __cexpf() {}
+ void __cexpl() {}
++void __chk_fail() {}
+ void __clock() {}
+ void __clock_beos() {}
+ void __clog() {}
+@@ -653,6 +654,7 @@ void __fcloseall() {}
+ void __fe_dfl_env() {}
+ void __fedisableexcept() {}
+ void __feenableexcept() {}
++void __fgets_chk() {}
+ void __find_directory() {}
+ void __find_directory_alpha4() {}
+ void __find_path() {}
+@@ -704,6 +706,7 @@ void __get_secondary_architectures() {}
+ void __get_system_info() {}
+ void __get_system_time_offset() {}
+ void __getc_unlocked() {}
++void __getcwd_chk() {}
+ void __getdelim() {}
+ void __getenv_reentrant() {}
+ void __getline() {}
+@@ -753,7 +756,11 @@ void __mbsnrtowcs() {}
+ void __mbsrtowcs() {}
+ void __mbstowcs() {}
+ void __mbtowc() {}
++void __memcpy_chk() {}
++void __memmove_chk() {}
++void __mempcpy_chk() {}
+ void __memrchr() {}
++void __memset_chk() {}
+ void __mktime_fallback() {}
+ void __mpn_add() {}
+ void __mpn_add_1() {}
+@@ -800,6 +807,7 @@ void __parse_one_specmb() {}
+ void __parse_one_specwc() {}
+ void __posix_locale_t() {}
+ void __ppoll() {}
++void __pread_chk() {}
+ void __printf_fp() {}
+ void __printf_fphex() {}
+ void __printf_size() {}
+@@ -816,6 +824,9 @@ void __pthread_set_default_priority() {}
+ void __pthread_sigmask() {}
+ void __pthread_sigmask_beos() {}
+ void __random_r() {}
++void __read_chk() {}
++void __readlink_chk() {}
++void __realpath_chk() {}
+ void __recursive_lock_destroy() {}
+ void __recursive_lock_get_recursion() {}
+ void __recursive_lock_init() {}
+@@ -879,12 +890,20 @@ void __sigsuspend_beos() {}
+ void __sigwait() {}
+ void __sigwait_beos() {}
+ void __snprintf() {}
++void __snprintf_chk() {}
++void __sprintf_chk() {}
+ void __srand48_r() {}
+ void __srandom_r() {}
+ void __stack_chk_fail() {}
+ void __stack_chk_fail_local() {}
+ void __start_watching_system() {}
+ void __stop_watching_system() {}
++void __stpcpy_chk() {}
++void __stpncpy_chk() {}
++void __strcat_chk() {}
++void __strcpy_chk() {}
++void __strncat_chk() {}
++void __strncpy_chk() {}
+ void __strtod_internal() {}
+ void __strtof_internal() {}
+ void __strtol_internal() {}
+@@ -915,6 +934,8 @@ void __vfwprintf() {}
+ void __vfwscanf() {}
+ void __vprintf() {}
+ void __vsnprintf() {}
++void __vsnprintf_chk() {}
++void __vsprintf_chk() {}
+ void __vsscanf() {}
+ void __vswprintf() {}
+ void __vswscanf() {}
+diff --git a/src/system/libroot/stubbed/libroot_stubs_legacy.c b/src/system/libroot/stubbed/libroot_stubs_legacy.c
+index 05d6eabb..bcbc6216 100644
+--- a/src/system/libroot/stubbed/libroot_stubs_legacy.c
++++ b/src/system/libroot/stubbed/libroot_stubs_legacy.c
+@@ -447,6 +447,7 @@ void __cexp() {}
+ void __cexpf() {}
+ void __cexpl() {}
+ void __check_eh_spec() {}
++void __chk_fail() {}
+ void __clear_cache() {}
+ void __clock() {}
+ void __clock_beos() {}
+@@ -505,6 +506,7 @@ void __fe_dfl_env() {}
+ void __fedisableexcept() {}
+ void __feenableexcept() {}
+ void __ffsdi2() {}
++void __fgets_chk() {}
+ void __final_insertion_sort__H1ZPQ217EnvironmentFilter5Entry_X01X01_v() {}
+ void __find_directory() {}
+ void __find_directory_alpha4() {}
+@@ -575,6 +577,7 @@ void __get_secondary_architectures() {}
+ void __get_system_info() {}
+ void __get_system_time_offset() {}
+ void __getc_unlocked() {}
++void __getcwd_chk() {}
+ void __getdelim() {}
+ void __getenv_reentrant() {}
+ void __getline() {}
+@@ -628,7 +631,11 @@ void __mbsnrtowcs() {}
+ void __mbsrtowcs() {}
+ void __mbstowcs() {}
+ void __mbtowc() {}
++void __memcpy_chk() {}
++void __memmove_chk() {}
++void __mempcpy_chk() {}
+ void __memrchr() {}
++void __memset_chk() {}
+ void __mktime_fallback() {}
+ void __moddi3() {}
+ void __month_to_secs() {}
+@@ -683,6 +690,7 @@ void __parse_one_specwc() {}
+ void __partial_sort__H2ZPQ217EnvironmentFilter5EntryZQ217EnvironmentFilter5Entry_X01X01X01PX11_v() {}
+ void __posix_locale_t() {}
+ void __ppoll() {}
++void __pread_chk() {}
+ void __printf_fp() {}
+ void __printf_fphex() {}
+ void __printf_size() {}
+@@ -702,6 +710,9 @@ void __pthread_sigmask_beos() {}
+ void __pure_virtual() {}
+ void __push_heap__H3ZPQ217EnvironmentFilter5EntryZlZQ217EnvironmentFilter5Entry_X01X11X11X21_v() {}
+ void __random_r() {}
++void __read_chk() {}
++void __readlink_chk() {}
++void __realpath_chk() {}
+ void __recursive_lock_destroy() {}
+ void __recursive_lock_get_recursion() {}
+ void __recursive_lock_init() {}
+@@ -782,14 +793,22 @@ void __sigwait_beos() {}
+ void __sjpopnthrow() {}
+ void __sjthrow() {}
+ void __snprintf() {}
++void __snprintf_chk() {}
++void __sprintf_chk() {}
+ void __srand48_r() {}
+ void __srandom_r() {}
+ void __stack_chk_fail() {}
+ void __start_cp_handler() {}
+ void __start_watching_system() {}
+ void __stop_watching_system() {}
++void __stpcpy_chk() {}
++void __stpncpy_chk() {}
++void __strcat_chk() {}
++void __strcpy_chk() {}
+ void __strftime_fmt_1() {}
+ void __strftime_l() {}
++void __strncat_chk() {}
++void __strncpy_chk() {}
+ void __strtod_internal() {}
+ void __strtof_internal() {}
+ void __strtol_internal() {}
+@@ -875,6 +894,8 @@ void __vn__FUlPv() {}
+ void __vn__FUlRC9nothrow_t() {}
+ void __vprintf() {}
+ void __vsnprintf() {}
++void __vsnprintf_chk() {}
++void __vsprintf_chk() {}
+ void __vsscanf() {}
+ void __vswprintf() {}
+ void __vswscanf() {}
+diff --git a/src/system/runtime_loader/elf_load_image.cpp b/src/system/runtime_loader/elf_load_image.cpp
+index 09b5a59c..f65d3c7e 100644
+--- a/src/system/runtime_loader/elf_load_image.cpp
++++ b/src/system/runtime_loader/elf_load_image.cpp
+@@ -76,11 +76,13 @@ count_regions(const char* imagePath, char const* buff, int phnum, int phentsize)
+ 				// we don't use it
+ 				break;
+ 			case PT_EH_FRAME:
+-			case PT_RELRO:
+ 				// not implemented yet, but can be ignored
+ 				break;
++			case PT_RELRO:
++				// handled in parse_program_headers()
++				break;
+ 			case PT_STACK:
+-				// we don't use it
++				// we don't use it: stacks are never executable
+ 				break;
+ 			case PT_TLS:
+ 				// will be handled at some other place
+@@ -189,11 +191,16 @@ parse_program_headers(image_t* image, char* buff, int phnum, int phentsize)
+ 				// we don't use it
+ 				break;
+ 			case PT_EH_FRAME:
+-			case PT_RELRO:
+ 				// not implemented yet, but can be ignored
+ 				break;
++			case PT_RELRO:
++				// read-only after relocation (remap_images())
++				image->relro_start = pheader->p_vaddr;
++				image->relro_size = pheader->p_memsz;
++				break;
+ 			case PT_STACK:
+-				// we don't use it
++				// We don't use it: thread stacks are never executable,
++				// whether or not the image asks for PF_X.
+ 				break;
+ 			case PT_TLS:
+ 				image->dso_tls_id
+diff --git a/src/system/runtime_loader/images.cpp b/src/system/runtime_loader/images.cpp
+index 2172f85a..fb94b758 100644
+--- a/src/system/runtime_loader/images.cpp
++++ b/src/system/runtime_loader/images.cpp
+@@ -425,6 +425,8 @@ map_image(int fd, char const* path, image_t* image, bool fixed)
+ 
+ 	if (image->dynamic_ptr != 0)
+ 		image->dynamic_ptr += image->regions[0].delta;
++	if (image->relro_size != 0)
++		image->relro_start += image->regions[0].delta;
+ 
+ 	return B_OK;
+ }
+@@ -441,6 +443,27 @@ unmap_image(image_t* image)
+ }
+ 
+ 
++/*!	The page aligned part of the PT_GNU_RELRO range of \a image, as glibc
++	protects it: whole pages from the page the range starts in up to the page
++	it ends in, that one excluded. The linker pads the range to end at a page
++	boundary; data that shares the range's last page stays writable.
++*/
++static bool
++get_relro_range(image_t* image, addr_t& _start, addr_t& _end)
++{
++	if (image->relro_size == 0)
++		return false;
++#ifdef __HAIKU_BEOS_COMPATIBLE
++	if (image->abi < B_HAIKU_ABI_GCC_2_HAIKU)
++		return false;
++#endif
++
++	_start = PAGE_BASE(image->relro_start);
++	_end = PAGE_BASE(image->relro_start + image->relro_size);
++	return _end > _start;
++}
++
++
+ /*!	This function will change the protection of all segments to what they're
+ 	supposed to be.
+ 
+@@ -473,10 +496,47 @@ remap_images()
+ 			}
+ 
+ 			status_t result = _kern_set_area_protection(region.id, protection);
+-			if (result == B_OK)
++			if (result == B_OK) {
+ 				region.flags |= RFLAG_REMAPPED;
++				// (again, should this region have failed before)
++				image->flags &= ~RFLAG_RELRO_PROTECTED;
++			}
+ 		}
+ 	}
++
++	// Make the PT_GNU_RELRO range of every relocated image read-only. This
++	// comes after the area protections above: changing an area's protection
++	// drops the protections of its single pages.
++	for (image_t* image = sLoadedImages.head; image != NULL;
++			image = image->next) {
++		if ((image->flags & RFLAG_RELRO_PROTECTED) != 0)
++			continue;
++		image->flags |= RFLAG_RELRO_PROTECTED;
++
++		addr_t start, end;
++		if (!get_relro_range(image, start, end))
++			continue;
++
++		status_t result = _kern_set_memory_protection((void*)start,
++			end - start, B_READ_AREA);
++		if (result != B_OK) {
++			FATAL("%s: could not make the RELRO range %#" B_PRIxADDR
++				" - %#" B_PRIxADDR " read-only: %s\n", image->path, start,
++				end, strerror(result));
++		}
++	}
++}
++
++
++/*!	Whether \a address (a run time address) of \a image is in the part of its
++	PT_GNU_RELRO range that remap_images() makes read-only.
++*/
++bool
++image_relro_contains(image_t* image, addr_t address)
++{
++	addr_t start, end;
++	return get_relro_range(image, start, end) && address >= start
++		&& address < end;
+ }
+ 
+ 
+diff --git a/src/system/runtime_loader/images.h b/src/system/runtime_loader/images.h
+index bf50803d..0238fc42 100644
+--- a/src/system/runtime_loader/images.h
++++ b/src/system/runtime_loader/images.h
+@@ -29,8 +29,10 @@ enum {
+ 	RFLAG_REMAPPED				= 0x8000,
+ 
+ 	RFLAG_VISITED				= 0x10000,
+-	RFLAG_USE_FOR_RESOLVING		= 0x20000
++	RFLAG_USE_FOR_RESOLVING		= 0x20000,
+ 		// temporarily set in the symbol resolution code
++	RFLAG_RELRO_PROTECTED		= 0x40000
++		// PT_GNU_RELRO made read-only (or nothing to protect)
+ };
+ 
+ 
+@@ -54,6 +56,7 @@ void		put_image(image_t* image);
+ status_t	map_image(int fd, char const* path, image_t* image, bool fixed);
+ void		unmap_image(image_t* image);
+ void		remap_images();
++bool		image_relro_contains(image_t* image, addr_t address);
+ 
+ void		register_image(image_t* image, int fd, const char* path);
+ status_t	update_image_ids();
+diff --git a/src/system/runtime_loader/runtime_loader.cpp b/src/system/runtime_loader/runtime_loader.cpp
+index fe0e9727..fccdb814 100644
+--- a/src/system/runtime_loader/runtime_loader.cpp
++++ b/src/system/runtime_loader/runtime_loader.cpp
+@@ -181,14 +181,15 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+ 	if (dirLength > 0) {
+ 		char *buffer = path;
+ 		size_t subDirLen = 0;
++		size_t remaining = pathLength;
+ 
+ 		if (programPath == NULL)
+ 			programPath = gProgramArgs->program_path;
+ 
+ 		if (replace_executable_path_placeholder(dir, dirLength, "%A", 2,
+-				programPath, buffer, pathLength, status)
++				programPath, buffer, remaining, status)
+ 			|| replace_executable_path_placeholder(dir, dirLength, "$ORIGIN", 7,
+-				requestingObjectPath, buffer, pathLength, status)) {
++				requestingObjectPath, buffer, remaining, status)) {
+ 			if (status != B_OK)
+ 				return status;
+ 		} else if (abiSpecificSubDir != NULL) {
+@@ -208,7 +209,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+ 			}
+ 		}
+ 
+-		if (dirLength + 1 + subDirLen + nameLength >= pathLength)
++		if (dirLength + 1 + subDirLen + nameLength >= remaining)
+ 			return B_NAME_TOO_LONG;
+ 
+ 		memcpy(buffer, dir, dirLength);
+@@ -222,7 +223,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+ 		if (nameLength >= pathLength)
+ 			return B_NAME_TOO_LONG;
+ 
+-		strcpy(path + dirLength + 1, name);
++		strcpy(path, name);
+ 	}
+ 
+ 	TRACE(("runtime_loader: try_open_container(): %s\n", path));
+@@ -235,21 +236,21 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+ 
+ 	if (S_ISLNK(stat.st_mode)) {
+ 		char buffer[PATH_MAX];
+-		size_t length = PATH_MAX - 1;
+-		char *lastSlash;
++		size_t length = sizeof(buffer);
+ 
+ 		// it's a link, indeed
+ 		status = _kern_read_link(AT_FDCWD, path, buffer, &length);
+ 		if (status < B_OK)
+ 			return status;
+-		buffer[length] = '\0';
+-
+-		lastSlash = strrchr(path, '/');
+-		if (buffer[0] != '/' && lastSlash != NULL) {
+-			// relative path
+-			strlcpy(lastSlash + 1, buffer, lastSlash + 1 - path + pathLength);
+-		} else
+-			strlcpy(path, buffer, pathLength);
++		char* destination = path;
++		char* lastSlash = strrchr(path, '/');
++		if (length > 0 && buffer[0] != '/' && lastSlash != NULL)
++			destination = lastSlash + 1;
++
++		if (length >= pathLength - (destination - path) || length > sizeof(buffer))
++			return B_NAME_TOO_LONG;
++		memcpy(destination, buffer, length);
++		destination[length] = '\0';
+ 	}
+ 
+ 	return _kern_open(AT_FDCWD, path, O_RDONLY, 0);

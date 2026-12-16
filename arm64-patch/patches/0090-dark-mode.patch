@@ -1,0 +1,1739 @@
+From: RENKU arm64
+Subject: [PATCH] Dark mode: a light and a dark appearance, switched in Screen
+
+From air/OS (https://github.com/airos-works/haiku), commit ee481831a8
+"Dark mode: a light and a dark appearance, switched in Screen", MIT
+License, Copyright 2026 air/OS. No later air/OS commit fixes it.
+
+app_server keeps a dark-mode flag (in the shared read-only memory) and
+the other appearance's palette in its appearance settings ("dark mode",
+"inactive color<n>"); switching makes the other palette current through
+the usual B_COLORS_UPDATED path, which now also carries the colors it
+replaces ("be:previous colors"). ui_dark_mode() and set_ui_dark_mode()
+in InterfaceDefs.h; the dark palette is air/OS's. HaikuControlLook and
+the default decorator lighten dark colors a quarter as far. Appearance's
+Colors tab takes the current appearance's defaults and reloads on a
+switch, and skips the spare slot past B_FAILURE_COLOR.
+
+Adapted here:
+- ui_is_dark() stays as it was (what the colors look like, for artwork);
+  ui_dark_mode() is the appearance chosen. Both are documented together.
+- No device_scale field in server_read_only_memory here; only dark_mode
+  is added. AS_SET_DARK_MODE goes last in the sequential codes.
+- Screen preferences: the check box sits under "UI scale" in this
+  tree's controls box (air/OS has a different, display-layout window);
+  Revert puts the original appearance back, and the box follows a switch
+  made elsewhere.
+- screenmode: --dark-mode on|off (or =on, yes/no, 1/0) switches and waits
+  up to 2 s for app_server to confirm, exit 1 if it did not; --dark-mode
+  alone prints "on" or "off". For the Mac host, over SSH, no GUI needed.
+- Deskbar's logo part is left out: Deskbar here already swaps its icon
+  on B_COLORS_UPDATED. BTextView keeps its own UI-text-color handling;
+  air/OS's previous-colors recoloring is added for text in the other
+  system text colors.
+- HaikuControlLook: every tint_color() goes through _Tint(), as in
+  air/OS, applied to this tree's version of the file.
+---
+diff --git a/headers/os/interface/InterfaceDefs.h b/headers/os/interface/InterfaceDefs.h
+index a3611b0d..fc05001e 100644
+--- a/headers/os/interface/InterfaceDefs.h
++++ b/headers/os/interface/InterfaceDefs.h
+@@ -539,6 +539,14 @@ ui_is_dark()
+ 		> ui_color(B_PANEL_BACKGROUND_COLOR).Brightness();
+ }
+ 
++// Light or dark appearance. Each has its own palette of UI colors, chosen in
++// Screen preferences or with "screenmode --dark-mode on|off"; switching makes
++// the other palette current, and applications get B_COLORS_UPDATED as for any
++// change of colors. ui_dark_mode() is the appearance chosen, ui_is_dark()
++// what the current colors look like: for artwork, use ui_is_dark().
++bool			ui_dark_mode();
++void			set_ui_dark_mode(bool dark);
++
+ 
+ extern "C" status_t _init_interface_kit_();
+ 	// for convenience, should be removed including the friend declarations
+diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
+index 91aa3161..5f654cbd 100644
+--- a/headers/private/app/ServerProtocol.h
++++ b/headers/private/app/ServerProtocol.h
+@@ -402,6 +402,10 @@ enum {
+ 	AS_SET_COMPOSITED_GLASS_OPACITY,
+ 	AS_GET_COMPOSITED_GLASS_OPACITY,
+ 
++	// Light or dark appearance: switches between the light and the dark
++	// palette of UI colors, see set_ui_dark_mode()
++	AS_SET_DARK_MODE,
++
+ 	AS_LAST_CODE
+ };
+ 
+diff --git a/headers/private/app/ServerReadOnlyMemory.h b/headers/private/app/ServerReadOnlyMemory.h
+index 7170b14d..d8df0b03 100644
+--- a/headers/private/app/ServerReadOnlyMemory.h
++++ b/headers/private/app/ServerReadOnlyMemory.h
+@@ -23,6 +23,8 @@ static const int32 kColorWhichCount = kColorWhichLastContinuous + 3;
+ struct server_read_only_memory {
+ 	color_map	colormap;
+ 	rgb_color	colors[kColorWhichCount];
++	bool		dark_mode;
++		// the dark palette is in use, see ui_dark_mode()
+ };
+ 
+ 
+diff --git a/src/apps/stylededit/StatusView.cpp b/src/apps/stylededit/StatusView.cpp
+index e6daeab4..cd68b521 100644
+--- a/src/apps/stylededit/StatusView.cpp
++++ b/src/apps/stylededit/StatusView.cpp
+@@ -75,15 +75,23 @@ StatusView::AttachedToWindow()
+ 	BScrollBar* scrollBar = fScrollView->ScrollBar(B_HORIZONTAL);
+ 	MoveTo(0., scrollBar->Frame().top);
+ 
++	// the parent's color, following it when it is a UI color (switching to
++	// the dark appearance)
+ 	rgb_color color = B_TRANSPARENT_COLOR;
++	float tint = B_NO_TINT;
++	color_which which = B_NO_COLOR;
+ 	BView* parent = Parent();
+-	if (parent != NULL)
++	if (parent != NULL) {
++		which = parent->ViewUIColor(&tint);
+ 		color = parent->ViewColor();
++	}
+ 
+-	if (color == B_TRANSPARENT_COLOR)
+-		color = ui_color(B_PANEL_BACKGROUND_COLOR);
+-
+-	SetViewColor(color);
++	if (which != B_NO_COLOR)
++		SetViewUIColor(which, tint);
++	else if (color == B_TRANSPARENT_COLOR)
++		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++	else
++		SetViewColor(color);
+ 
+ 	ResizeToPreferred();
+ }
+diff --git a/src/bin/screenmode/screenmode.cpp b/src/bin/screenmode/screenmode.cpp
+index 197b3ce2..3a09b774 100644
+--- a/src/bin/screenmode/screenmode.cpp
++++ b/src/bin/screenmode/screenmode.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include <Alert.h>
+ #include <Application.h>
++#include <InterfaceDefs.h>
+ #include <Screen.h>
+ 
+ #include <PrivateScreen.h>
+@@ -31,6 +32,7 @@ static struct option const kLongOptions[] = {
+ 	{"get-brightness", no_argument, 0, 'B'},
+ 	{"rotate", required_argument, 0, 'r'},
+ 	{"get-rotation", no_argument, 0, 'R'},
++	{"dark-mode", optional_argument, 0, 'd'},
+ 	{NULL}
+ };
+ 
+@@ -87,6 +89,21 @@ print_mode(const display_mode& displayMode, const screen_mode& mode)
+ }
+ 
+ 
++/*!	Parses on|off (or yes|no, 1|0) into 1 or 0, and anything else into -1.
++*/
++static int
++parse_on_off(const char* value)
++{
++	if (!strcasecmp(value, "on") || !strcasecmp(value, "yes")
++		|| !strcmp(value, "1"))
++		return 1;
++	if (!strcasecmp(value, "off") || !strcasecmp(value, "no")
++		|| !strcmp(value, "0"))
++		return 0;
++	return -1;
++}
++
++
+ static void
+ usage(int status)
+ {
+@@ -109,6 +126,9 @@ usage(int status)
+ 		"  -r  --rotate degrees\tturn the screen by 0, 90, 180 or 270 degrees\n"
+ 		"\t\t\tclockwise, and keep it that way.\n"
+ 		"  -R  --get-rotation\tprint the current rotation to stdout.\n"
++		"      --dark-mode on|off\twindows, menus and controls in dark colors\n"
++		"\t\t\tor in light ones. Without on|off, prints \"on\" or\n"
++		"\t\t\t\"off\" to stdout.\n"
+ 		"  -m  --modeline\taccept and print X-style modeline modes:\n"
+ 		"\t\t\t  <pclk> <h-display> <h-sync-start> <h-sync-end> <h-total>\n"
+ 		"\t\t\t  <v-disp> <v-sync-start> <v-sync-end> <v-total> [flags] "
+@@ -131,6 +151,8 @@ main(int argc, char** argv)
+ 	bool getBrightness = false;
+ 	bool getRotation = false;
+ 	int rotation = -1;
++	bool getDarkMode = false;
++	int darkMode = -1;
+ 	bool confirm = true;
+ 	int width = -1;
+ 	int height = -1;
+@@ -179,6 +201,21 @@ main(int argc, char** argv)
+ 			case 'R':
+ 				getRotation = true;
+ 				break;
++			case 'd':
++			{
++				// "--dark-mode=on" or "--dark-mode on"; without a value, the
++				// current state is printed
++				const char* value = optarg;
++				if (value == NULL && optind < argc
++					&& parse_on_off(argv[optind]) >= 0) {
++					value = argv[optind++];
++				}
++				if (value == NULL)
++					getDarkMode = true;
++				else if ((darkMode = parse_on_off(value)) < 0)
++					usage(1);
++				break;
++			}
+ 			case 'h':
+ 				usage(0);
+ 				break;
+@@ -285,6 +322,29 @@ main(int argc, char** argv)
+ 		screen.SetBrightness(brightness);
+ 	}
+ 
++	if (darkMode >= 0 || getDarkMode) {
++		if (darkMode >= 0 && ui_dark_mode() != (darkMode == 1)) {
++			set_ui_dark_mode(darkMode == 1);
++
++			// app_server switches asynchronously; wait until it shows in
++			// the shared flag, so that the caller can rely on the new state
++			bigtime_t end = system_time() + 2000000LL;
++			while (ui_dark_mode() != (darkMode == 1) && system_time() < end)
++				snooze(10000);
++			if (ui_dark_mode() != (darkMode == 1)) {
++				fprintf(stderr, "%s: Could not turn dark mode %s\n",
++					kProgramName, darkMode == 1 ? "on" : "off");
++				return 1;
++			}
++		}
++		if (getDarkMode)
++			printf("%s\n", ui_dark_mode() ? "on" : "off");
++		if (!setMode && !listModes && !getBrightness && rotation < 0
++			&& !getRotation) {
++			return 0;
++		}
++	}
++
+ 	if (rotation >= 0 || getRotation) {
+ 		BPrivate::BPrivateScreen* screen
+ 			= BPrivate::BPrivateScreen::Get(B_MAIN_SCREEN_ID.id);
+diff --git a/src/kits/interface/HaikuControlLook.cpp b/src/kits/interface/HaikuControlLook.cpp
+index 20eb916d..b0acb463 100644
+--- a/src/kits/interface/HaikuControlLook.cpp
++++ b/src/kits/interface/HaikuControlLook.cpp
+@@ -43,6 +43,25 @@ static const rgb_color kBlack = { 0, 0, 0, 255 };
+ static const rgb_color kWhite = { 255, 255, 255, 255 };
+ 
+ 
++/*!	tint_color() for the control look. The look's highlights, bevels and
++	fills are lighter tints of a light base color, a few shades short of
++	white. In the dark appearance (a dark panel background) the same tints
++	would turn dark controls into nearly white shapes, so there a lightening
++	tint of a dark color moves a quarter as far; the controls keep their
++	shading, in dark tones. Darkening, and the light appearance, are as
++	tint_color().
++*/
++static rgb_color
++_Tint(rgb_color color, float tint)
++{
++	if (tint < B_NO_TINT && color.IsDark()
++		&& ui_color(B_PANEL_BACKGROUND_COLOR).IsDark()) {
++		tint = B_NO_TINT - (B_NO_TINT - tint) / 4;
++	}
++	return tint_color(color, tint);
++}
++
++
+ HaikuControlLook::HaikuControlLook()
+ 	:
+ 	fCachedOutline(false)
+@@ -210,8 +229,8 @@ HaikuControlLook::DrawMenuBarBackground(BView* view, BRect& rect,
+ 	float bottomTint;
+ 
+ 	if ((flags & B_ACTIVATED) != 0) {
+-		rgb_color bevelColor1 = tint_color(base, 1.40);
+-		rgb_color bevelColor2 = tint_color(base, 1.25);
++		rgb_color bevelColor1 = _Tint(base, 1.40);
++		rgb_color bevelColor2 = _Tint(base, 1.25);
+ 
+ 		topTint = 1.25;
+ 		bottomTint = 1.20;
+@@ -221,10 +240,10 @@ HaikuControlLook::DrawMenuBarBackground(BView* view, BRect& rect,
+ 			bevelColor2, bevelColor2,
+ 			borders & B_TOP_BORDER);
+ 	} else {
+-		rgb_color cornerColor = tint_color(base, 0.9);
+-		rgb_color bevelColorTop = tint_color(base, 0.5);
+-		rgb_color bevelColorLeft = tint_color(base, 0.7);
+-		rgb_color bevelColorRightBottom = tint_color(base, 1.08);
++		rgb_color cornerColor = _Tint(base, 0.9);
++		rgb_color bevelColorTop = _Tint(base, 0.5);
++		rgb_color bevelColorLeft = _Tint(base, 0.7);
++		rgb_color bevelColorRightBottom = _Tint(base, 1.08);
+ 
+ 		topTint = 0.69;
+ 		bottomTint = 1.03;
+@@ -329,11 +348,11 @@ HaikuControlLook::DrawMenuBackground(BView* view, BRect& rect,
+ 	rgb_color bevelShadowColor;
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+-		bevelLightColor = tint_color(base, 0.80);
+-		bevelShadowColor = tint_color(base, 1.07);
++		bevelLightColor = _Tint(base, 0.80);
++		bevelShadowColor = _Tint(base, 1.07);
+ 	} else {
+-		bevelLightColor = tint_color(base, 0.6);
+-		bevelShadowColor = tint_color(base, 1.12);
++		bevelLightColor = _Tint(base, 0.6);
++		bevelShadowColor = _Tint(base, 1.12);
+ 	}
+ 
+ 	// draw inner bevel
+@@ -372,8 +391,8 @@ HaikuControlLook::DrawMenuItemBackground(BView* view, BRect& rect,
+ 		bottomTint = 1.12;
+ 	}
+ 
+-	rgb_color bevelLightColor = tint_color(selectedColor, topTint);
+-	rgb_color bevelShadowColor = tint_color(selectedColor, bottomTint);
++	rgb_color bevelLightColor = _Tint(selectedColor, topTint);
++	rgb_color bevelShadowColor = _Tint(selectedColor, bottomTint);
+ 
+ 	// draw surface edges
+ 	_DrawFrame(view, rect,
+@@ -395,13 +414,13 @@ HaikuControlLook::DrawStatusBar(BView* view, BRect& rect, const BRect& updateRec
+ 	if (!ShouldDraw(view, rect, updateRect))
+ 		return;
+ 
+-	_DrawOuterResessedFrame(view, rect, tint_color(base, 0.6));
++	_DrawOuterResessedFrame(view, rect, _Tint(base, 0.6));
+ 
+ 	// colors
+-	rgb_color dark1BorderColor = tint_color(base, 1.3);
+-	rgb_color dark2BorderColor = tint_color(base, 1.2);
+-	rgb_color dark1FilledBorderColor = tint_color(barColor, 1.20);
+-	rgb_color dark2FilledBorderColor = tint_color(barColor, 1.45);
++	rgb_color dark1BorderColor = _Tint(base, 1.3);
++	rgb_color dark2BorderColor = _Tint(base, 1.2);
++	rgb_color dark1FilledBorderColor = _Tint(barColor, 1.20);
++	rgb_color dark2FilledBorderColor = _Tint(barColor, 1.45);
+ 
+ 	BRect filledRect(rect);
+ 	filledRect.right = progressPosition - 1;
+@@ -429,7 +448,7 @@ HaikuControlLook::DrawStatusBar(BView* view, BRect& rect, const BRect& updateRec
+ 			// shadow from fill bar, or left border
+ 			rgb_color leftBorder = dark1BorderColor;
+ 			if (filledSurface)
+-				leftBorder = tint_color(base, 0.50);
++				leftBorder = _Tint(base, 0.50);
+ 			view->SetHighColor(leftBorder);
+ 			view->StrokeLine(nonfilledRect.LeftTop(),
+ 				nonfilledRect.LeftBottom());
+@@ -455,11 +474,11 @@ HaikuControlLook::DrawCheckBox(BView* view, BRect& rect, const BRect& updateRect
+ 	if ((flags & B_DISABLED) != 0) {
+ 		_DrawOuterResessedFrame(view, rect, base, flags);
+ 
+-		dark1BorderColor = tint_color(base, 1.15);
+-		dark2BorderColor = tint_color(base, 1.15);
++		dark1BorderColor = _Tint(base, 1.15);
++		dark2BorderColor = _Tint(base, 1.15);
+ 	} else if ((flags & B_CLICKED) != 0) {
+-		dark1BorderColor = tint_color(base, 1.50);
+-		dark2BorderColor = tint_color(base, 1.48);
++		dark1BorderColor = _Tint(base, 1.50);
++		dark2BorderColor = _Tint(base, 1.48);
+ 
+ 		_DrawFrame(view, rect,
+ 			dark1BorderColor, dark1BorderColor,
+@@ -469,8 +488,8 @@ HaikuControlLook::DrawCheckBox(BView* view, BRect& rect, const BRect& updateRect
+ 	} else {
+ 		_DrawOuterResessedFrame(view, rect, base, flags);
+ 
+-		dark1BorderColor = tint_color(base, 1.40);
+-		dark2BorderColor = tint_color(base, 1.38);
++		dark1BorderColor = _Tint(base, 1.40);
++		dark2BorderColor = _Tint(base, 1.38);
+ 	}
+ 
+ 	if ((flags & B_FOCUSED) != 0) {
+@@ -535,17 +554,17 @@ HaikuControlLook::DrawRadioButton(BView* view, BRect& rect, const BRect& updateR
+ 	rgb_color navigationColor = ui_color(B_KEYBOARD_NAVIGATION_COLOR);
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+-		borderColor = tint_color(base, 1.15);
++		borderColor = _Tint(base, 1.15);
+ 		bevelLight = base;
+ 		bevelShadow = base;
+ 	} else if ((flags & B_CLICKED) != 0) {
+-		borderColor = tint_color(base, 1.50);
++		borderColor = _Tint(base, 1.50);
+ 		bevelLight = borderColor;
+ 		bevelShadow = borderColor;
+ 	} else {
+-		borderColor = tint_color(base, 1.45);
+-		bevelLight = tint_color(base, 0.55);
+-		bevelShadow = tint_color(base, 1.11);
++		borderColor = _Tint(base, 1.45);
++		bevelLight = _Tint(base, 0.55);
++		bevelShadow = _Tint(base, 1.11);
+ 	}
+ 
+ 	if ((flags & B_FOCUSED) != 0) {
+@@ -563,7 +582,7 @@ HaikuControlLook::DrawRadioButton(BView* view, BRect& rect, const BRect& updateR
+ 
+ 	bevelGradient.MakeEmpty();
+ 	bevelGradient.AddColor(borderColor, 0);
+-	bevelGradient.AddColor(tint_color(borderColor, 0.8), 255);
++	bevelGradient.AddColor(_Tint(borderColor, 0.8), 255);
+ 	view->FillEllipse(rect, bevelGradient);
+ 	rect.InsetBy(1, 1);
+ 
+@@ -609,7 +628,7 @@ HaikuControlLook::DrawScrollBarBorder(BView* view, BRect rect,
+ 	bool isEnabled = (flags & B_DISABLED) == 0;
+ 	bool isFocused = (flags & B_FOCUSED) != 0;
+ 
+-	view->SetHighColor(tint_color(base, B_DARKEN_2_TINT));
++	view->SetHighColor(_Tint(base, B_DARKEN_2_TINT));
+ 
+ 	// stroke a line around the entire scrollbar
+ 	// take care of border highlighting, scroll target is focus view
+@@ -663,12 +682,12 @@ HaikuControlLook::DrawScrollBarButton(BView* view, BRect rect,
+ 
+ 	bool isEnabled = (flags & B_DISABLED) == 0;
+ 
+-	rgb_color buttonColor = isEnabled ? base : tint_color(base, B_LIGHTEN_1_TINT);
++	rgb_color buttonColor = isEnabled ? base : _Tint(base, B_LIGHTEN_1_TINT);
+ 	_Outer()->DrawButtonBackground(view, rect, updateRect, buttonColor, flags,
+ 		BControlLook::B_ALL_BORDERS, orientation);
+ 
+ 	rect.InsetBy(-1, -1);
+-	rgb_color textColor = isEnabled ? text : tint_color(text, B_LIGHTEN_1_TINT);
++	rgb_color textColor = isEnabled ? text : _Tint(text, B_LIGHTEN_1_TINT);
+ 	_Outer()->DrawArrowShape(view, rect, updateRect, textColor, direction, flags,
+ 		1);
+ 
+@@ -726,9 +745,9 @@ HaikuControlLook::DrawScrollBarBackground(BView* view, BRect& rect,
+ 		shadowTint = gradient1Tint;
+ 	}
+ 
+-	rgb_color darkEdge1 = tint_color(base, darkEdge1Tint);
+-	rgb_color darkEdge2 = tint_color(base, darkEdge2Tint);
+-	rgb_color shadow = tint_color(base, shadowTint);
++	rgb_color darkEdge1 = _Tint(base, darkEdge1Tint);
++	rgb_color darkEdge2 = _Tint(base, darkEdge2Tint);
++	rgb_color shadow = _Tint(base, shadowTint);
+ 
+ 	if (orientation == B_HORIZONTAL) {
+ 		// dark vertical line on left edge
+@@ -806,15 +825,15 @@ HaikuControlLook::DrawScrollBarThumb(BView* view, BRect& rect,
+ 
+ 	rgb_color light, dark, dark1, dark2;
+ 	if (isEnabled) {
+-		light = tint_color(base, B_LIGHTEN_MAX_TINT);
+-		dark = tint_color(base, B_DARKEN_3_TINT);
+-		dark1 = tint_color(base, B_DARKEN_1_TINT);
+-		dark2 = tint_color(base, B_DARKEN_2_TINT);
++		light = _Tint(base, B_LIGHTEN_MAX_TINT);
++		dark = _Tint(base, B_DARKEN_3_TINT);
++		dark1 = _Tint(base, B_DARKEN_1_TINT);
++		dark2 = _Tint(base, B_DARKEN_2_TINT);
+ 	} else {
+-		light = tint_color(base, B_LIGHTEN_MAX_TINT);
+-		dark = tint_color(base, B_DARKEN_2_TINT);
+-		dark1 = tint_color(base, B_LIGHTEN_2_TINT);
+-		dark2 = tint_color(base, B_LIGHTEN_1_TINT);
++		light = _Tint(base, B_LIGHTEN_MAX_TINT);
++		dark = _Tint(base, B_DARKEN_2_TINT);
++		dark1 = _Tint(base, B_LIGHTEN_2_TINT);
++		dark2 = _Tint(base, B_LIGHTEN_1_TINT);
+ 	}
+ 
+ 	// draw thumb over background
+@@ -848,11 +867,11 @@ HaikuControlLook::DrawScrollBarThumb(BView* view, BRect& rect,
+ 	// draw knob style
+ 	if (knobStyle != B_KNOB_NONE) {
+ 		rgb_color knobLight = isEnabled
+-			? tint_color(thumbColor, B_LIGHTEN_MAX_TINT)
+-			: tint_color(dark1, bgTint);
++			? _Tint(thumbColor, B_LIGHTEN_MAX_TINT)
++			: _Tint(dark1, bgTint);
+ 		rgb_color knobDark = isEnabled
+-			? tint_color(thumbColor, 1.22)
+-			: tint_color(knobLight, B_DARKEN_1_TINT);
++			? _Tint(thumbColor, 1.22)
++			: _Tint(knobLight, B_DARKEN_1_TINT);
+ 
+ 		if (knobStyle == B_KNOB_DOTS) {
+ 			// draw dots on the scroll bar thumb
+@@ -1008,7 +1027,7 @@ HaikuControlLook::DrawScrollViewFrame(BView* view, BRect& rect,
+ 		borders &= ~(B_RIGHT_BORDER | B_BOTTOM_BORDER);
+ 	}
+ 
+-	rgb_color scrollbarFrameColor = tint_color(base, B_DARKEN_2_TINT);
++	rgb_color scrollbarFrameColor = _Tint(base, B_DARKEN_2_TINT);
+ 
+ 	if (borderStyle == B_FANCY_BORDER)
+ 		_DrawOuterResessedFrame(view, rect, base, flags, borders);
+@@ -1123,7 +1142,7 @@ HaikuControlLook::DrawArrowShape(BView* view, BRect& rect,
+ 	if ((flags & B_DISABLED) != 0)
+ 		tint = (tint + B_NO_TINT + B_NO_TINT) / 3;
+ 
+-	view->SetHighColor(tint_color(base, tint));
++	view->SetHighColor(_Tint(base, tint));
+ 
+ 	float penSize = view->PenSize();
+ 	drawing_mode mode = view->DrawingMode();
+@@ -1142,7 +1161,7 @@ HaikuControlLook::DrawArrowShape(BView* view, BRect& rect,
+ rgb_color
+ HaikuControlLook::SliderBarColor(const rgb_color& base)
+ {
+-	return tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_1_TINT);
++	return _Tint(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_1_TINT);
+ }
+ 
+ 
+@@ -1265,8 +1284,8 @@ HaikuControlLook::DrawSliderBar(BView* view, BRect rect, const BRect& updateRect
+ 	rgb_color edgeShadowColor;
+ 	rgb_color frameLightColor;
+ 	rgb_color frameShadowColor;
+-	rgb_color fillLightColor = tint_color(fillColor, fillLightTint);
+-	rgb_color fillShadowColor = tint_color(fillColor, fillShadowTint);
++	rgb_color fillLightColor = _Tint(fillColor, fillLightTint);
++	rgb_color fillShadowColor = _Tint(fillColor, fillShadowTint);
+ 
+ 	drawing_mode oldMode = view->DrawingMode();
+ 
+@@ -1278,10 +1297,10 @@ HaikuControlLook::DrawSliderBar(BView* view, BRect rect, const BRect& updateRect
+ 
+ 		view->SetDrawingMode(B_OP_ALPHA);
+ 	} else {
+-		edgeLightColor = tint_color(base, edgeLightTint);
+-		edgeShadowColor = tint_color(base, edgeShadowTint);
+-		frameLightColor = tint_color(fillColor, frameLightTint);
+-		frameShadowColor = tint_color(fillColor, frameShadowTint);
++		edgeLightColor = _Tint(base, edgeLightTint);
++		edgeShadowColor = _Tint(base, edgeShadowTint);
++		frameLightColor = _Tint(fillColor, frameLightTint);
++		frameShadowColor = _Tint(fillColor, frameShadowTint);
+ 	}
+ 
+ 	if (orientation == B_HORIZONTAL) {
+@@ -1369,8 +1388,8 @@ HaikuControlLook::DrawSliderThumb(BView* view, BRect& rect, const BRect& updateR
+ 			frameShadowTint = 1.65;
+ 		}
+ 
+-		frameLightColor = tint_color(base, frameLightTint);
+-		frameShadowColor = tint_color(base, frameShadowTint);
++		frameLightColor = _Tint(base, frameLightTint);
++		frameShadowColor = _Tint(base, frameShadowTint);
+ 	}
+ 
+ 	BRect originalRect(rect);
+@@ -1399,11 +1418,11 @@ HaikuControlLook::DrawSliderThumb(BView* view, BRect& rect, const BRect& updateR
+ 		rect.InsetBy(0, floorf(rect.Height() / 4));
+ 		rect.left = floorf((rect.left + rect.right) / 2);
+ 		rect.right = rect.left + 1;
+-		shadowColor = tint_color(base, B_DARKEN_2_TINT);
++		shadowColor = _Tint(base, B_DARKEN_2_TINT);
+ 		shadowColor.alpha = 128;
+ 		view->SetHighColor(shadowColor);
+ 		view->StrokeLine(rect.LeftTop(), rect.LeftBottom());
+-		rgb_color lightColor = tint_color(base, B_LIGHTEN_2_TINT);
++		rgb_color lightColor = _Tint(base, B_LIGHTEN_2_TINT);
+ 		lightColor.alpha = 128;
+ 		view->SetHighColor(lightColor);
+ 		view->StrokeLine(rect.RightTop(), rect.RightBottom());
+@@ -1411,11 +1430,11 @@ HaikuControlLook::DrawSliderThumb(BView* view, BRect& rect, const BRect& updateR
+ 		rect.InsetBy(floorf(rect.Width() / 4), 0);
+ 		rect.top = floorf((rect.top + rect.bottom) / 2);
+ 		rect.bottom = rect.top + 1;
+-		shadowColor = tint_color(base, B_DARKEN_2_TINT);
++		shadowColor = _Tint(base, B_DARKEN_2_TINT);
+ 		shadowColor.alpha = 128;
+ 		view->SetHighColor(shadowColor);
+ 		view->StrokeLine(rect.LeftTop(), rect.RightTop());
+-		rgb_color lightColor = tint_color(base, B_LIGHTEN_2_TINT);
++		rgb_color lightColor = _Tint(base, B_LIGHTEN_2_TINT);
+ 		lightColor.alpha = 128;
+ 		view->SetHighColor(lightColor);
+ 		view->StrokeLine(rect.LeftBottom(), rect.RightBottom());
+@@ -1483,8 +1502,8 @@ HaikuControlLook::DrawSliderTriangle(BView* view, BRect& rect,
+ 			frameShadowTint = 1.65;
+ 		}
+ 
+-		frameLightColor = tint_color(base, frameLightTint);
+-		frameShadowColor = tint_color(base, frameShadowTint);
++		frameLightColor = _Tint(base, frameLightTint);
++		frameShadowColor = _Tint(base, frameShadowTint);
+ 	}
+ 
+ 	// make room for the shadow
+@@ -1568,11 +1587,11 @@ HaikuControlLook::DrawSliderHashMarks(BView* view, BRect& rect,
+ 	rgb_color darkColor;
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+-		lightColor = tint_color(base, 0.9);
+-		darkColor = tint_color(base, 1.07);
++		lightColor = _Tint(base, 0.9);
++		darkColor = _Tint(base, 1.07);
+ 	} else {
+-		lightColor = tint_color(base, 0.8);
+-		darkColor = tint_color(base, 1.14);
++		lightColor = _Tint(base, 0.8);
++		darkColor = _Tint(base, 1.14);
+ 	}
+ 
+ 	int32 hashMarkCount = std::max(count, (int32)2);
+@@ -1713,21 +1732,21 @@ HaikuControlLook::DrawActiveTab(BView* view, BRect& rect,
+ 	if ((flags & B_DISABLED) != 0) {
+ 		edgeLightColor = base;
+ 		edgeShadowColor = base;
+-		frameLightColor = tint_color(base, 1.25);
+-		frameShadowColor = tint_color(base, 1.30);
+-		bevelLightColor = tint_color(base, 0.8);
+-		bevelShadowColor = tint_color(base, 1.07);
+-		fillGradient.AddColor(tint_color(base, 0.85), 0);
++		frameLightColor = _Tint(base, 1.25);
++		frameShadowColor = _Tint(base, 1.30);
++		bevelLightColor = _Tint(base, 0.8);
++		bevelShadowColor = _Tint(base, 1.07);
++		fillGradient.AddColor(_Tint(base, 0.85), 0);
+ 		fillGradient.AddColor(base, 255);
+ 	} else {
+-		edgeLightColor = tint_color(base, 0.80);
+-		edgeShadowColor = tint_color(base, 1.03);
+-		frameLightColor = tint_color(base, 1.30);
+-		frameShadowColor = tint_color(base, 1.30);
+-		bevelLightColor = tint_color(base, 0.6);
+-		bevelShadowColor = tint_color(base, 1.07);
+-		fillGradient.AddColor(tint_color(base, 0.75), 0);
+-		fillGradient.AddColor(tint_color(base, 1.03), 255);
++		edgeLightColor = _Tint(base, 0.80);
++		edgeShadowColor = _Tint(base, 1.03);
++		frameLightColor = _Tint(base, 1.30);
++		frameShadowColor = _Tint(base, 1.30);
++		bevelLightColor = _Tint(base, 0.6);
++		bevelShadowColor = _Tint(base, 1.07);
++		fillGradient.AddColor(_Tint(base, 0.75), 0);
++		fillGradient.AddColor(_Tint(base, 1.03), 255);
+ 	}
+ 
+ 	static const float kRoundCornerRadius = 4.0f;
+@@ -1883,31 +1902,31 @@ HaikuControlLook::DrawInactiveTab(BView* view, BRect& rect,
+ 	if ((flags & B_DISABLED) != 0) {
+ 		edgeLightColor = base;
+ 		edgeShadowColor = base;
+-		frameLightColor = tint_color(base, 1.25);
+-		frameShadowColor = tint_color(base, 1.30);
+-		bevelLightColor = tint_color(base, 0.8);
+-		bevelShadowColor = tint_color(base, 1.07);
+-		fillGradient.AddColor(tint_color(base, 0.85), 0);
++		frameLightColor = _Tint(base, 1.25);
++		frameShadowColor = _Tint(base, 1.30);
++		bevelLightColor = _Tint(base, 0.8);
++		bevelShadowColor = _Tint(base, 1.07);
++		fillGradient.AddColor(_Tint(base, 0.85), 0);
+ 		fillGradient.AddColor(base, 255);
+ 	} else {
+ 		if (base.IsLight()) {
+-			edgeLightColor = tint_color(base, 0.80);
+-			edgeShadowColor = tint_color(base, 1.03);
+-			frameLightColor = tint_color(base, 1.30);
+-			frameShadowColor = tint_color(base, 1.30);
+-			bevelLightColor = tint_color(base, 1.10);
+-			bevelShadowColor = tint_color(base, 1.17);
+-			fillGradient.AddColor(tint_color(base, 1.12), 0);
+-			fillGradient.AddColor(tint_color(base, 1.08), 255);
++			edgeLightColor = _Tint(base, 0.80);
++			edgeShadowColor = _Tint(base, 1.03);
++			frameLightColor = _Tint(base, 1.30);
++			frameShadowColor = _Tint(base, 1.30);
++			bevelLightColor = _Tint(base, 1.10);
++			bevelShadowColor = _Tint(base, 1.17);
++			fillGradient.AddColor(_Tint(base, 1.12), 0);
++			fillGradient.AddColor(_Tint(base, 1.08), 255);
+ 		} else {
+-			edgeLightColor = tint_color(base, 1.20);
+-			edgeShadowColor = tint_color(base, 0.95);
+-			frameLightColor = tint_color(base, 1.08);
+-			frameShadowColor = tint_color(base, 0.94);
+-			bevelLightColor = tint_color(base, 1.04);
+-			bevelShadowColor = tint_color(base, 0.92);
+-			fillGradient.AddColor(tint_color(base, 0.89), 0);
+-			fillGradient.AddColor(tint_color(base, 0.85), 255);
++			edgeLightColor = _Tint(base, 1.20);
++			edgeShadowColor = _Tint(base, 0.95);
++			frameLightColor = _Tint(base, 1.08);
++			frameShadowColor = _Tint(base, 0.94);
++			bevelLightColor = _Tint(base, 1.04);
++			bevelShadowColor = _Tint(base, 0.92);
++			fillGradient.AddColor(_Tint(base, 0.89), 0);
++			fillGradient.AddColor(_Tint(base, 0.85), 255);
+ 		}
+ 	}
+ 	BRect background = rect;
+@@ -1984,12 +2003,12 @@ HaikuControlLook::DrawSplitter(BView* view, BRect& rect, const BRect& updateRect
+ 
+ 	rgb_color background;
+ 	if ((flags & (B_CLICKED | B_ACTIVATED)) != 0)
+-		background = tint_color(base, B_DARKEN_1_TINT);
++		background = _Tint(base, B_DARKEN_1_TINT);
+ 	else
+ 		background = base;
+ 
+-	rgb_color light = tint_color(background, 0.6);
+-	rgb_color shadow = tint_color(background, 1.21);
++	rgb_color light = _Tint(background, 0.6);
++	rgb_color shadow = _Tint(background, 1.21);
+ 
+ 	// frame
+ 	if (borders != 0 && rect.Width() > 3 && rect.Height() > 3)
+@@ -2098,9 +2117,9 @@ HaikuControlLook::DrawBorder(BView* view, BRect& rect, const BRect& updateRect,
+ 	if (borderStyle == B_NO_BORDER)
+ 		return;
+ 
+-	rgb_color scrollbarFrameColor = tint_color(base, B_DARKEN_2_TINT);
++	rgb_color scrollbarFrameColor = _Tint(base, B_DARKEN_2_TINT);
+ 	if (base.red + base.green + base.blue <= 128 * 3) {
+-		scrollbarFrameColor = tint_color(base, B_LIGHTEN_1_TINT);
++		scrollbarFrameColor = _Tint(base, B_LIGHTEN_1_TINT);
+ 	}
+ 
+ 	if ((flags & B_FOCUSED) != 0)
+@@ -2126,8 +2145,8 @@ HaikuControlLook::DrawRaisedBorder(BView* view, BRect& rect,
+ 		lightColor = base;
+ 		shadowColor = base;
+ 	} else {
+-		lightColor = tint_color(base, 0.85);
+-		shadowColor = tint_color(base, 1.07);
++		lightColor = _Tint(base, 0.85);
++		shadowColor = _Tint(base, 1.07);
+ 	}
+ 
+ 	_DrawFrame(view, rect, lightColor, lightColor, shadowColor, shadowColor,
+@@ -2154,11 +2173,11 @@ HaikuControlLook::DrawTextControlBorder(BView* view, BRect& rect,
+ 		if ((flags & B_BLEND_FRAME) != 0)
+ 			dark1BorderColor = (rgb_color){ 0, 0, 0, 40 };
+ 		else
+-			dark1BorderColor = tint_color(base, 1.15);
++			dark1BorderColor = _Tint(base, 1.15);
+ 		dark2BorderColor = dark1BorderColor;
+ 	} else if ((flags & B_CLICKED) != 0) {
+-		dark1BorderColor = tint_color(base, 1.50);
+-		dark2BorderColor = tint_color(base, 1.49);
++		dark1BorderColor = _Tint(base, 1.50);
++		dark2BorderColor = _Tint(base, 1.49);
+ 
+ 		// BCheckBox uses this to indicate the clicked state...
+ 		_DrawFrame(view, rect,
+@@ -2173,8 +2192,8 @@ HaikuControlLook::DrawTextControlBorder(BView* view, BRect& rect,
+ 			dark1BorderColor = (rgb_color){ 0, 0, 0, 102 };
+ 			dark2BorderColor = (rgb_color){ 0, 0, 0, 97 };
+ 		} else {
+-			dark1BorderColor = tint_color(base, 1.40);
+-			dark2BorderColor = tint_color(base, 1.38);
++			dark1BorderColor = _Tint(base, 1.40);
++			dark2BorderColor = _Tint(base, 1.38);
+ 		}
+ 	}
+ 
+@@ -2209,9 +2228,9 @@ void
+ HaikuControlLook::DrawGroupFrame(BView* view, BRect& rect, const BRect& updateRect,
+ 	const rgb_color& base, uint32 borders)
+ {
+-	rgb_color frameColor = tint_color(base, 1.30);
+-	rgb_color bevelLight = tint_color(base, 0.8);
+-	rgb_color bevelShadow = tint_color(base, 1.03);
++	rgb_color frameColor = _Tint(base, 1.30);
++	rgb_color bevelLight = _Tint(base, 0.8);
++	rgb_color bevelShadow = _Tint(base, 1.03);
+ 
+ 	_DrawFrame(view, rect, bevelShadow, bevelShadow, bevelLight, bevelLight,
+ 		borders);
+@@ -2893,9 +2912,9 @@ HaikuControlLook::_DrawNonFlatButtonBackground(BView* view, BRect& rect,
+ 	// button corners color
+ 	rgb_color buttonCornerColor;
+ 	if ((flags & B_DISABLED) != 0)
+-		buttonCornerColor = tint_color(base, 0.84 /* lighten "< 1" */);
++		buttonCornerColor = _Tint(base, 0.84 /* lighten "< 1" */);
+ 	else
+-		buttonCornerColor = tint_color(base, 0.7 /* lighten "< 1" */);
++		buttonCornerColor = _Tint(base, 0.7 /* lighten "< 1" */);
+ 
+ 	// surface top gradient
+ 	BGradientLinear fillGradient;
+@@ -3007,7 +3026,7 @@ HaikuControlLook::_DrawNonFlatButtonBackground(BView* view, BRect& rect,
+ 		// draw the separator
+ 		rgb_color separatorBaseColor = base;
+ 		if ((flags & B_ACTIVATED) != 0)
+-			separatorBaseColor = tint_color(base, B_DARKEN_1_TINT);
++			separatorBaseColor = _Tint(base, B_DARKEN_1_TINT);
+ 
+ 		rgb_color separatorLightColor = _EdgeColor(separatorBaseColor,
+ 			true, flags);
+@@ -3058,9 +3077,9 @@ HaikuControlLook::_DrawPopUpMarker(BView* view, const BRect& rect,
+ 
+ 	rgb_color markColor;
+ 	if ((flags & B_DISABLED) != 0)
+-		markColor = tint_color(base, 1.35);
++		markColor = _Tint(base, 1.35);
+ 	else
+-		markColor = tint_color(base, 1.65);
++		markColor = _Tint(base, 1.65);
+ 
+ 	view->SetHighColor(markColor);
+ 	view->FillTriangle(triangle[0], triangle[1], triangle[2]);
+@@ -3143,27 +3162,27 @@ HaikuControlLook::_DrawMenuFieldBackgroundInside(BView* view, BRect& rect,
+ 		indicatorBase = base;
+ 	else {
+ 		if ((flags & B_DISABLED) != 0)
+-			indicatorBase = tint_color(base, 1.05);
++			indicatorBase = _Tint(base, 1.05);
+ 		else
+-			indicatorBase = tint_color(base, 1.12);
++			indicatorBase = _Tint(base, 1.12);
+ 	}
+ 
+ 	// bevel colors
+-	rgb_color cornerColor = tint_color(indicatorBase, 0.85);
+-	rgb_color bevelColor1 = tint_color(indicatorBase, 0.3);
+-	rgb_color bevelColor2 = tint_color(indicatorBase, 0.5);
+-	rgb_color bevelColor3 = tint_color(indicatorBase, 1.03);
++	rgb_color cornerColor = _Tint(indicatorBase, 0.85);
++	rgb_color bevelColor1 = _Tint(indicatorBase, 0.3);
++	rgb_color bevelColor2 = _Tint(indicatorBase, 0.5);
++	rgb_color bevelColor3 = _Tint(indicatorBase, 1.03);
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+-		cornerColor = tint_color(indicatorBase, 0.8);
+-		bevelColor1 = tint_color(indicatorBase, 0.7);
+-		bevelColor2 = tint_color(indicatorBase, 0.8);
+-		bevelColor3 = tint_color(indicatorBase, 1.01);
++		cornerColor = _Tint(indicatorBase, 0.8);
++		bevelColor1 = _Tint(indicatorBase, 0.7);
++		bevelColor2 = _Tint(indicatorBase, 0.8);
++		bevelColor3 = _Tint(indicatorBase, 1.01);
+ 	} else {
+-		cornerColor = tint_color(indicatorBase, 0.85);
+-		bevelColor1 = tint_color(indicatorBase, 0.3);
+-		bevelColor2 = tint_color(indicatorBase, 0.5);
+-		bevelColor3 = tint_color(indicatorBase, 1.03);
++		cornerColor = _Tint(indicatorBase, 0.85);
++		bevelColor1 = _Tint(indicatorBase, 0.3);
++		bevelColor2 = _Tint(indicatorBase, 0.5);
++		bevelColor3 = _Tint(indicatorBase, 1.03);
+ 	}
+ 
+ 	// surface top gradient
+@@ -3751,7 +3770,7 @@ HaikuControlLook::_EdgeColor(const rgb_color& base, bool shadow, uint32 flags)
+ 				tint = B_NO_TINT;
+ 		}
+ 
+-		edgeColor = tint_color(base, tint);
++		edgeColor = _Tint(base, tint);
+ 	}
+ 
+ 	return edgeColor;
+@@ -3771,18 +3790,18 @@ HaikuControlLook::_FrameLightColor(const rgb_color& base, uint32 flags)
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+ 		// TODO: B_BLEND_FRAME
+-		frameLightColor = tint_color(base, 1.145);
++		frameLightColor = _Tint(base, 1.145);
+ 
+ 		if ((flags & B_DEFAULT_BUTTON) != 0)
+-			frameLightColor = tint_color(frameLightColor, 1.14);
++			frameLightColor = _Tint(frameLightColor, 1.14);
+ 	} else {
+ 		if ((flags & B_BLEND_FRAME) != 0)
+ 			frameLightColor = (rgb_color){ 0, 0, 0, 75 };
+ 		else
+-			frameLightColor = tint_color(base, 1.35);
++			frameLightColor = _Tint(base, 1.35);
+ 
+ 		if ((flags & B_DEFAULT_BUTTON) != 0)
+-			frameLightColor = tint_color(frameLightColor, 1.35);
++			frameLightColor = _Tint(frameLightColor, 1.35);
+ 	}
+ 
+ 	return frameLightColor;
+@@ -3802,25 +3821,25 @@ HaikuControlLook::_FrameShadowColor(const rgb_color& base, uint32 flags)
+ 
+ 	if ((flags & B_DISABLED) != 0) {
+ 		// TODO: B_BLEND_FRAME
+-		frameShadowColor = tint_color(base, 1.26);
++		frameShadowColor = _Tint(base, 1.26);
+ 
+ 		if ((flags & B_DEFAULT_BUTTON) != 0) {
+-			frameShadowColor = tint_color(base, 1.145);
+-			frameShadowColor = tint_color(frameShadowColor, 1.12);
++			frameShadowColor = _Tint(base, 1.145);
++			frameShadowColor = _Tint(frameShadowColor, 1.12);
+ 		}
+ 	} else {
+ 		if ((flags & B_DEFAULT_BUTTON) != 0) {
+ 			if ((flags & B_BLEND_FRAME) != 0)
+ 				frameShadowColor = (rgb_color){ 0, 0, 0, 75 };
+ 			else
+-				frameShadowColor = tint_color(base, 1.33);
++				frameShadowColor = _Tint(base, 1.33);
+ 
+-			frameShadowColor = tint_color(frameShadowColor, 1.5);
++			frameShadowColor = _Tint(frameShadowColor, 1.5);
+ 		} else {
+ 			if ((flags & B_BLEND_FRAME) != 0)
+ 				frameShadowColor = (rgb_color){ 0, 0, 0, 95 };
+ 			else
+-				frameShadowColor = tint_color(base, 1.485);
++				frameShadowColor = _Tint(base, 1.485);
+ 		}
+ 	}
+ 
+@@ -3834,11 +3853,11 @@ HaikuControlLook::_BevelLightColor(const rgb_color& base, uint32 flags)
+ 	rgb_color bevelLightColor;
+ 
+ 	if ((flags & B_ACTIVATED) != 0)
+-		bevelLightColor = tint_color(base, 1.17);
++		bevelLightColor = _Tint(base, 1.17);
+ 	else if ((flags & B_DISABLED) != 0)
+-		bevelLightColor = tint_color(base, B_LIGHTEN_1_TINT);
++		bevelLightColor = _Tint(base, B_LIGHTEN_1_TINT);
+ 	else
+-		bevelLightColor = tint_color(base, 0.2);
++		bevelLightColor = _Tint(base, 0.2);
+ 
+ 	return bevelLightColor;
+ }
+@@ -3850,11 +3869,11 @@ HaikuControlLook::_BevelShadowColor(const rgb_color& base, uint32 flags)
+ 	rgb_color bevelShadowColor;
+ 
+ 	if ((flags & B_ACTIVATED) != 0)
+-		bevelShadowColor = tint_color(base, 1.17);
++		bevelShadowColor = _Tint(base, 1.17);
+ 	else if ((flags & B_DISABLED) != 0)
+ 		bevelShadowColor = base;
+ 	else
+-		bevelShadowColor = tint_color(base, 1.105);
++		bevelShadowColor = _Tint(base, 1.105);
+ 
+ 	return bevelShadowColor;
+ }
+@@ -3888,8 +3907,8 @@ HaikuControlLook::_MakeGradient(BGradientLinear& gradient, const BRect& rect,
+ 	const rgb_color& base, float topTint, float bottomTint,
+ 	orientation orientation) const
+ {
+-	gradient.AddColor(tint_color(base, topTint), 0);
+-	gradient.AddColor(tint_color(base, bottomTint), 255);
++	gradient.AddColor(_Tint(base, topTint), 0);
++	gradient.AddColor(_Tint(base, bottomTint), 255);
+ 	gradient.SetStart(rect.LeftTop());
+ 	if (orientation == B_HORIZONTAL)
+ 		gradient.SetEnd(rect.LeftBottom());
+@@ -3904,10 +3923,10 @@ HaikuControlLook::_MakeGlossyGradient(BGradientLinear& gradient, const BRect& re
+ 	float middle2Tint, float bottomTint,
+ 	orientation orientation) const
+ {
+-	gradient.AddColor(tint_color(base, topTint), 0);
+-	gradient.AddColor(tint_color(base, middle1Tint), 132);
+-	gradient.AddColor(tint_color(base, middle2Tint), 136);
+-	gradient.AddColor(tint_color(base, bottomTint), 255);
++	gradient.AddColor(_Tint(base, topTint), 0);
++	gradient.AddColor(_Tint(base, middle1Tint), 132);
++	gradient.AddColor(_Tint(base, middle2Tint), 136);
++	gradient.AddColor(_Tint(base, bottomTint), 255);
+ 	gradient.SetStart(rect.LeftTop());
+ 	if (orientation == B_HORIZONTAL)
+ 		gradient.SetEnd(rect.LeftBottom());
+diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
+index 9dea03be..91bd8788 100644
+--- a/src/kits/interface/InterfaceDefs.cpp
++++ b/src/kits/interface/InterfaceDefs.cpp
+@@ -121,47 +121,51 @@ static const rgb_color _kDefaultColors[kColorWhichCount] = {
+ const rgb_color* BPrivate::kDefaultColors = &_kDefaultColors[0];
+ 
+ 
++// The dark appearance: the light palette's look in dark tones, after the
++// DarkFlat theme (github.com/unarix/haiku_darkstyle). Documents and lists are
++// darker than panels, as they are lighter in the light palette, and the
++// window tab keeps its yellow.
+ static const rgb_color _kDefaultColorsDark[kColorWhichCount] = {
+-	{43, 43, 43, 255},		// B_PANEL_BACKGROUND_COLOR
+-	{28, 28, 28, 255},		// B_MENU_BACKGROUND_COLOR
+-	{227, 73, 17, 255},		// B_WINDOW_TAB_COLOR
+-	{0, 0, 229, 255},		// B_KEYBOARD_NAVIGATION_COLOR
++	{53, 53, 53, 255},		// B_PANEL_BACKGROUND_COLOR
++	{53, 53, 53, 255},		// B_MENU_BACKGROUND_COLOR
++	{237, 199, 70, 255},	// B_WINDOW_TAB_COLOR
++	{96, 150, 255, 255},	// B_KEYBOARD_NAVIGATION_COLOR
+ 	{51, 102, 152, 255},	// B_DESKTOP_COLOR
+ 	{90, 90, 90, 255},		// B_MENU_SELECTED_BACKGROUND_COLOR
+-	{255, 255, 255, 255},	// B_MENU_ITEM_TEXT_COLOR
+-	{255, 255, 255, 255},	// B_MENU_SELECTED_ITEM_TEXT_COLOR
+-	{0, 0, 0, 255},			// B_MENU_SELECTED_BORDER_COLOR
+-	{253, 253, 253, 255},	// B_PANEL_TEXT_COLOR
+-	{0, 0, 0, 255},			// B_DOCUMENT_BACKGROUND_COLOR
+-	{234, 234, 234, 255},	// B_DOCUMENT_TEXT_COLOR
+-	{29, 29, 29, 255},		// B_CONTROL_BACKGROUND_COLOR
+-	{230, 230, 230, 255},	// B_CONTROL_TEXT_COLOR
+-	{195, 195, 195, 255},	// B_CONTROL_BORDER_COLOR
++	{216, 216, 216, 255},	// B_MENU_ITEM_TEXT_COLOR
++	{240, 240, 240, 255},	// B_MENU_SELECTED_ITEM_TEXT_COLOR
++	{30, 30, 30, 255},		// B_MENU_SELECTED_BORDER_COLOR
++	{216, 216, 216, 255},	// B_PANEL_TEXT_COLOR
++	{36, 36, 36, 255},		// B_DOCUMENT_BACKGROUND_COLOR
++	{222, 222, 222, 255},	// B_DOCUMENT_TEXT_COLOR
++	{70, 70, 70, 255},		// B_CONTROL_BACKGROUND_COLOR
++	{222, 222, 222, 255},	// B_CONTROL_TEXT_COLOR
++	{110, 110, 110, 255},	// B_CONTROL_BORDER_COLOR
+ 	{75, 124, 168, 255},	// B_CONTROL_HIGHLIGHT_COLOR
+ 	{0, 0, 0, 255},			// B_NAVIGATION_PULSE_COLOR
+ 	{255, 255, 255, 255},	// B_SHINE_COLOR
+ 	{0, 0, 0, 255},			// B_SHADOW_COLOR
+-	{76, 68, 79, 255},		// B_TOOLTIP_BACKGROUND_COLOR
+-	{255, 255, 255, 255},	// B_TOOLTIP_TEXT_COLOR
+-	{255, 255, 255, 255},	// B_WINDOW_TEXT_COLOR
+-	{203, 32, 9, 255},		// B_WINDOW_INACTIVE_TAB_COLOR
+-	{255, 255, 255, 255},	// B_WINDOW_INACTIVE_TEXT_COLOR
+-	{227, 73, 17, 255},		// B_WINDOW_BORDER_COLOR
+-	{203, 32, 9, 255},		// B_WINDOW_INACTIVE_BORDER_COLOR
+-	{27, 82, 140, 255},     // B_CONTROL_MARK_COLOR
+-	{0, 0, 0, 255},			// B_LIST_BACKGROUND_COLOR
+-	{90, 90, 90, 255},		// B_LIST_SELECTED_BACKGROUND_COLOR
+-	{255, 255, 255, 255},	// B_LIST_ITEM_TEXT_COLOR
+-	{255, 255, 255, 255},	// B_LIST_SELECTED_ITEM_TEXT_COLOR
+-	{39, 39, 39, 255},		// B_SCROLL_BAR_THUMB_COLOR
+-	{106, 112, 212, 255},	// B_LINK_TEXT_COLOR
+-	{102, 152, 203, 255},	// B_LINK_HOVER_COLOR
+-	{145, 112, 155, 255},	// B_LINK_VISITED_COLOR
+-	{121, 142, 203, 255},	// B_LINK_ACTIVE_COLOR
++	{70, 67, 52, 255},		// B_TOOLTIP_BACKGROUND_COLOR
++	{230, 230, 230, 255},	// B_TOOLTIP_TEXT_COLOR
++	{30, 30, 30, 255},		// B_WINDOW_TEXT_COLOR
++	{72, 72, 72, 255},		// B_WINDOW_INACTIVE_TAB_COLOR
++	{170, 170, 170, 255},	// B_WINDOW_INACTIVE_TEXT_COLOR
++	{64, 64, 64, 255},		// B_WINDOW_BORDER_COLOR
++	{72, 72, 72, 255},		// B_WINDOW_INACTIVE_BORDER_COLOR
++	{120, 170, 230, 255},	// B_CONTROL_MARK_COLOR
++	{36, 36, 36, 255},		// B_LIST_BACKGROUND_COLOR
++	{80, 80, 80, 255},		// B_LIST_SELECTED_BACKGROUND_COLOR
++	{222, 222, 222, 255},	// B_LIST_ITEM_TEXT_COLOR
++	{240, 240, 240, 255},	// B_LIST_SELECTED_ITEM_TEXT_COLOR
++	{70, 70, 70, 255},		// B_SCROLL_BAR_THUMB_COLOR
++	{110, 160, 255, 255},	// B_LINK_TEXT_COLOR
++	{150, 190, 255, 255},	// B_LINK_HOVER_COLOR
++	{180, 140, 210, 255},	// B_LINK_VISITED_COLOR
++	{140, 170, 240, 255},	// B_LINK_ACTIVE_COLOR
+ 	{50, 150, 255, 255},	// B_STATUS_BAR_COLOR
+ 	// 100...
+ 	{46, 204, 64, 255},		// B_SUCCESS_COLOR
+-	{255, 40, 54, 255},		// B_FAILURE_COLOR
++	{255, 65, 54, 255},		// B_FAILURE_COLOR
+ 	{}
+ };
+ 
+@@ -1357,9 +1361,11 @@ ui_color(color_which which)
+ 		server_read_only_memory* shared
+ 			= BApplication::Private::ServerReadOnlyMemory();
+ 		if (shared != NULL) {
+-			// check for unset colors
+-			if (shared->colors[index] == B_TRANSPARENT_COLOR)
+-				shared->colors[index] = _kDefaultColors[index];
++			// unset colors are the defaults of the current appearance
++			if (shared->colors[index] == B_TRANSPARENT_COLOR) {
++				return shared->dark_mode
++					? _kDefaultColorsDark[index] : _kDefaultColors[index];
++			}
+ 
+ 			return shared->colors[index];
+ 		}
+@@ -1369,6 +1375,33 @@ ui_color(color_which which)
+ }
+ 
+ 
++bool
++ui_dark_mode()
++{
++	if (be_app != NULL) {
++		server_read_only_memory* shared
++			= BApplication::Private::ServerReadOnlyMemory();
++		if (shared != NULL)
++			return shared->dark_mode;
++	}
++
++	return false;
++}
++
++
++void
++set_ui_dark_mode(bool dark)
++{
++	BPrivate::DesktopLink link;
++	if (link.InitCheck() != B_OK)
++		return;
++
++	link.StartMessage(AS_SET_DARK_MODE);
++	link.Attach<bool>(dark);
++	link.Flush();
++}
++
++
+ rgb_color
+ BPrivate::GetSystemColor(color_which colorConstant, bool darkVariant)
+ {
+diff --git a/src/kits/interface/TextView.cpp b/src/kits/interface/TextView.cpp
+index 05d3a423..148d5c85 100644
+--- a/src/kits/interface/TextView.cpp
++++ b/src/kits/interface/TextView.cpp
+@@ -912,6 +912,40 @@ BTextView::MessageReceived(BMessage* message)
+ 			BView::MessageReceived(message);
+ 			break;
+ 
++		case B_COLORS_UPDATED:
++		{
++			// Text in the system's text colors follows them, as when
++			// switching to the dark appearance; app_server tells the colors
++			// they replace. (Text in the UI text color, marked by its alpha,
++			// follows in _DrawLines() and never matches here.)
++			BMessage previous;
++			if (message->FindMessage("be:previous colors", &previous)
++					== B_OK) {
++				static const color_which kTextColors[] = {
++					B_DOCUMENT_TEXT_COLOR,
++					B_PANEL_TEXT_COLOR,
++					B_CONTROL_TEXT_COLOR,
++					B_LIST_ITEM_TEXT_COLOR,
++					B_TOOL_TIP_TEXT_COLOR
++				};
++				bool replaced = false;
++				for (size_t i = 0; i < B_COUNT_OF(kTextColors); i++) {
++					const char* name = ui_color_name(kTextColors[i]);
++					rgb_color from;
++					rgb_color to;
++					if (previous.FindColor(name, &from) == B_OK
++						&& message->FindColor(name, &to) == B_OK
++						&& from != to) {
++						replaced |= fStyles->ReplaceColor(from, to);
++					}
++				}
++				if (replaced)
++					Invalidate();
++			}
++			BView::MessageReceived(message);
++			break;
++		}
++
+ 		case B_CUT:
+ 			if (!IsTypingHidden())
+ 				Cut(be_clipboard);
+diff --git a/src/kits/interface/textview_support/StyleBuffer.cpp b/src/kits/interface/textview_support/StyleBuffer.cpp
+index 6b08f91b..d05b79f0 100644
+--- a/src/kits/interface/textview_support/StyleBuffer.cpp
++++ b/src/kits/interface/textview_support/StyleBuffer.cpp
+@@ -633,3 +633,27 @@ BTextView::StyleBuffer::ContinuousGetStyle(BFont *outFont, uint32* ioMode,
+ 			*sameColor = oneColor;
+ 	}
+ }
++
++
++/*!	Gives all text in the color \a from the color \a to; returns whether
++	there was any.
++*/
++bool
++BTextView::StyleBuffer::ReplaceColor(const rgb_color& from, const rgb_color& to)
++{
++	bool replaced = false;
++	for (int32 i = 0; i < fStyleRecord.ItemCount(); i++) {
++		STEStyleRecord* record = fStyleRecord[i];
++		if (record->style.color == from) {
++			record->style.color = to;
++			replaced = true;
++		}
++	}
++
++	if (fNullStyle.color == from) {
++		fNullStyle.color = to;
++		replaced = true;
++	}
++
++	return replaced;
++}
+diff --git a/src/kits/interface/textview_support/StyleBuffer.h b/src/kits/interface/textview_support/StyleBuffer.h
+index 6b1064a1..15856c9d 100644
+--- a/src/kits/interface/textview_support/StyleBuffer.h
++++ b/src/kits/interface/textview_support/StyleBuffer.h
+@@ -133,6 +133,9 @@ public:
+ 									int32 toOffset);
+ 			void				RemoveStyles(int32 index, int32 count = 1);
+ 
++			bool				ReplaceColor(const rgb_color& from,
++									const rgb_color& to);
++
+ 			int32				Iterate(int32 fromOffset, int32 length,
+ 									InlineInput* input,
+ 									const BFont** outFont = NULL,
+diff --git a/src/preferences/appearance/Colors.cpp b/src/preferences/appearance/Colors.cpp
+index 7c6e8dc2..167ca22e 100644
+--- a/src/preferences/appearance/Colors.cpp
++++ b/src/preferences/appearance/Colors.cpp
+@@ -103,10 +103,14 @@ get_default_colors(BMessage* message)
+ 	if (message == NULL)
+ 		return;
+ 
++	// the defaults of the current appearance, light or dark
++	const bool dark = ui_dark_mode();
+ 	for (int32 index = 0; index < kColorWhichCount; ++index) {
+ 		color_which which = index_to_color_which(index);
++		if (color_which_to_index(which) != index)
++			continue;
+ 		message->AddColor(ui_color_name(which),
+-			BPrivate::kDefaultColors[index]);
++			BPrivate::GetSystemColor(which, dark));
+ 	}
+ }
+ 
+@@ -119,6 +123,8 @@ get_current_colors(BMessage* message)
+ 
+ 	for (int32 index = 0; index < kColorWhichCount; ++index) {
+ 		color_which which = index_to_color_which(index);
++		if (color_which_to_index(which) != index)
++			continue;
+ 		message->AddColor(ui_color_name(which), ui_color(which));
+ 	}
+ }
+diff --git a/src/preferences/appearance/ColorsView.cpp b/src/preferences/appearance/ColorsView.cpp
+index 625c3e6d..9c2dc5b4 100644
+--- a/src/preferences/appearance/ColorsView.cpp
++++ b/src/preferences/appearance/ColorsView.cpp
+@@ -136,6 +136,23 @@ ColorsView::MessageReceived(BMessage* message)
+ 	}
+ 
+ 	switch (message->what) {
++		case B_COLORS_UPDATED:
++		{
++			// Switched to the light or dark appearance (Screen preferences):
++			// its own palette, defaults and revert point apply now.
++			if (ui_dark_mode() == fDarkMode)
++				break;
++
++			LoadSettings();
++			_UpdatePreviews(fCurrentColors);
++			rgb_color color = ui_color(fWhich);
++			fPicker->SetValue(color);
++			fColorPreview->SetColor(color);
++			fColorPreview->Invalidate();
++			Window()->PostMessage(kMsgUpdate);
++			break;
++		}
++
+ 		case UPDATE_COLOR:
+ 		{
+ 			// Received from the color fPicker when its color changes
+@@ -179,6 +196,9 @@ ColorsView::MessageReceived(BMessage* message)
+ void
+ ColorsView::LoadSettings()
+ {
++	fDarkMode = ui_dark_mode();
++	fDefaultColors.MakeEmpty();
++	fCurrentColors.MakeEmpty();
+ 	get_default_colors(&fDefaultColors);
+ 	get_current_colors(&fCurrentColors);
+ 	fPrevColors = fCurrentColors;
+diff --git a/src/preferences/appearance/ColorsView.h b/src/preferences/appearance/ColorsView.h
+index 4e071e8c..53e0d7ed 100644
+--- a/src/preferences/appearance/ColorsView.h
++++ b/src/preferences/appearance/ColorsView.h
+@@ -72,6 +72,8 @@ private:
+ 			BMessage			fPrevColors;
+ 			BMessage			fDefaultColors;
+ 			BMessage			fCurrentColors;
++			bool				fDarkMode;
++				// the appearance the colors above belong to
+ };
+ 
+ 
+diff --git a/src/preferences/screen/Constants.h b/src/preferences/screen/Constants.h
+index a773a2d1..198a85f2 100644
+--- a/src/preferences/screen/Constants.h
++++ b/src/preferences/screen/Constants.h
+@@ -45,6 +45,7 @@ static const uint32 kMsgWorkspaceLayoutChanged = 'wslc';
+ static const uint32 kMsgWorkspaceColumnsChanged = 'wscc';
+ static const uint32 kMsgWorkspaceRowsChanged = 'wsrc';
+ static const uint32 kMsgUIScaleChanged = 'uisc';
++static const uint32 kMsgDarkMode = 'dark';
+ 
+ // Constants
+ extern const char* kBackgroundsSignature;
+diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
+index 3c866fe3..11bbe191 100644
+--- a/src/preferences/screen/ScreenWindow.cpp
++++ b/src/preferences/screen/ScreenWindow.cpp
+@@ -29,6 +29,7 @@
+ #include <Application.h>
+ #include <Box.h>
+ #include <Button.h>
++#include <CheckBox.h>
+ #include <Catalog.h>
+ #include <ControlLook.h>
+ #include <Directory.h>
+@@ -743,6 +744,13 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+ 		fUIScaleMenu);
+ 	fUIScaleField->SetAlignment(B_ALIGN_RIGHT);
+ 
++	fOriginalDarkMode = ui_dark_mode();
++	fDarkModeBox = new BCheckBox("dark mode", B_TRANSLATE("Dark mode"),
++		new BMessage(kMsgDarkMode));
++	fDarkModeBox->SetToolTip(B_TRANSLATE("Windows, menus and controls use "
++		"dark colors. Applications that have a dark appearance use it."));
++	fDarkModeBox->SetValue(fOriginalDarkMode ? B_CONTROL_ON : B_CONTROL_OFF);
++
+ 	BLayoutBuilder::Group<>(outerControlsView)
+ 		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
+ 			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
+@@ -763,6 +771,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+ 			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
+ 			.Add(fUIScaleField->CreateLabelLayoutItem(), 0, 8)
+ 			.Add(fUIScaleField->CreateMenuBarLayoutItem(), 1, 8)
++			.Add(fDarkModeBox, 1, 9)
+ 		.End();
+ 
+ 	// TODO: we don't support getting the screen's preferred settings
+@@ -1569,6 +1578,12 @@ ScreenWindow::MessageReceived(BMessage* message)
+ 			screen.SetBrightness(fOriginalBrightness);
+ 			fBrightnessSlider->SetValue(fOriginalBrightness * 255);
+ 
++			if ((fDarkModeBox->Value() == B_CONTROL_ON) != fOriginalDarkMode) {
++				set_ui_dark_mode(fOriginalDarkMode);
++				fDarkModeBox->SetValue(fOriginalDarkMode
++					? B_CONTROL_ON : B_CONTROL_OFF);
++			}
++
+ 			_UpdateActiveMode();
+ 			break;
+ 		}
+@@ -1585,6 +1600,20 @@ ScreenWindow::MessageReceived(BMessage* message)
+ 			break;
+ 		}
+ 
++		case kMsgDarkMode:
++			// takes effect at once, like the other appearance settings
++			set_ui_dark_mode(fDarkModeBox->Value() == B_CONTROL_ON);
++			_CheckApplyEnabled();
++			break;
++
++		case B_COLORS_UPDATED:
++			// the appearance may have been switched elsewhere (screenmode)
++			fDarkModeBox->SetValue(ui_dark_mode()
++				? B_CONTROL_ON : B_CONTROL_OFF);
++			_CheckApplyEnabled();
++			BWindow::MessageReceived(message);
++			break;
++
+ 		case MAKE_INITIAL_MSG:
+ 			// user pressed "keep" in confirmation dialog
+ 			fModified = true;
+@@ -1689,7 +1718,8 @@ ScreenWindow::_CheckApplyEnabled()
+ 	fRevertButton->SetEnabled(columns != fOriginalWorkspacesColumns
+ 		|| rows != fOriginalWorkspacesRows
+ 		|| brightness != fOriginalBrightness
+-		|| fSelected != fOriginal);
++		|| fSelected != fOriginal
++		|| (fDarkModeBox->Value() == B_CONTROL_ON) != fOriginalDarkMode);
+ }
+ 
+ 
+diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
+index 8c67633f..ac79b904 100644
+--- a/src/preferences/screen/ScreenWindow.h
++++ b/src/preferences/screen/ScreenWindow.h
+@@ -19,6 +19,7 @@
+ 
+ 
+ class BBox;
++class BCheckBox;
+ class BPopUpMenu;
+ class BMenuField;
+ class BSlider;
+@@ -105,6 +106,8 @@ private:
+ 			BMenuField*		fTVStandardField;
+ 			BPopUpMenu*		fUIScaleMenu;
+ 			BMenuField*		fUIScaleField;
++			BCheckBox*		fDarkModeBox;
++			bool			fOriginalDarkMode;
+ 
+ 			BSlider*		fBrightnessSlider;
+ 
+diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
+index d2d4b39b..9aab829a 100644
+--- a/src/servers/app/Desktop.cpp
++++ b/src/servers/app/Desktop.cpp
+@@ -3578,6 +3578,30 @@ Desktop::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			break;
+ 		}
+ 
++		case AS_SET_DARK_MODE:
++		{
++			bool dark;
++			if (link.Read<bool>(&dark) != B_OK)
++				break;
++
++			// colors still waiting belong to the current palette
++			_FlushPendingColors();
++
++			BMessage colors;
++			bool switched;
++			{
++				LockedDesktopSettings settings(this);
++				switched = settings.SetDarkMode(dark, colors);
++			}
++			if (!switched)
++				break;
++
++			// set the other palette; everyone gets B_COLORS_UPDATED
++			fPendingColors = colors;
++			_FlushPendingColors();
++			break;
++		}
++
+ 		// ToDo: Remove this again. It is a message sent by the
+ 		// invalidate_on_exit kernel debugger add-on to trigger a redraw
+ 		// after exiting a kernel debugger session.
+@@ -3650,6 +3674,22 @@ Desktop::_FlushPendingColors()
+ 
+ 	bool changed[count];
+ 	LockedDesktopSettings settings(this);
++
++	// the colors being replaced, for views to recognize them (BTextView's
++	// text in the old text color)
++	BMessage previousColors;
++	{
++		int32 index = 0;
++		char* name = NULL;
++		type_code type;
++		while (fPendingColors.GetInfo(B_RGB_32_BIT_TYPE, index++, &name,
++				&type) == B_OK) {
++			color_which which = which_ui_color(name);
++			if (which != B_NO_COLOR)
++				previousColors.AddColor(name, settings.UIColor(which));
++		}
++	}
++
+ 	settings.SetUIColors(fPendingColors, &changed[0]);
+ 
+ 	int32 index = 0;
+@@ -3658,6 +3698,7 @@ Desktop::_FlushPendingColors()
+ 	rgb_color color;
+ 	color_which which = B_NO_COLOR;
+ 	BMessage clientMessage(B_COLORS_UPDATED);
++	BMessage clientPrevious;
+ 
+ 	while (fPendingColors.GetInfo(type, index, &name, &type) == B_OK) {
+ 		which = which_ui_color(name);
+@@ -3674,8 +3715,13 @@ Desktop::_FlushPendingColors()
+ 
+ 		// Ensure client only gets list of changed colors
+ 		clientMessage.AddColor(name, color);
++		rgb_color previous;
++		if (previousColors.FindColor(name, &previous) == B_OK)
++			clientPrevious.AddColor(name, previous);
+ 		++index;
+ 	}
++	if (!clientPrevious.IsEmpty())
++		clientMessage.AddMessage("be:previous colors", &clientPrevious);
+ 
+ 	// Notify client applications
+ 	BAutolock appListLock(fApplicationsLock);
+diff --git a/src/servers/app/DesktopSettings.cpp b/src/servers/app/DesktopSettings.cpp
+index 1ab1fa60..65ea3728 100644
+--- a/src/servers/app/DesktopSettings.cpp
++++ b/src/servers/app/DesktopSettings.cpp
+@@ -85,6 +85,9 @@ DesktopSettingsPrivate::_SetDefaults()
+ 		sizeof(color_map));
+ 	memcpy((void*)fShared.colors, BPrivate::kDefaultColors,
+ 		sizeof(rgb_color) * kColorWhichCount);
++	fShared.dark_mode = false;
++	for (int32 i = 0; i < kColorWhichCount; i++)
++		fInactiveColors[i] = B_TRANSPARENT_COLOR;
+ 
+ 	gSubpixelAntialiasing = true;
+ 	fCompositedDesktop = COMPOSITED_DESKTOP_DEFAULT;
+@@ -379,6 +382,21 @@ DesktopSettingsPrivate::_Load()
+ 					fShared.colors[i] = B_TRANSPARENT_COLOR;
+ 				}
+ 			}
++
++			// light or dark appearance, and the other one's palette
++			bool darkMode;
++			if (settings.FindBool("dark mode", &darkMode) == B_OK)
++				fShared.dark_mode = darkMode;
++			for (int32 i = 0; i < kColorWhichCount; i++) {
++				char colorName[24];
++				snprintf(colorName, sizeof(colorName), "inactive color%" B_PRId32,
++					(int32)index_to_color_which(i));
++
++				if (settings.FindInt32(colorName, (int32*)&fInactiveColors[i])
++						!= B_OK) {
++					fInactiveColors[i] = B_TRANSPARENT_COLOR;
++				}
++			}
+ 		}
+ 	}
+ 
+@@ -540,6 +558,17 @@ DesktopSettingsPrivate::Save(uint32 mask)
+ 				settings.AddInt32(colorName, (const int32&)fShared.colors[i]);
+ 			}
+ 
++			settings.AddBool("dark mode", fShared.dark_mode);
++			for (int32 i = 0; i < kColorWhichCount; i++) {
++				if (fInactiveColors[i] == B_TRANSPARENT_COLOR)
++					continue;
++
++				char colorName[24];
++				snprintf(colorName, sizeof(colorName), "inactive color%" B_PRId32,
++					(int32)index_to_color_which(i));
++				settings.AddInt32(colorName, (const int32&)fInactiveColors[i]);
++			}
++
+ 			BFile file;
+ 			status = file.SetTo(path.Path(), B_CREATE_FILE | B_ERASE_FILE
+ 				| B_READ_WRITE);
+@@ -816,6 +845,44 @@ DesktopSettingsPrivate::UIColor(color_which which) const
+ }
+ 
+ 
++/*!	Switches to the light or the dark appearance. The current palette is kept
++	as the other appearance's, and \a colors gets the palette to switch to:
++	the one last used in that appearance, or its defaults. The desktop color
++	is not part of either. Returns \c false when \a dark is the current
++	appearance already.
++*/
++bool
++DesktopSettingsPrivate::SetDarkMode(bool dark, BMessage& colors)
++{
++	if (fShared.dark_mode == dark)
++		return false;
++
++	for (int32 i = 0; i < kColorWhichCount; i++) {
++		color_which which = index_to_color_which(i);
++		if (which == B_DESKTOP_COLOR || color_which_to_index(which) != i)
++			continue;
++
++		rgb_color color = fInactiveColors[i];
++		if (color == B_TRANSPARENT_COLOR)
++			color = BPrivate::GetSystemColor(which, dark);
++
++		fInactiveColors[i] = fShared.colors[i];
++		colors.AddColor(ui_color_name(which), color);
++	}
++
++	fShared.dark_mode = dark;
++	Save(kAppearanceSettings);
++	return true;
++}
++
++
++bool
++DesktopSettingsPrivate::DarkMode() const
++{
++	return fShared.dark_mode;
++}
++
++
+ void
+ DesktopSettingsPrivate::SetCompositedDesktop(bool composited)
+ {
+@@ -1153,6 +1220,13 @@ DesktopSettings::UIColor(color_which which) const
+ }
+ 
+ 
++bool
++DesktopSettings::DarkMode() const
++{
++	return fSettings->DarkMode();
++}
++
++
+ bool
+ DesktopSettings::CompositedDesktop() const
+ {
+@@ -1408,6 +1482,13 @@ LockedDesktopSettings::SetCompositedLampEffect(bool lamp)
+ }
+ 
+ 
++bool
++LockedDesktopSettings::SetDarkMode(bool dark, BMessage& colors)
++{
++	return fSettings->SetDarkMode(dark, colors);
++}
++
++
+ void
+ LockedDesktopSettings::SetSubpixelAntialiasing(bool subpix)
+ {
+diff --git a/src/servers/app/DesktopSettings.h b/src/servers/app/DesktopSettings.h
+index 22a61594..97b7332e 100644
+--- a/src/servers/app/DesktopSettings.h
++++ b/src/servers/app/DesktopSettings.h
+@@ -70,6 +70,7 @@ public:
+ 			const BMessage*		WorkspacesMessage(int32 index) const;
+ 
+ 			rgb_color			UIColor(color_which which) const;
++			bool				DarkMode() const;
+ 
+ 			bool				SubpixelAntialiasing() const;
+ 			bool				CompositedDesktop() const;
+@@ -113,6 +114,7 @@ public:
+ 
+ 			void				SetUIColors(const BMessage& colors,
+ 									bool* changed = NULL);
++			bool				SetDarkMode(bool dark, BMessage& colors);
+ 
+ 			void				SetSubpixelAntialiasing(bool subpix);
+ 			void				SetCompositedDesktop(bool composited);
+diff --git a/src/servers/app/DesktopSettingsPrivate.h b/src/servers/app/DesktopSettingsPrivate.h
+index 510e7669..03f1c9b8 100644
+--- a/src/servers/app/DesktopSettingsPrivate.h
++++ b/src/servers/app/DesktopSettingsPrivate.h
+@@ -14,6 +14,7 @@
+ #include "DesktopSettings.h"
+ 
+ #include <Locker.h>
++#include <ServerReadOnlyMemory.h>
+ 
+ #include "ServerFont.h"
+ 
+@@ -84,6 +85,11 @@ public:
+ 
+ 			rgb_color			UIColor(color_which which) const;
+ 
++			bool				SetDarkMode(bool dark, BMessage& colors);
++									// returns the colors of the other
++									// palette, to be set with SetUIColors()
++			bool				DarkMode() const;
++
+ 			void				SetSubpixelAntialiasing(bool subpix);
+ 			bool				SubpixelAntialiasing() const;
+ 			void				SetCompositedDesktop(bool composited);
+@@ -148,6 +154,9 @@ private:
+ 			uint8				fCompositedGlassOpacity;
+ 			bool				fCompositedLampEffect;
+ 			BString				fControlLook;
++			rgb_color			fInactiveColors[kColorWhichCount];
++									// the palette of the other appearance;
++									// B_TRANSPARENT_COLOR for its default
+ 
+ 			server_read_only_memory& fShared;
+ };
+diff --git a/src/servers/app/ProfileMessageSupport.cpp b/src/servers/app/ProfileMessageSupport.cpp
+index a390f20a..8731d171 100644
+--- a/src/servers/app/ProfileMessageSupport.cpp
++++ b/src/servers/app/ProfileMessageSupport.cpp
+@@ -164,6 +164,7 @@ string_for_message_code(uint32 code)
+ 		// Global function call defs
+ 		CODE(AS_SET_UI_COLORS);
+ 		CODE(AS_SET_UI_COLOR);
++		CODE(AS_SET_DARK_MODE);
+ 		CODE(AS_SET_DECORATOR);
+ 		CODE(AS_GET_DECORATOR);
+ 
+diff --git a/src/servers/app/decorator/DefaultDecorator.cpp b/src/servers/app/decorator/DefaultDecorator.cpp
+index 6ac5e33b..99a1531e 100644
+--- a/src/servers/app/decorator/DefaultDecorator.cpp
++++ b/src/servers/app/decorator/DefaultDecorator.cpp
+@@ -162,7 +162,7 @@ DefaultDecorator::GetComponentColors(Component component, uint8 highlight,
+ 		default:
+ 			if (tab && tab->buttonFocus) {
+ 				_colors[0] = tint_color(fFocusFrameColor, B_DARKEN_2_TINT);
+-				_colors[1] = tint_color(fFocusFrameColor, B_LIGHTEN_2_TINT);
++				_colors[1] = _Lighten(fFocusFrameColor, B_LIGHTEN_2_TINT);
+ 				_colors[2] = fFocusFrameColor;
+ 				_colors[3] = tint_color(fFocusFrameColor,
+ 					(B_DARKEN_1_TINT + B_NO_TINT) / 2);
+@@ -170,7 +170,7 @@ DefaultDecorator::GetComponentColors(Component component, uint8 highlight,
+ 				_colors[5] = tint_color(fFocusFrameColor, B_DARKEN_3_TINT);
+ 			} else {
+ 				_colors[0] = tint_color(fNonFocusFrameColor, B_DARKEN_2_TINT);
+-				_colors[1] = tint_color(fNonFocusFrameColor, B_LIGHTEN_2_TINT);
++				_colors[1] = _Lighten(fNonFocusFrameColor, B_LIGHTEN_2_TINT);
+ 				_colors[2] = fNonFocusFrameColor;
+ 				_colors[3] = tint_color(fNonFocusFrameColor,
+ 					(B_DARKEN_1_TINT + B_NO_TINT) / 2);
+@@ -808,7 +808,7 @@ DefaultDecorator::_DrawBlendedRect(DrawingEngine* engine, const BRect rect,
+ 		startColor = tint_color(colors[COLOR_BUTTON], B_DARKEN_1_TINT);
+ 		endColor = colors[COLOR_BUTTON_LIGHT];
+ 	} else {
+-		startColor = tint_color(colors[COLOR_BUTTON], B_LIGHTEN_MAX_TINT);
++		startColor = _Lighten(colors[COLOR_BUTTON], B_LIGHTEN_MAX_TINT);
+ 		endColor = colors[COLOR_BUTTON];
+ 	}
+ 
+diff --git a/src/servers/app/decorator/TabDecorator.cpp b/src/servers/app/decorator/TabDecorator.cpp
+index 544ac518..367e6d68 100644
+--- a/src/servers/app/decorator/TabDecorator.cpp
++++ b/src/servers/app/decorator/TabDecorator.cpp
+@@ -208,24 +208,38 @@ TabDecorator::UpdateColors(DesktopSettings& settings)
+ 	// Desktop is write locked, so be quick about it.
+ 	fFocusFrameColor		= settings.UIColor(B_WINDOW_BORDER_COLOR);
+ 	fFocusTabColor			= settings.UIColor(B_WINDOW_TAB_COLOR);
+-	fFocusTabColorLight		= tint_color(fFocusTabColor,
++	fFocusTabColorLight		= _Lighten(fFocusTabColor,
+ 								(B_LIGHTEN_MAX_TINT + B_LIGHTEN_2_TINT) / 2);
+-	fFocusTabColorBevel		= tint_color(fFocusTabColor, B_LIGHTEN_2_TINT);
++	fFocusTabColorBevel		= _Lighten(fFocusTabColor, B_LIGHTEN_2_TINT);
+ 	fFocusTabColorShadow	= tint_color(fFocusTabColor,
+ 								(B_DARKEN_1_TINT + B_NO_TINT) / 2);
+ 	fFocusTextColor			= settings.UIColor(B_WINDOW_TEXT_COLOR);
+ 
+ 	fNonFocusFrameColor		= settings.UIColor(B_WINDOW_INACTIVE_BORDER_COLOR);
+ 	fNonFocusTabColor		= settings.UIColor(B_WINDOW_INACTIVE_TAB_COLOR);
+-	fNonFocusTabColorLight	= tint_color(fNonFocusTabColor,
++	fNonFocusTabColorLight	= _Lighten(fNonFocusTabColor,
+ 								(B_LIGHTEN_MAX_TINT + B_LIGHTEN_2_TINT) / 2);
+-	fNonFocusTabColorBevel	= tint_color(fNonFocusTabColor, B_LIGHTEN_2_TINT);
++	fNonFocusTabColorBevel	= _Lighten(fNonFocusTabColor, B_LIGHTEN_2_TINT);
+ 	fNonFocusTabColorShadow	= tint_color(fNonFocusTabColor,
+ 								(B_DARKEN_1_TINT + B_NO_TINT) / 2);
+ 	fNonFocusTextColor = settings.UIColor(B_WINDOW_INACTIVE_TEXT_COLOR);
+ }
+ 
+ 
++/*!	Lightens \a base like tint_color(). A light color is close to white
++	already, so the light appearance's bevels and highlights are a few shades
++	lighter than the color; on a dark color the same tint would be a glaring
++	line, so there the step is a quarter as large.
++*/
++/*static*/ rgb_color
++TabDecorator::_Lighten(rgb_color base, float tint)
++{
++	if (tint < B_NO_TINT && base.IsDark())
++		tint = B_NO_TINT - (B_NO_TINT - tint) / 4;
++	return tint_color(base, tint);
++}
++
++
+ void
+ TabDecorator::_DoLayout()
+ {
+diff --git a/src/servers/app/decorator/TabDecorator.h b/src/servers/app/decorator/TabDecorator.h
+index efb4ef81..55c2ca03 100644
+--- a/src/servers/app/decorator/TabDecorator.h
++++ b/src/servers/app/decorator/TabDecorator.h
+@@ -76,6 +76,10 @@ public:
+ 	virtual void				UpdateColors(DesktopSettings& settings);
+ 
+ protected:
++	static	rgb_color			_Lighten(rgb_color base, float tint);
++									// tint_color() lightening, gentler on
++									// dark colors (the dark appearance)
++
+ 	virtual	void				_DoLayout();
+ 	virtual	void				_DoOutlineLayout();
+ 	virtual	void				_DoTabLayout();

@@ -2583,6 +2583,34 @@ static void SeamRead(int fd) {             // a thread of its own
     });
 }
 
+// The Mac's light or dark appearance, for RenkuOS's (0096): told to
+// renku_windows on each connection and when the Mac switches, unless
+// QEMU_FOLLOW_APPEARANCE=0. A renku_windows from before 0096 ignores it.
+static BOOL gSeamAppearance = YES;
+
+static NSString* SeamAppearanceLine(void) {
+    // (tests/window-e2e.sh: what to say, without the Mac's own switched)
+    const char* force = getenv("QEMU_APPEARANCE_FORCE");
+    if (force != NULL && (strcmp(force, "dark") == 0 || strcmp(force, "light") == 0))
+        return [NSString stringWithFormat:@"appearance %s\n", force];
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+    CFPropertyListRef style = CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"),
+        kCFPreferencesAnyApplication);
+    BOOL dark = style != NULL && CFGetTypeID(style) == CFStringGetTypeID()
+        && CFStringCompare((CFStringRef)style, CFSTR("Dark"), kCFCompareCaseInsensitive)
+            == kCFCompareEqualTo;
+    if (style != NULL)
+        CFRelease(style);
+    return dark ? @"appearance dark\n" : @"appearance light\n";
+}
+
+static void SeamSendAppearance(int fd) {   // on gSeamQueue
+    if (!gSeamAppearance || fd < 0)
+        return;
+    NSData* data = [SeamAppearanceLine() dataUsingEncoding:NSUTF8StringEncoding];
+    send(fd, data.bytes, data.length, 0);
+}
+
 static void SeamConnect(void) {            // on gSeamQueue
     if (gSeamFd >= 0)
         return;
@@ -2607,6 +2635,7 @@ static void SeamConnect(void) {            // on gSeamQueue
     }
     gSeamFd = fd;
     [NSThread detachNewThreadWithBlock:^{ SeamRead(fd); }];
+    SeamSendAppearance(fd);
 }
 
 // --- in and out
@@ -2769,6 +2798,15 @@ static void SetUpSeamless(void) {
         2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
     dispatch_source_set_event_handler(timer, ^{ SeamConnect(); });
     dispatch_resume(timer);
+    const char* follow = getenv("QEMU_FOLLOW_APPEARANCE");
+    gSeamAppearance = follow == NULL || strcmp(follow, "0") != 0;
+    if (gSeamAppearance) {
+        [[NSDistributedNotificationCenter defaultCenter]
+            addObserverForName:@"AppleInterfaceThemeChangedNotification" object:nil queue:nil
+            usingBlock:^(NSNotification* note) {
+                dispatch_async(gSeamQueue, ^{ SeamSendAppearance(gSeamFd); });
+            }];
+    }
 
     static QNSeamMenuTarget* target;
     target = [QNSeamMenuTarget new];

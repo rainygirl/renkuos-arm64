@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0089
+### 오디오 너머: 0005-0094
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -150,6 +150,11 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0087-airos-kernel-fixes` | air/OS에서(MIT): arm64 타이머 틱을 `B_NO_LOCK_VECTOR`로 설치(모든 CPU의 틱이 스핀락 하나를 잡았습니다. QEMU/HVF에서 사운드 플레이어를 반복해 켜고 끄면 "Failed to acquire spinlock"으로 패닉), VirtIO 1 장치의 virtio_net 헤더 크기(#257), packagefs 고침 셋: 패키지 변경이 바꾼 파일의 `fstat()`(#262, 0036과 이웃), 지우거나 업데이트한 패키지의 메모리 해제(#263), `last_modified` 쿼리(#261). |
 | `0088-network-shares-smbfs` | air/OS에서(MIT, libsmb2는 LGPL-2.1): SMB2/SMB3 공유. libsmb2 6.2 위의 `smbfs`(userlandfs 애드온, renku_macfs와 함께 userland_fs.hpkg에), 공유를 기억하고 부팅 때 마운트하는 mount_server, Tracker 설정의 "네트워크 공유" 페이지와 마운트 메뉴. 암호는 키 저장소에 둡니다. |
 | `0089-clipper-clipboard-history` | air/OS의 Clipper(MIT): Deskbar의 클립보드 기록. 텍스트, 서식 있는 텍스트, 그림, 파일을 기억하고 검색, 고정, 연 곳에 다시 붙여넣기(Alt+V를 누르고 있거나 Shift+Alt+V). Alt+V 필터는 Clipper가 실행 중일 때만 작동하게 고쳤습니다(입력 스레드 밖에서 1초마다 확인). 그래서 누군가 켜기 전까지 붙여넣기는 예전 그대로입니다. |
+| `0090-dark-mode` | air/OS의 다크 모드(MIT, ee481831a8): 밝은 모양과 어두운 모양이 각자 팔레트를 갖고, Screen의 "Dark mode" 체크박스나 `screenmode --dark-mode on\|off`로 바꿉니다(`screenmode --dark-mode`는 지금 상태를 출력). app_server가 공유 메모리에 상태를 둡니다(`ui_dark_mode()`, `set_ui_dark_mode()`; `ui_is_dark()`는 색이 어두워 보이는지로 그대로 둠). 컨트롤과 창 장식은 어두운 색을 덜 밝히고, `B_COLORS_UPDATED`에 바뀌기 전 색이 실려 예전 시스템 색의 글자도 다시 칠해집니다. Deskbar 아이콘 전환은 air/OS 것 대신 RenkuOS 것을 유지합니다. |
+| `0091-airos-boot-time` | air/OS의 부팅 시간 단축(MIT): 로더가 패키지의 마지막 압축 해제 조각 두 개와 볼륨마다 BFS 블록 네 개를 기억하고, 정렬이 맞지 않는 읽기도 펌웨어에 한 번에 요청합니다. 마운트 뒤 장치 재탐색은 드라이버 목록을 재사용합니다(air/OS의 QEMU arm64 측정에서 디렉터리 순회 689회가 11회로). app_server는 글꼴을 찾을 때 파일마다 한 번만 열고, package_daemon은 필요 없는 첫 부팅 준비를 건너뜁니다. 이 트리에 없는 air/OS 변경 위의 것(글꼴 정보 캐시, ICU 지연 로드, input_server 지연 로드, packagefs 깊은 노드)은 뺐습니다. |
+| `0092-airos-memory` | air/OS의 메모리 반환(MIT): 한꺼번에 쓰고 남은 빈 slab을 시간이 지나면 돌려주고, runtime_loader는 재배치 뒤 큰 심볼 캐시를 풀며, app_server는 해제된 비트맵 페이지를 돌려주고 큰 비트맵에는 성장 예약을 하지 않습니다. 가용 메모리는 페이지 카운터에서 읽습니다. |
+| `0093-airos-hardening` | air/OS의 사용자 영역 보안 강화(MIT): 이 트리가 빌드하는 것에 실행 불가 스택, RELRO, BIND_NOW. 재배치 뒤 RELRO 구역을 읽기 전용으로(이것을 가진 미리 빌드된 패키지에도). 스택 카나리 첫 바이트 0, 심볼릭 링크 확장 길이 제한, `_FORTIFY_SOURCE` 헤더(프로그램이 요청할 때만). 키 저장소(SMB 암호, 0088)는 본인만: 0700/0600, 심볼릭 링크 거부, 손상된 데이터베이스는 지우지 않고 보존. |
+| `0094-follow-mac-appearance` | renku_windows(0067)가 Mac에서 "appearance dark\|light"를 받아 다크 모드(0090)를 맞춥니다. qemu-notch dylib이 연결할 때와 Mac 외관이 바뀔 때 보냅니다. `RENKU_FOLLOW_MAC_APPEARANCE=0`이면 끕니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

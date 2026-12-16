@@ -1,0 +1,38 @@
+From: RENKU arm64
+Subject: [PATCH] renku_windows: RenkuOS light or dark with the Mac
+
+renku_windows (0067) takes one more line from the Mac, "appearance dark"
+or "appearance light", and switches RenkuOS's dark mode (0090,
+set_ui_dark_mode()) to match when it differs. The qemu-notch dylib sends
+it on each connection and whenever the Mac's appearance changes
+(AppleInterfaceThemeChangedNotification); RENKU_FOLLOW_MAC_APPEARANCE=0
+in the launcher stops it, and Screen's check box is then the only switch.
+A dylib from before this sends nothing, and a renku_windows from before
+it ignores the line.
+---
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index e1e0b26c..548c3479 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -47,6 +47,8 @@
+  *	fetch <id> <path>	"file <id> <length>\n" and that many bytes: the
+  *				file or folder as a tar archive, 256 MB at most
+  *				(length 0: it could not be made)
++ *	appearance <dark|light>	(0094) the Mac's appearance: RenkuOS's dark
++ *				mode (Screen's, 0090) switched to match
+  *
+  * (renku_windows --drag-test <path>: a window that, pressed, drags that
+  * file, as Tracker would; for tests/window-e2e.sh, which runs a copy of
+@@ -730,6 +732,12 @@ private:
+ 			pthread_mutex_lock(&fLock);
+ 			send_all(socket, menus);
+ 			pthread_mutex_unlock(&fLock);
++		} else if (strncmp(line, "appearance ", 11) == 0) {
++			bool dark = strcmp(line + 11, "dark") == 0;
++			if (dark || strcmp(line + 11, "light") == 0) {
++				if (ui_dark_mode() != dark)
++					set_ui_dark_mode(dark);
++			}
+ 		} else if (strncmp(line, "menu ", 5) == 0) {
+ 			char path[64];
+ 			if (sscanf(line, "menu %" B_SCNd32 " %63s", &token, path) == 2)

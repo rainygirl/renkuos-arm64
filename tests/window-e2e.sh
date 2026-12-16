@@ -59,6 +59,9 @@ export RENKU_PRINTERS=0 RENKU_TO_MAC=0 RENKU_MAC_FOLDER=0 RENKU_UPDATE=0 RENKU_S
 export RENKU_NOTIFY_CMD=/usr/bin/true RENKU_REPORT_DIR="$E2E_DIR/reports"
 export RENKU_CLIPBOARD_PASTEBOARD="renku-window-e2e-$$" RENKU_CLIPBOARD_DIR="$E2E_DIR/clipboard-files"
 export RENKU_NOTCH_TEST="$SOCKS/notch"
+# (what the dylib tells renku_windows of the Mac's appearance: dark here,
+# whatever the runner's, which is not switched)
+export RENKU_APPEARANCE_FORCE=dark
 if [ "$(sysctl -n kern.hv_support 2>/dev/null || echo 0)" != 1 ]; then
 	TCG=1
 	ARGS=(--live --window --tcg)
@@ -273,6 +276,9 @@ ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1 \
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
+dark_mode() { [ "$(guest 'screenmode --dark-mode' 2>/dev/null)" = on ]; }
+wait_for 60 dark_mode && pass "RenkuOS turned dark with the Mac (0090, 0096)" \
+	|| fail "RenkuOS is not dark: screenmode says '$(guest 'screenmode --dark-mode' 2>&1 | head -c 200)'"
 sleep 20
 
 # The window at rest: an idle desktop changes little (0063)

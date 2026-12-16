@@ -1,0 +1,963 @@
+From: RENKU arm64
+Subject: [PATCH] Boot-time improvements from air/OS: loader reads, device reprobe, fonts, first boot
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS. Measured by air/OS on QEMU (x86_64 and arm64,
+USB boot disk) as time to a responsive Tracker and Deskbar:
+
+- 13aa03f4a4 "boot: reuse the last decompressed chunk of a package heap"
+  and 02d89acbc3 "boot: retain two adjacent package chunks when memory
+  permits": the loader reads ELF headers, sections and relocations of
+  the kernel and its modules separately, mostly from the same one or two
+  64 KiB chunks of haiku.hpkg, and decompressed each chunk again every
+  time. Under _BOOT_MODE only (kernel and userland buffers unchanged).
+  Taken unchanged, without the guest test.
+- 20913e05e7 "boot/bfs: reuse small blocks across directory and stream
+  lookups": four cached BFS blocks per loader volume. air/OS: 2048 loader
+  disk requests on a QEMU USB image down to 646 with the chunk reuse.
+  Adapted: this tree's boot CachedNode::InternalSetTo() returns an error
+  on a failed read; it now calls Volume::ReadBlock() and also forgets its
+  block number then, since a short read can have overwritten its buffer.
+- ee3de2da11 "boot/bfs: read a contiguous package chunk in one firmware
+  request": a read within one extent that is not block-aligned goes to
+  the device in one request, not one for the head, one for the body and
+  one for the tail; falls back to the aligned path on a short or failed
+  read. Only for bios_ia32 and efi (arm64 is efi here; EfiDevice::ReadAt
+  already handles partial sectors through its bounce buffer). Unchanged.
+- 263a9434b1 "kernel: reuse driver lists during the post-mount device
+  reprobe": on QEMU arm64 with a USB boot disk, 106 device nodes made
+  689 driver directory walks and 5,938 module image loads; with the lists
+  kept for the one walk, 11 and 61. Each node still picks its own
+  drivers; hotplug and later probes are uncached. Unchanged, without the
+  guest test.
+- 6b2454efb8 "app_server: open ordinary fonts once during discovery":
+  FreeType opened every font file three times (count faces, count named
+  instances, open); now once, variable fonts still get only their named
+  instances. Adapted: here a FontStyle still keeps its face open, and
+  FontManager::_AddFont() takes no "lazy" argument.
+- 585d779aaa "package_daemon: skip empty first-boot preparation": first
+  boot no longer prepares (and logs) every package with no users, groups
+  or global writable files; all of them still get their post-install
+  scripts. Unchanged.
+
+Left out:
+- 0b9cdc9697 (font metadata cache across boots): builds on air/OS's
+  app_server that keeps no FreeType face open per style (6ee1472179 and
+  others), not in this tree; here every style still opens its face.
+- 61b3fb58f0: a fix to air/OS's shared font generation, which this tree
+  does not have.
+- 7962d54a78 (ICU locale categories and system catalog on demand):
+  depends on air/OS's libroot time conversion rewrite (216917cd86, with
+  a commpage change) and its locale startup fix (69936e10b9); too much
+  of libroot, which every program uses, to carry for this.
+- 423ed5e9d0 (input_server loads optional add-ons when needed): of its
+  optional add-ons only wacom and padblocker exist here, so it would save
+  two add-on loads, for path watches shared with the device add-ons
+  (air/OS needed 4a5b8e8253 for that) and a change to the mouse add-on.
+  All of this port's input add-ons would have loaded as before anyway.
+- f93c502fa3 (packagefs deep nodes): builds on air/OS's lazily read
+  application directories (0e9006e51a), not in this tree.
+- a2517bd8de (boot measurement probe and scripts): a test tool, not image
+  code; boots are timed by this repository's own tests.
+---
+diff --git a/headers/private/package/hpkg/PackageFileHeapAccessorBase.h b/headers/private/package/hpkg/PackageFileHeapAccessorBase.h
+index d53f0bd4..bd9b6dc5 100644
+--- a/headers/private/package/hpkg/PackageFileHeapAccessorBase.h
++++ b/headers/private/package/hpkg/PackageFileHeapAccessorBase.h
+@@ -89,8 +89,7 @@ public:
+ 			// normally used after cloning a PackageFileHeapReader only
+ 			void				SetErrorOutput(BErrorOutput* errorOutput)
+ 									{ fErrorOutput = errorOutput; }
+-			void				SetFile(BPositionIO* file)
+-									{ fFile = file; }
++			void				SetFile(BPositionIO* file);
+ 
+ 	// BAbstractBufferedDataReader
+ 	virtual	status_t			ReadDataToOutput(off_t offset,
+@@ -127,6 +126,11 @@ protected:
+ 			uint64				fCompressedHeapSize;
+ 			uint64				fUncompressedHeapSize;
+ 			DecompressionAlgorithmOwner* fDecompressionAlgorithm;
++#ifdef _BOOT_MODE
++			uint16*				fCachedChunks;
++			uint64				fCachedChunkIndex[2];
++			uint8				fChunkSlotMask;
++#endif
+ };
+ 
+ 
+diff --git a/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp b/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
+index f6484436..f20634c5 100644
+--- a/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
++++ b/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
+@@ -475,13 +475,14 @@ CachedNode::InternalSetTo(Transaction* transaction, off_t offset)
+ 		}
+ 		fNode = NULL;
+ 
+-		ssize_t result = read_pos(volume->Device(),
+-			newBlockNumber << volume->BlockShift(),
+-			fBlock, volume->BlockSize());
+-		if (result < 0)
+-			RETURN_ERROR(result);
+-		if (result != (ssize_t)volume->BlockSize())
+-			RETURN_ERROR(B_IO_ERROR);
++		// The boot volume keeps a few recently read blocks, and never
++		// serves a failed or short read from them.
++		status_t status = volume->ReadBlock(newBlockNumber, fBlock);
++		if (status != B_OK) {
++			// fBlock may hold part of the failed read now.
++			fBlockNumber = -1;
++			RETURN_ERROR(status);
++		}
+ 
+ 		block = fBlock;
+ 		fWritable = false;
+diff --git a/src/kits/package/hpkg/PackageFileHeapAccessorBase.cpp b/src/kits/package/hpkg/PackageFileHeapAccessorBase.cpp
+index bfb98be6..c41cde23 100644
+--- a/src/kits/package/hpkg/PackageFileHeapAccessorBase.cpp
++++ b/src/kits/package/hpkg/PackageFileHeapAccessorBase.cpp
+@@ -195,6 +195,11 @@ PackageFileHeapAccessorBase::PackageFileHeapAccessorBase(
+ 	fUncompressedHeapSize(0),
+ 	fDecompressionAlgorithm(decompressionAlgorithm)
+ {
++#ifdef _BOOT_MODE
++	fCachedChunks = NULL;
++	fChunkSlotMask = 0;
++	fCachedChunkIndex[0] = fCachedChunkIndex[1] = UINT64_MAX;
++#endif
+ 	if (fDecompressionAlgorithm != NULL)
+ 		fDecompressionAlgorithm->AcquireReference();
+ }
+@@ -202,11 +207,24 @@ PackageFileHeapAccessorBase::PackageFileHeapAccessorBase(
+ 
+ PackageFileHeapAccessorBase::~PackageFileHeapAccessorBase()
+ {
++#ifdef _BOOT_MODE
++	free(fCachedChunks);
++#endif
+ 	if (fDecompressionAlgorithm != NULL)
+ 		fDecompressionAlgorithm->ReleaseReference();
+ }
+ 
+ 
++void
++PackageFileHeapAccessorBase::SetFile(BPositionIO* file)
++{
++	fFile = file;
++#ifdef _BOOT_MODE
++	fCachedChunkIndex[0] = fCachedChunkIndex[1] = UINT64_MAX;
++#endif
++}
++
++
+ status_t
+ PackageFileHeapAccessorBase::ReadDataToOutput(off_t offset, size_t size,
+ 	BDataIO* output)
+@@ -259,6 +277,25 @@ PackageFileHeapAccessorBase::ReadDataToOutput(off_t offset, size_t size,
+ 	localScratch.iov_base = (quadChunkBuffer + (kChunkSize * 2));
+ 	localScratch.iov_len = kChunkSize * 2;
+ 	scratch = &localScratch;
++#elif defined(_BOOT_MODE)
++	MemoryDeleter compressedMemoryDeleter;
++	compressedDataBuffer = NULL;
++
++	// ELF headers, sections and relocations often alternate between two
++	// adjacent chunks. The loader is single-threaded and mounts read-only
++	// packages. Keep both chunks when possible, falling back to one buffer.
++	if (fCachedChunks == NULL) {
++		if (fUncompressedHeapSize > kChunkSize) {
++			fCachedChunks = (uint16*)malloc(2 * kChunkSize);
++			if (fCachedChunks != NULL)
++				fChunkSlotMask = 1;
++		}
++		if (fCachedChunks == NULL) {
++			fCachedChunks = (uint16*)malloc(kChunkSize);
++			if (fCachedChunks == NULL)
++				return B_NO_MEMORY;
++		}
++	}
+ #else
+ 	MemoryDeleter compressedMemoryDeleter, uncompressedMemoryDeleter;
+ 	compressedDataBuffer = (uint16*)malloc(kChunkSize);
+@@ -267,8 +304,10 @@ PackageFileHeapAccessorBase::ReadDataToOutput(off_t offset, size_t size,
+ 	uncompressedMemoryDeleter.SetTo(uncompressedDataBuffer);
+ #endif
+ 
++#ifndef _BOOT_MODE
+ 	if (compressedDataBuffer == NULL || uncompressedDataBuffer == NULL)
+ 		return B_NO_MEMORY;
++#endif
+ 
+ 	// read the data
+ 	size_t chunkIndex = size_t(offset / kChunkSize);
+@@ -276,10 +315,29 @@ PackageFileHeapAccessorBase::ReadDataToOutput(off_t offset, size_t size,
+ 	size_t remainingBytes = size;
+ 
+ 	while (remainingBytes > 0) {
+-		status_t error = ReadAndDecompressChunk(chunkIndex,
+-			compressedDataBuffer, uncompressedDataBuffer, scratch);
+-		if (error != B_OK)
+-			return error;
++		status_t error;
++		bool readChunk = true;
++#ifdef _BOOT_MODE
++		size_t slot = chunkIndex & fChunkSlotMask;
++		uncompressedDataBuffer = fCachedChunks
++			+ slot * (kChunkSize / sizeof(uint16));
++		readChunk = chunkIndex != fCachedChunkIndex[slot];
++		if (readChunk && compressedDataBuffer == NULL) {
++			compressedDataBuffer = (uint16*)malloc(kChunkSize);
++			if (compressedDataBuffer == NULL)
++				return B_NO_MEMORY;
++			compressedMemoryDeleter.SetTo(compressedDataBuffer);
++		}
++#endif
++		if (readChunk) {
++			error = ReadAndDecompressChunk(chunkIndex,
++				compressedDataBuffer, uncompressedDataBuffer, scratch);
++#ifdef _BOOT_MODE
++			fCachedChunkIndex[slot] = error == B_OK ? chunkIndex : UINT64_MAX;
++#endif
++			if (error != B_OK)
++				return error;
++		}
+ 
+ 		size_t toWrite = std::min((size_t)kChunkSize - inChunkOffset,
+ 			remainingBytes);
+diff --git a/src/servers/app/font/GlobalFontManager.cpp b/src/servers/app/font/GlobalFontManager.cpp
+index 594a3854..c6631a99 100644
+--- a/src/servers/app/font/GlobalFontManager.cpp
++++ b/src/servers/app/font/GlobalFontManager.cpp
+@@ -716,39 +716,43 @@ GlobalFontManager::_AddFont(font_directory& directory, BEntry& entry)
+ 	if (status < B_OK)
+ 		return status;
+ 
+-	FT_Face face;
+-	FT_Error error = FT_New_Face(gFreeTypeLibrary, path.Path(), -1, &face);
+-	if (error != 0)
+-		return B_ERROR;
+-	FT_Long count = face->num_faces;
+-	FT_Done_Face(face);
+-
+-	for (FT_Long i = 0; i < count; i++) {
+-		FT_Error error = FT_New_Face(gFreeTypeLibrary, path.Path(), -(i + 1), &face);
+-		if (error != 0)
+-			return B_ERROR;
+-		uint32 variableCount = (face->style_flags & 0x7fff0000) >> 16;
+-		FT_Done_Face(face);
+-
+-		uint32 j = variableCount == 0 ? 0 : 1;
+-		do {
++	// Opening face 0 tells us how many faces the file contains. An ordinary
++	// font can be registered directly, without opening it twice more just
++	// to count faces and named instances.
++	FT_Long faceCount = 1;
++	for (FT_Long i = 0; i < faceCount; i++) {
++		uint32 instanceCount = 0;
++		for (uint32 j = 0; j <= instanceCount; j++) {
++			FT_Face face;
+ 			FT_Long faceIndex = i | (j << 16);
+-			error = FT_New_Face(gFreeTypeLibrary, path.Path(), faceIndex, &face);
+-			if (error != 0)
++			if (FT_New_Face(gFreeTypeLibrary, path.Path(), faceIndex,
++					&face) != 0) {
+ 				return B_ERROR;
++			}
++
++			if (j == 0) {
++				if (i == 0)
++					faceCount = face->num_faces;
++				instanceCount = (face->style_flags & 0x7fff0000) >> 16;
++				if (instanceCount > 0) {
++					// For variable fonts register only the named instances,
++					// including the default instance, as before.
++					FT_Done_Face(face);
++					continue;
++				}
++			}
+ 
++			// FontManager::_AddFont() takes over the face, and closes it
++			// itself if it fails.
+ 			uint16 familyID, styleID;
+-			status = FontManager::_AddFont(face, nodeRef, path.Path(), familyID, styleID);
+-			if (status == B_NAME_IN_USE) {
+-				status = B_OK;
+-				j++;
++			status = FontManager::_AddFont(face, nodeRef, path.Path(),
++				familyID, styleID);
++			if (status == B_NAME_IN_USE)
+ 				continue;
+-			}
+ 			if (status < B_OK)
+ 				return status;
+ 			directory.styles.AddItem(GetStyle(familyID, styleID));
+-			j++;
+-		} while (j <= variableCount);
++		}
+ 	}
+ 
+ 	return B_OK;
+diff --git a/src/servers/package/CommitTransactionHandler.cpp b/src/servers/package/CommitTransactionHandler.cpp
+index 00f16ddf..ac676a58 100644
+--- a/src/servers/package/CommitTransactionHandler.cpp
++++ b/src/servers/package/CommitTransactionHandler.cpp
+@@ -731,7 +731,14 @@ CommitTransactionHandler::_PrepareFirstBootPackages()
+ 
+ 	for (int32 i = 0; i < count; i++) {
+ 		Package* package = fPackagesToActivate.ItemAt(i);
++		// Post-install scripts must run even for packages that need no
++		// preparation. Avoid logging and preparing every library on first boot.
+ 		fAddedPackages.insert(package);
++		const BPackageInfo& info = package->Info();
++		if (info.Groups().IsEmpty() && info.Users().IsEmpty()
++			&& info.GlobalWritableFileInfos().IsEmpty())
++			continue;
++
+ 		INFORM("Doing first boot processing #%d for package %s.\n",
+ 			(int) i, package->FileName().String());
+ 		_PreparePackageToActivate(package);
+diff --git a/src/system/boot/loader/file_systems/bfs/Jamfile b/src/system/boot/loader/file_systems/bfs/Jamfile
+index c6f49b42..678c4d8c 100644
+--- a/src/system/boot/loader/file_systems/bfs/Jamfile
++++ b/src/system/boot/loader/file_systems/bfs/Jamfile
+@@ -7,9 +7,15 @@ SubDirHdrs $(HAIKU_TOP) src add-ons kernel file_systems bfs ;
+ 
+ SubDirC++Flags -fno-rtti ;
+ 
++local defines = $(DEFINES) ;
+ local platform ;
+ for platform in [ MultiBootSubDirSetup ] {
+ 	on $(platform) {
++		DEFINES = $(defines) ;
++		if $(TARGET_BOOT_PLATFORM) in bios_ia32 efi {
++			DEFINES += BFS_BOOT_UNALIGNED_READS ;
++		}
++
+ 		BootStaticLibrary [ MultiBootGristFiles boot_bfs ] :
+ 			bfs.cpp
+ 			Directory.cpp
+diff --git a/src/system/boot/loader/file_systems/bfs/Stream.cpp b/src/system/boot/loader/file_systems/bfs/Stream.cpp
+index 6f9f6c8c..7a0e1049 100644
+--- a/src/system/boot/loader/file_systems/bfs/Stream.cpp
++++ b/src/system/boot/loader/file_systems/bfs/Stream.cpp
+@@ -80,6 +80,8 @@ CachedBlock::Unset()
+ inline uint8*
+ CachedBlock::SetTo(off_t block)
+ {
++	if (block < 0)
++		return NULL;
+ 	if (block == fBlockNumber)
+ 		return fBlock;
+ 	if (fBlock == NULL) {
+@@ -88,11 +90,12 @@ CachedBlock::SetTo(off_t block)
+ 			return NULL;
+ 	}
+ 
+-	fBlockNumber = block;
+-	if (read_pos(fVolume.Device(), block << BlockShift(), fBlock, BlockSize())
+-			< (ssize_t)BlockSize())
++	if (fVolume.ReadBlock(block, fBlock) != B_OK) {
++		Unset();
+ 		return NULL;
++	}
+ 
++	fBlockNumber = block;
+ 	return fBlock;
+ }
+ 
+@@ -306,7 +309,7 @@ Stream::ReadAt(off_t pos, uint8* buffer, size_t* _length)
+ 
+ 	size_t length = *_length;
+ 
+-	if (pos + (off_t)length > data.Size())
++	if (length > (uint64)(data.Size() - pos))
+ 		length = data.Size() - pos;
+ 
+ 	block_run run;
+@@ -321,6 +324,23 @@ Stream::ReadAt(off_t pos, uint8* buffer, size_t* _length)
+ 	uint32 blockShift = fVolume.BlockShift();
+ 	uint8* block;
+ 
++#ifdef BFS_BOOT_UNALIGNED_READS
++	// Compressed package chunks rarely start or end on a BFS block boundary.
++	// BIOS and EFI already handle both partial sectors in their read buffer.
++	// Send a contiguous chunk in one request instead of making two extra
++	// firmware calls. Keep small lookups in the block cache.
++	off_t inRun = pos - offset;
++	off_t available = ((off_t)run.Length() << blockShift) - inRun;
++	if (length >= blockSize && available >= (off_t)length
++		&& (pos % blockSize != 0 || length % blockSize != 0)
++		&& read_pos(fVolume.Device(), fVolume.ToOffset(run) + inRun, buffer,
++			length) == (ssize_t)length) {
++		*_length = length;
++		return B_OK;
++	}
++	// Fall back to aligned reads if the device declined the request.
++#endif
++
+ 	// the first block_run we read could not be aligned to the block_size boundary
+ 	// (read partial block at the beginning)
+ 
+@@ -384,13 +404,13 @@ Stream::ReadAt(off_t pos, uint8* buffer, size_t* _length)
+ 			partial = true;
+ 		}
+ 
++		int32 bytes = run.Length() << blockShift;
+ 		if (read_pos(fVolume.Device(), fVolume.ToOffset(run), buffer + bytesRead,
+-				run.Length() << fVolume.BlockShift()) < B_OK) {
++				bytes) != bytes) {
+ 			*_length = bytesRead;
+ 			return B_BAD_VALUE;
+ 		}
+ 
+-		int32 bytes = run.Length() << blockShift;
+ 		length -= bytes;
+ 		bytesRead += bytes;
+ 		if (length == 0)
+diff --git a/src/system/boot/loader/file_systems/bfs/Volume.h b/src/system/boot/loader/file_systems/bfs/Volume.h
+index d7de60d3..7649e531 100644
+--- a/src/system/boot/loader/file_systems/bfs/Volume.h
++++ b/src/system/boot/loader/file_systems/bfs/Volume.h
+@@ -33,6 +33,7 @@ class Volume {
+ 		const char			*Name() const { return fSuperBlock.name; }
+ 
+ 		int					Device() const { return fDevice; }
++		status_t			ReadBlock(off_t block, uint8* buffer);
+ 
+ 		off_t				NumBlocks() const { return fSuperBlock.NumBlocks(); }
+ 		off_t				UsedBlocks() const { return fSuperBlock.UsedBlocks(); }
+@@ -59,6 +60,14 @@ class Volume {
+ 		disk_super_block	fSuperBlock;
+ 
+ 		BFS::Directory		*fRootNode;
++
++	private:
++		struct CachedBlock {
++			off_t	number;
++			uint8*	data;
++		};
++
++		CachedBlock			fBlocks[4];
+ };
+ 
+ }	// namespace BFS
+diff --git a/src/system/boot/loader/file_systems/bfs/bfs.cpp b/src/system/boot/loader/file_systems/bfs/bfs.cpp
+index 2ef73ee0..89c83592 100644
+--- a/src/system/boot/loader/file_systems/bfs/bfs.cpp
++++ b/src/system/boot/loader/file_systems/bfs/bfs.cpp
+@@ -5,6 +5,7 @@
+ 
+ 
+ #include <fcntl.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ #include <string.h>
+ #include <stdio.h>
+@@ -32,7 +33,8 @@ using std::nothrow;
+ 
+ Volume::Volume(boot::Partition *partition)
+ 	:
+-	fRootNode(NULL)
++	fRootNode(NULL),
++	fBlocks()
+ {
+ 	fDevice = open_node(partition, O_RDONLY);
+ 	if (fDevice < B_OK)
+@@ -71,6 +73,8 @@ Volume::Volume(boot::Partition *partition)
+ 
+ Volume::~Volume()
+ {
++	for (size_t i = 0; i < B_COUNT_OF(fBlocks); i++)
++		free(fBlocks[i].data);
+ 	close(fDevice);
+ }
+ 
+@@ -85,6 +89,37 @@ Volume::InitCheck()
+ }
+ 
+ 
++// Directory lookups and partial file reads often revisit the same few blocks.
++// The loader mounts BFS read-only. Keep a small cache local to this volume
++// and leave bulk file reads going directly to the caller's buffer.
++status_t
++Volume::ReadBlock(off_t block, uint8* buffer)
++{
++	if (block < 0 || block >= NumBlocks())
++		return B_BAD_VALUE;
++
++	const size_t size = BlockSize();
++	CachedBlock& entry = fBlocks[block % B_COUNT_OF(fBlocks)];
++	if (entry.data != NULL && entry.number == block) {
++		memcpy(buffer, entry.data, size);
++		return B_OK;
++	}
++
++	if (read_pos(fDevice, ToOffset(block), buffer, size) != (ssize_t)size)
++		return B_IO_ERROR;
++
++	// The boot heap is limited. Cache only normal BFS block sizes and
++	// allow reads to succeed even if there is no room for a copy.
++	if (entry.data == NULL && size <= 8192)
++		entry.data = (uint8*)malloc(size);
++	if (entry.data != NULL) {
++		memcpy(entry.data, buffer, size);
++		entry.number = block;
++	}
++	return B_OK;
++}
++
++
+ bool
+ Volume::IsValidSuperBlock()
+ {
+diff --git a/src/system/kernel/device_manager/DriverList.cpp b/src/system/kernel/device_manager/DriverList.cpp
+new file mode 100644
+index 00000000..741e4a8e
+--- /dev/null
++++ b/src/system/kernel/device_manager/DriverList.cpp
+@@ -0,0 +1,161 @@
++/*
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "DriverList.h"
++
++#include <new>
++#include <stdlib.h>
++#include <string.h>
++
++#include <util/Vector.h>
++
++
++struct DriverListEntry {
++	char*	name;
++	bool	held;
++};
++
++
++struct DriverList : DoublyLinkedListLinkImpl<DriverList> {
++	explicit DriverList(const char* prefix)
++		:
++		path(strdup(prefix))
++	{
++	}
++
++	~DriverList()
++	{
++		for (int32 i = entries.Count() - 1; i >= 0; i--) {
++			if (entries[i].held)
++				put_module(entries[i].name);
++			free(entries[i].name);
++		}
++		free(path);
++	}
++
++	DriverListEntry* Add(const char* name)
++	{
++		char* copy = strdup(name);
++		if (copy == NULL || entries.Add({copy, false}) != B_OK) {
++			free(copy);
++			return NULL;
++		}
++		return &entries[entries.Count() - 1];
++	}
++
++	char*					path;
++	Vector<DriverListEntry>	entries;
++};
++
++
++DriverListCache::~DriverListCache()
++{
++	while (DriverList* list = fLists.RemoveHead())
++		delete list;
++}
++
++
++DriverIterator::DriverIterator(const char* path, DriverListCache* cache)
++	:
++	fCache(cache),
++	fCached(NULL),
++	fIndex(0),
++	fCookie(NULL),
++	fPending(NULL)
++{
++	if (cache != NULL) {
++		DoublyLinkedList<DriverList>::Iterator it = cache->fLists.GetIterator();
++		while (it.HasNext()) {
++			DriverList* list = it.Next();
++			if (strcmp(list->path, path) == 0) {
++				fCached = list;
++				return;
++			}
++		}
++	}
++
++	fCookie = open_module_list_etc(path, "driver_v1");
++	if (fCookie != NULL && cache != NULL)
++		fPending = new(std::nothrow) DriverList(path);
++}
++
++
++DriverIterator::~DriverIterator()
++{
++	if (fCookie != NULL)
++		close_module_list(fCookie);
++	delete fPending;
++}
++
++
++status_t
++DriverIterator::GetNext(const char* skip, driver_module_info*& driver)
++{
++	while (true) {
++		char buffer[B_FILE_NAME_LENGTH];
++		DriverListEntry* entry;
++		status_t status = _NextName(buffer, sizeof(buffer), entry);
++		if (status != B_OK)
++			return status;
++
++		const char* name = entry != NULL ? entry->name : buffer;
++		if (strcmp(skip, name) == 0)
++			continue;
++
++		// Retry failed lookups on later nodes. A dependency may have become
++		// available in the meantime. The caller owns its usual reference.
++		if (get_module(name, (module_info**)&driver) != B_OK)
++			continue;
++
++		// Keep a separate reference for the walk so we don't unload and
++		// reload an unclaimed driver for every node on the bus.
++		if (entry != NULL && !entry->held) {
++			module_info* info;
++			entry->held = get_module(name, &info) == B_OK;
++		}
++
++		if (driver->supports_device == NULL
++			|| driver->register_device == NULL) {
++			put_module(name);
++			continue;
++		}
++
++		return B_OK;
++	}
++}
++
++
++status_t
++DriverIterator::_NextName(char* buffer, size_t size, DriverListEntry*& entry)
++{
++	if (fCached != NULL) {
++		if (fIndex >= fCached->entries.Count())
++			return B_ENTRY_NOT_FOUND;
++		entry = &fCached->entries[fIndex++];
++		return B_OK;
++	}
++	if (fCookie == NULL)
++		return B_NO_MEMORY;
++
++	// Record names in directory order, before filtering for this node. Only
++	// publish a complete list. On allocation failure keep walking as usual.
++	entry = NULL;
++	size_t length = size;
++	status_t status = read_next_module_name(fCookie, buffer, &length);
++	if (fPending != NULL) {
++		if (status == B_ENTRY_NOT_FOUND && fPending->path != NULL) {
++			fCache->fLists.Add(fPending);
++			fPending = NULL;
++		} else if (status == B_OK) {
++			if (length < size)
++				entry = fPending->Add(buffer);
++			if (entry == NULL) {
++				delete fPending;
++				fPending = NULL;
++			}
++		}
++	}
++	return status;
++}
+diff --git a/src/system/kernel/device_manager/DriverList.h b/src/system/kernel/device_manager/DriverList.h
+new file mode 100644
+index 00000000..d2d9c175
+--- /dev/null
++++ b/src/system/kernel/device_manager/DriverList.h
+@@ -0,0 +1,56 @@
++/*
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef DEVICE_MANAGER_DRIVER_LIST_H
++#define DEVICE_MANAGER_DRIVER_LIST_H
++
++
++#include <device_manager.h>
++#include <util/DoublyLinkedList.h>
++
++
++struct DriverList;
++struct DriverListEntry;
++
++
++// Owned by one walk of the device tree, under the device manager lock.
++class DriverListCache {
++public:
++								DriverListCache() = default;
++								~DriverListCache();
++
++private:
++	friend class DriverIterator;
++
++								DriverListCache(const DriverListCache&) = delete;
++			DriverListCache&	operator=(const DriverListCache&) = delete;
++
++			DoublyLinkedList<DriverList> fLists;
++};
++
++
++class DriverIterator {
++public:
++								DriverIterator(const char* path,
++									DriverListCache* cache);
++								~DriverIterator();
++
++			status_t			GetNext(const char* skip,
++									driver_module_info*& driver);
++
++private:
++								DriverIterator(const DriverIterator&) = delete;
++			DriverIterator&		operator=(const DriverIterator&) = delete;
++
++			status_t			_NextName(char* buffer, size_t size,
++									DriverListEntry*& entry);
++
++			DriverListCache*	fCache;
++			DriverList*			fCached;
++			int32				fIndex;
++			void*				fCookie;
++			DriverList*			fPending;
++};
++
++
++#endif	// DEVICE_MANAGER_DRIVER_LIST_H
+diff --git a/src/system/kernel/device_manager/Jamfile b/src/system/kernel/device_manager/Jamfile
+index 52f5e0d9..4a32fb1e 100644
+--- a/src/system/kernel/device_manager/Jamfile
++++ b/src/system/kernel/device_manager/Jamfile
+@@ -7,6 +7,7 @@ KernelMergeObject kernel_device_manager.o :
+ 	BaseDevice.cpp
+ 	device_manager.cpp
+ 	devfs.cpp
++	DriverList.cpp
+ 	FileDevice.cpp
+ 	id_generator.cpp
+ 	io_resources.cpp
+diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
+index 51dbd339..87d9893e 100644
+--- a/src/system/kernel/device_manager/device_manager.cpp
++++ b/src/system/kernel/device_manager/device_manager.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "AbstractModuleDevice.h"
+ #include "devfs_private.h"
++#include "DriverList.h"
+ #include "id_generator.h"
+ #include "io_resources.h"
+ #include "IOSchedulerRoster.h"
+@@ -136,7 +137,7 @@ struct device_node : DoublyLinkedListLinkImpl<device_node> {
+ 
+ 			status_t		Register(device_node* parent);
+ 			status_t		Probe(const char* devicePath, uint32 updateCycle);
+-			status_t		Reprobe();
++			status_t		Reprobe(DriverListCache& cache);
+ 			status_t		Rescan();
+ 
+ 			bool			IsRegistered() const { return fRegistered; }
+@@ -165,17 +166,16 @@ private:
+ 			status_t		_AddPath(Stack<KPath*>& stack, const char* path,
+ 								const char* subPath = NULL);
+ 			status_t		_GetNextDriverPath(void*& cookie, KPath& _path);
+-			status_t		_GetNextDriver(void* list,
+-								driver_module_info*& driver);
+-			status_t		_FindBestDriver(const char* path,
++			status_t		_FindBestDriver(DriverIterator& drivers,
+ 								driver_module_info*& bestDriver,
+ 								float& bestSupport,
+ 								device_node* previous = NULL);
+-			status_t		_RegisterPath(const char* path);
+-			status_t		_RegisterDynamic(device_node* previous = NULL);
++			status_t		_RegisterPath(DriverIterator& drivers);
++			status_t		_RegisterDynamic(device_node* previous = NULL,
++								DriverListCache* cache = NULL);
+ 			status_t		_RemoveChildren();
+ 			device_node*	_FindCurrentChild();
+-			status_t		_Probe();
++			status_t		_Probe(DriverListCache* cache = NULL);
+ 			void			_ReleaseWaiting();
+ 
+ 	device_node*			fParent;
+@@ -1825,43 +1825,14 @@ device_node::_GetNextDriverPath(void*& cookie, KPath& _path)
+ 
+ 
+ status_t
+-device_node::_GetNextDriver(void* list, driver_module_info*& driver)
+-{
+-	while (true) {
+-		char name[B_FILE_NAME_LENGTH];
+-		size_t nameLength = sizeof(name);
+-
+-		status_t status = read_next_module_name(list, name, &nameLength);
+-		if (status != B_OK)
+-			return status;
+-
+-		if (!strcmp(fModuleName, name))
+-			continue;
+-
+-		if (get_module(name, (module_info**)&driver) != B_OK)
+-			continue;
+-
+-		if (driver->supports_device == NULL
+-			|| driver->register_device == NULL) {
+-			put_module(name);
+-			continue;
+-		}
+-
+-		return B_OK;
+-	}
+-}
+-
+-
+-status_t
+-device_node::_FindBestDriver(const char* path, driver_module_info*& bestDriver,
+-	float& bestSupport, device_node* previous)
++device_node::_FindBestDriver(DriverIterator& drivers,
++	driver_module_info*& bestDriver, float& bestSupport, device_node* previous)
+ {
+ 	if (bestDriver == NULL)
+ 		bestSupport = previous != NULL ? previous->fSupportsParent : 0.0f;
+ 
+-	void* list = open_module_list_etc(path, "driver_v1");
+ 	driver_module_info* driver;
+-	while (_GetNextDriver(list, driver) == B_OK) {
++	while (drivers.GetNext(fModuleName, driver) == B_OK) {
+ 		if (previous != NULL && driver == previous->DriverModule()) {
+ 			put_module(driver->info.name);
+ 			continue;
+@@ -1880,20 +1851,18 @@ device_node::_FindBestDriver(const char* path, driver_module_info*& bestDriver,
+ 
+ 		put_module(driver->info.name);
+ 	}
+-	close_module_list(list);
+ 
+ 	return bestDriver != NULL ? B_OK : B_ENTRY_NOT_FOUND;
+ }
+ 
+ 
+ status_t
+-device_node::_RegisterPath(const char* path)
++device_node::_RegisterPath(DriverIterator& drivers)
+ {
+-	void* list = open_module_list_etc(path, "driver_v1");
+ 	driver_module_info* driver;
+ 	uint32 count = 0;
+ 
+-	while (_GetNextDriver(list, driver) == B_OK) {
++	while (drivers.GetNext(fModuleName, driver) == B_OK) {
+ 		float support = driver->supports_device(this);
+ 		if (support > 0.0) {
+ 			TRACE(("  register module \"%s\", support %f\n", driver->info.name,
+@@ -1904,7 +1873,6 @@ device_node::_RegisterPath(const char* path)
+ 
+ 		put_module(driver->info.name);
+ 	}
+-	close_module_list(list);
+ 
+ 	return count > 0 ? B_OK : B_ENTRY_NOT_FOUND;
+ }
+@@ -1931,7 +1899,7 @@ device_node::_AlwaysRegisterDynamic()
+ 
+ 
+ status_t
+-device_node::_RegisterDynamic(device_node* previous)
++device_node::_RegisterDynamic(device_node* previous, DriverListCache* cache)
+ {
+ 	// If this is not a bus, we don't have to scan it
+ 	if (find_attr(this, B_DEVICE_BUS, false, B_STRING_TYPE) == NULL)
+@@ -1952,7 +1920,8 @@ device_node::_RegisterDynamic(device_node* previous)
+ 		void* cookie = NULL;
+ 
+ 		while (_GetNextDriverPath(cookie, path) == B_OK) {
+-			_FindBestDriver(path.Path(), bestDriver, bestSupport, previous);
++			DriverIterator drivers(path.Path(), cache);
++			_FindBestDriver(drivers, bestDriver, bestSupport, previous);
+ 		}
+ 
+ 		if (bestDriver != NULL) {
+@@ -1980,7 +1949,8 @@ device_node::_RegisterDynamic(device_node* previous)
+ 		// register all drivers that match
+ 		void* cookie = NULL;
+ 		while (_GetNextDriverPath(cookie, path) == B_OK) {
+-			_RegisterPath(path.Path());
++			DriverIterator drivers(path.Path(), cache);
++			_RegisterPath(drivers);
+ 		}
+ 	}
+ 
+@@ -2029,7 +1999,7 @@ device_node::_FindCurrentChild()
+ 
+ 
+ status_t
+-device_node::_Probe()
++device_node::_Probe(DriverListCache* cache)
+ {
+ 	device_node* previous = NULL;
+ 
+@@ -2049,7 +2019,7 @@ device_node::_Probe()
+ 		}
+ 	}
+ 
+-	return _RegisterDynamic(previous);
++	return _RegisterDynamic(previous, cache);
+ }
+ 
+ 
+@@ -2132,7 +2102,7 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+ 
+ 
+ status_t
+-device_node::Reprobe()
++device_node::Reprobe(DriverListCache& cache)
+ {
+ 	status_t status = InitDriver();
+ 	if (status < B_OK)
+@@ -2141,7 +2111,7 @@ device_node::Reprobe()
+ 	MethodDeleter<device_node, bool, &device_node::UninitDriver> uninit(this);
+ 
+ 	// If this child has been probed already, probe it again
+-	status = _Probe();
++	status = _Probe(&cache);
+ 	if (status != B_OK)
+ 		return status;
+ 
+@@ -2149,7 +2119,7 @@ device_node::Reprobe()
+ 	while (iterator.HasNext()) {
+ 		device_node* child = iterator.Next();
+ 
+-		status = child->Reprobe();
++		status = child->Reprobe(cache);
+ 		if (status != B_OK)
+ 			return status;
+ 	}
+@@ -2522,7 +2492,12 @@ status_t
+ device_manager_init_post_modules(struct kernel_args* args)
+ {
+ 	RecursiveLocker _(sLock);
+-	return sRootNode->Reprobe();
++
++	// Many nodes share the same driver paths. Reuse the candidates only
++	// during this post-mount walk. Each node still selects its own drivers,
++	// and subsequent devfs probes see a fresh view of the add-ons.
++	DriverListCache cache;
++	return sRootNode->Reprobe(cache);
+ }
+ 
+ 

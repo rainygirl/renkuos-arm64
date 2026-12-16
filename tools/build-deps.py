@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,10 +51,24 @@ def request(method, url, data=None, headers=None, token=True):
 	if token and os.environ.get("GITHUB_TOKEN"):
 		h["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
 	h.update(headers or {})
-	req = urllib.request.Request(url, data=data, method=method, headers=h)
-	with urllib.request.urlopen(req, timeout=600) as resp:
-		body = resp.read()
-		return json.loads(body) if body and "json" in resp.headers.get("Content-Type", "") else body
+	# GitHub's API answers 502/503 now and then: try again, a few times
+	for attempt in range(5):
+		req = urllib.request.Request(url, data=data, method=method, headers=h)
+		try:
+			with urllib.request.urlopen(req, timeout=600) as resp:
+				body = resp.read()
+				return json.loads(body) if body and "json" in resp.headers.get("Content-Type", "") else body
+		except urllib.error.HTTPError as e:
+			# (a DELETE whose answer was lost may have been done: gone is done)
+			if attempt > 0 and method == "DELETE" and e.code == 404:
+				return b""
+			if e.code < 500 or attempt == 4:
+				raise
+		except (urllib.error.URLError, TimeoutError, ConnectionError):
+			if attempt == 4:
+				raise
+		print(f"build-deps: {method} {url.split('?')[0]}: trying again", file=sys.stderr)
+		time.sleep(10 * (attempt + 1))
 
 
 def release(create):

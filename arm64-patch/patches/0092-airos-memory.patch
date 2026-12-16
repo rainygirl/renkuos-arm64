@@ -1,0 +1,546 @@
+From: RENKU arm64
+Subject: [PATCH] Memory from air/OS: idle slabs, symbol caches, bitmap pages, free_memory
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS. Memory a long-running guest gave out once and never
+got back; this guest has 4 GB and runs WebPositive and R Chromium:
+
+- 55a050aeed "kernel/slab: empty slabs left by a burst of allocations go
+  back over time" (#284): a cache kept as many empty slabs as it ever had
+  to allocate, and only a low-memory notice lowered that. A kernel daemon
+  now decays each cache's pressure every 10 s and returns the surplus
+  empty slabs, without calling reclaimers or emptying depots. air/OS: a
+  150,000-entry tree walk left 537 MB used for good; now back to 382 MB in
+  five minutes. Applied unchanged.
+- 3b6c620500 "runtime_loader: Release large symbol caches after relocating
+  each image": the per-image symbol lookup cache (two arrays of a pointer
+  per symbol) came from the loader heap, which keeps its pages for the
+  life of the team; caches of 16 KiB or more (libbe, WebKit, Chromium's
+  libraries) now get an area of their own that goes away after the image
+  is relocated. Applied unchanged.
+- 9ff3c1ef69 "app_server: Return freed bitmap pages across client area
+  clones", with its fix-up 8134d45a13 "VM: Limit shared page removal to
+  temporary anonymous caches": a client's bitmap pool only ever grew.
+  Freed whole pages at the end of a pool area now shrink it, others are
+  discarded in the area and in the client's clone of it (new MADV_REMOVE,
+  for a writable anonymous area and its whole-area clones only, else it
+  does nothing), and bitmaps of 1 MiB or more get an area of their own
+  that is deleted with them. Ported by hand: this tree lacks air/OS's
+  earlier a8b31c4d09 (pool growth reusing a free tail block), so the
+  _AllocateChunk() loop change was redone on the older loop; MADV_DONTNEED
+  is still a no-op here, so MADV_REMOVE is a new case of its own.
+- 6fa0057ded "Interface Kit: Skip growth reservations for dedicated bitmap
+  areas": the client reserves 128 MB of address space for a pooled area
+  to grow into; dedicated areas never grow, so only areas under 1 MiB
+  (kDedicatedBitmapAreaSize, now shared by both sides) get one. Ported by
+  hand (this tree's ServerMemoryAllocator has no locking or reservation
+  release, which air/OS added separately and is not taken here).
+- c35475f200 "kernel: Report available physical memory from the page
+  counters" (#280): system_info.free_memory (sysinfo, ActivityMonitor,
+  ProcessController) came from the
+  commitment pool, which with swap need not move when anonymous memory
+  becomes resident; it is now the page counters' RAM, cache included.
+  Reservation and low-resource decisions are unchanged. Applied unchanged.
+
+Left out: a7227e0d29 (a later VM copy-on-write fix to the same file, not
+part of these changes).
+---
+diff --git a/headers/os/kernel/OS.h b/headers/os/kernel/OS.h
+index 1d1210d3..65f562a1 100644
+--- a/headers/os/kernel/OS.h
++++ b/headers/os/kernel/OS.h
+@@ -472,7 +472,7 @@ typedef struct {
+ 	uint64			ignored_pages;		/* # of ignored/inaccessible pages */
+ 
+ 	uint64			needed_memory;
+-	uint64			free_memory;
++	uint64			free_memory;		/* available RAM in bytes, including cache */
+ 
+ 	uint64			max_swap_pages;
+ 	uint64			free_swap_pages;
+diff --git a/headers/posix/sys/mman.h b/headers/posix/sys/mman.h
+index 74c6b477..f9311894 100644
+--- a/headers/posix/sys/mman.h
++++ b/headers/posix/sys/mman.h
+@@ -41,6 +41,7 @@
+ #define MADV_WILLNEED		4
+ #define MADV_DONTNEED		5
+ #define MADV_FREE			6
++#define MADV_REMOVE			7	/* discard pages of a shared anonymous area */
+ 
+ /* posix_madvise() values */
+ #define POSIX_MADV_NORMAL		MADV_NORMAL
+diff --git a/headers/private/app/ServerMemoryAllocator.h b/headers/private/app/ServerMemoryAllocator.h
+index 92b3ab5c..9402ddab 100644
+--- a/headers/private/app/ServerMemoryAllocator.h
++++ b/headers/private/app/ServerMemoryAllocator.h
+@@ -17,6 +17,10 @@
+ namespace BPrivate {
+ 
+ 
++// Bitmap allocations of this size have a dedicated area that never grows.
++static const size_t kDedicatedBitmapAreaSize = 1024 * 1024;
++
++
+ struct area_mapping {
+ 	int32	reference_count;
+ 	area_id	server_area;
+diff --git a/src/kits/app/ServerMemoryAllocator.cpp b/src/kits/app/ServerMemoryAllocator.cpp
+index 65b9fd0f..e6fab223 100644
+--- a/src/kits/app/ServerMemoryAllocator.cpp
++++ b/src/kits/app/ServerMemoryAllocator.cpp
+@@ -25,7 +25,6 @@
+ 
+ 
+ static const size_t kReservedSize = 128 * 1024 * 1024;
+-static const size_t kReserveMaxSize = 32 * 1024 * 1024;
+ 
+ 
+ namespace BPrivate {
+@@ -81,10 +80,9 @@ ServerMemoryAllocator::AddArea(area_id serverArea, area_id& _area,
+ 	uint32 addressSpec = B_ANY_ADDRESS;
+ 	void* base;
+ #ifndef HAIKU_TARGET_PLATFORM_LIBBE_TEST
+-	if (!readOnly && size < kReserveMaxSize) {
+-		// Reserve 128 MB of space for the area, but only if the area
+-		// is smaller than 32 MB (else the address space waste would
+-		// likely to be too large)
++	if (!readOnly && size < kDedicatedBitmapAreaSize) {
++		// Reserve room for pooled bitmaps to grow in place. Larger ones
++		// have a dedicated area that never grows.
+ 		base = (void*)0x60000000;
+ 		status = _kern_reserve_address_range((addr_t*)&base, B_BASE_ADDRESS,
+ 			kReservedSize);
+diff --git a/src/servers/app/ClientMemoryAllocator.cpp b/src/servers/app/ClientMemoryAllocator.cpp
+index 99c1e9fe..5fef1cb1 100644
+--- a/src/servers/app/ClientMemoryAllocator.cpp
++++ b/src/servers/app/ClientMemoryAllocator.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <sys/mman.h>
+ 
+ #include <Autolock.h>
+ 
+@@ -67,19 +68,22 @@ ClientMemoryAllocator::~ClientMemoryAllocator()
+ void*
+ ClientMemoryAllocator::Allocate(size_t size, block** _address)
+ {
++	BAutolock locker(fLock);
++	if (size == 0 || size > SIZE_MAX - (B_PAGE_SIZE - 1))
++		return NULL;
++
+ 	// A detached allocator no longer allows any further allocations
+ 	if (fApplication == NULL)
+ 		return NULL;
+ 
+-	BAutolock locker(fLock);
+-
+ 	// Search best matching free block from the list
+ 
+ 	block_iterator iterator = fFreeBlocks.GetIterator();
+ 	struct block* block;
+ 	struct block* best = NULL;
+ 
+-	while ((block = iterator.Next()) != NULL) {
++	while (size < BPrivate::kDedicatedBitmapAreaSize
++		&& (block = iterator.Next()) != NULL) {
+ 		if (block->size >= size && (best == NULL || block->size < best->size))
+ 			best = block;
+ 	}
+@@ -95,7 +99,7 @@ ClientMemoryAllocator::Allocate(size_t size, block** _address)
+ 	// We need to split the chunk into two parts: the one to keep
+ 	// and the one to give away
+ 
+-	if (best->size == size) {
++	if (best->size == size || best->chunk->dedicated) {
+ 		// The simple case: the free block has exactly the size we wanted to have
+ 		fFreeBlocks.Remove(best);
+ 		*_address = best;
+@@ -185,6 +189,30 @@ ClientMemoryAllocator::Free(block* freeBlock)
+ 		delete_area(chunk->area);
+ 
+ 		free(chunk);
++		return;
++	}
++
++	// Give the whole pages of the free block back: shrink the chunk when the
++	// block is at its end, otherwise discard the pages in the area and in the
++	// client's clones of it.
++	struct chunk* chunk = freeBlock->chunk;
++	size_t start = freeBlock->base - chunk->base;
++	size_t end = start + freeBlock->size;
++	size_t firstPage = (start + B_PAGE_SIZE - 1) & ~(size_t)(B_PAGE_SIZE - 1);
++	size_t lastPage = end & ~(size_t)(B_PAGE_SIZE - 1);
++	if (lastPage <= firstPage)
++		return;
++
++	size_t unused = lastPage - firstPage;
++	if (end == chunk->size && resize_area(chunk->area, firstPage) == B_OK) {
++		chunk->size = firstPage;
++		freeBlock->size -= unused;
++		if (freeBlock->size == 0) {
++			fFreeBlocks.Remove(freeBlock);
++			free(freeBlock);
++		}
++	} else {
++		madvise(chunk->base + firstPage, unused, MADV_REMOVE);
+ 	}
+ }
+ 
+@@ -226,14 +254,20 @@ ClientMemoryAllocator::Dump()
+ struct block*
+ ClientMemoryAllocator::_AllocateChunk(size_t size)
+ {
++	// Large bitmaps get an area of their own that never grows and goes away
++	// with them.
++	bool dedicated = size >= BPrivate::kDedicatedBitmapAreaSize;
+ 	// round up to multiple of page size
+ 	size = (size + B_PAGE_SIZE - 1) & ~(B_PAGE_SIZE - 1);
+ 
+ 	// At first, try to resize our existing areas
+ 
+ 	chunk_iterator iterator = fChunks.GetIterator();
+-	struct chunk* chunk;
+-	while ((chunk = iterator.Next()) != NULL) {
++	struct chunk* chunk = NULL;
++	while (!dedicated && (chunk = iterator.Next()) != NULL) {
++		if (chunk->dedicated || size > SIZE_MAX - chunk->size)
++			continue;
++
+ 		status_t status = resize_area(chunk->area, chunk->size + size);
+ 		if (status == B_OK)
+ 			break;
+@@ -278,6 +312,7 @@ ClientMemoryAllocator::_AllocateChunk(size_t size)
+ 
+ 		// add chunk to list
+ 
++		chunk->dedicated = dedicated;
+ 		chunk->area = area;
+ 		chunk->base = address;
+ 		chunk->size = size;
+diff --git a/src/servers/app/ClientMemoryAllocator.h b/src/servers/app/ClientMemoryAllocator.h
+index fd8c0fc5..bdb3c3fa 100644
+--- a/src/servers/app/ClientMemoryAllocator.h
++++ b/src/servers/app/ClientMemoryAllocator.h
+@@ -23,6 +23,7 @@ struct chunk : DoublyLinkedListLinkImpl<struct chunk> {
+ 	area_id	area;
+ 	uint8*	base;
+ 	size_t	size;
++	bool	dedicated;
+ };
+ 
+ struct block : DoublyLinkedListLinkImpl<struct block> {
+diff --git a/src/system/kernel/slab/Slab.cpp b/src/system/kernel/slab/Slab.cpp
+index 6aa22606..e40807c1 100644
+--- a/src/system/kernel/slab/Slab.cpp
++++ b/src/system/kernel/slab/Slab.cpp
+@@ -1098,6 +1098,81 @@ object_cache_low_memory(void* dummy, uint32 resources, int32 level)
+ }
+ 
+ 
++/*!	Kernel daemon: gives the empty slabs that a burst of allocations left
++	behind back to the memory manager, a little at a time, also when memory
++	is not running low (#284).
++	A cache's pressure counts the slabs it had to allocate, and it keeps that
++	many empty slabs around; only the low resource handler lowered it. After
++	a walk over a large tree had the VFS allocate (and later free) a vnode and
++	a file system node for each of hundreds of thousands of entries, the
++	caches those came from kept all their slabs as empty ones, and the
++	memory stayed in use on a machine where memory never runs low. Here the
++	pressure decays as it does for B_LOW_RESOURCE_NOTE, without calling the
++	reclaimers or emptying the depots, so a cache that is still busy keeps
++	what it uses.
++*/
++static void
++object_cache_return_idle_slabs(void* /*data*/, int /*iteration*/)
++{
++	MutexLocker cacheListLocker(sObjectCacheListLock);
++	ObjectCache* firstCache = sObjectCaches.RemoveHead();
++	if (firstCache == NULL)
++		return;
++	sObjectCaches.Add(firstCache);
++	cacheListLocker.Unlock();
++
++	ObjectCache* cache;
++	do {
++		cacheListLocker.Lock();
++
++		cache = sObjectCaches.RemoveHead();
++		sObjectCaches.Add(cache);
++
++		MutexLocker maintenanceLocker(sMaintenanceLock);
++		if (cache->maintenance_pending || cache->maintenance_in_progress)
++			continue;
++
++		cache->maintenance_pending = true;
++		cache->maintenance_in_progress = true;
++
++		maintenanceLocker.Unlock();
++		cacheListLocker.Unlock();
++
++		MutexLocker cacheLocker(cache->lock);
++
++		cache->pressure -= cache->pressure / 8;
++		size_t minimumAllowed = cache->pressure / 2 + 1;
++
++		while (cache->empty_count > minimumAllowed) {
++			// make sure we respect the cache's minimum object reserve
++			size_t objectsPerSlab = cache->empty.Head()->size;
++			size_t freeObjects = cache->total_objects - cache->used_count;
++			if (freeObjects < cache->min_object_reserve + objectsPerSlab)
++				break;
++
++			cache->ReturnSlab(cache->empty.RemoveHead(), 0);
++			cache->empty_count--;
++		}
++
++		cacheLocker.Unlock();
++
++		maintenanceLocker.Lock();
++
++		if (cache->maintenance_delete) {
++			delete_object_cache_internal(cache);
++			continue;
++		}
++
++		cache->maintenance_in_progress = false;
++
++		if (cache->maintenance_resize)
++			sMaintenanceQueue.Add(cache);
++		else
++			cache->maintenance_pending = false;
++	} while (cache != firstCache);
++}
++
++
+ static status_t
+ object_cache_maintainer(void*)
+ {
+@@ -1515,6 +1590,9 @@ slab_init_post_thread()
+ 	}
+ 
+ 	resume_thread(objectCacheResizer);
++
++	register_kernel_daemon(object_cache_return_idle_slabs, NULL, 100);
++		// every 10 seconds
+ }
+ 
+ 
+diff --git a/src/system/kernel/vm/vm.cpp b/src/system/kernel/vm/vm.cpp
+index 475e7841..40dc8919 100644
+--- a/src/system/kernel/vm/vm.cpp
++++ b/src/system/kernel/vm/vm.cpp
+@@ -4384,7 +4384,6 @@ vm_get_info(system_info* info)
+ 
+ 	InterruptsWriteSpinLocker locker(sAvailableMemoryLock);
+ 	info->needed_memory = sNeededMemory;
+-	info->free_memory = vm_available_memory_locked();
+ }
+ 
+ 
+@@ -6395,6 +6394,56 @@ _user_sync_memory(void* _address, size_t size, uint32 flags)
+ }
+ 
+ 
++// A writable anonymous area and its clones share the same pages. Drop all
++// mappings of the range before returning those pages to the VM.
++static status_t
++remove_shared_pages(addr_t address, size_t size)
++{
++	area_id id = vm_area_for(address, false);
++	if (id < 0)
++		return id;
++
++	VMArea* area;
++	VMCache* cache;
++	MultiAddressSpaceLocker locker;
++	status_t status = locker.AddAreaCacheAndLock(id, true, true, area, &cache);
++	if (status != B_OK)
++		return status;
++	AreaCacheLocker cacheLocker(cache);
++
++	if (area->address_space->ID() != team_get_current_team_id()
++		|| (area->protection & (B_KERNEL_AREA | B_WRITE_AREA)) != B_WRITE_AREA
++		|| area->page_protections != NULL || cache->type != CACHE_TYPE_RAM
++		|| !cache->temporary || cache->source != NULL
++		|| !cache->consumers.IsEmpty()) {
++		return B_NOT_ALLOWED;
++	}
++	if (address < area->Base() || size > area->Size()
++		|| address - area->Base() > area->Size() - size) {
++		return B_BAD_VALUE;
++	}
++
++	addr_t offset = address - area->Base();
++	for (VMArea* view = cache->areas.First(); view != NULL;
++		view = cache->areas.GetNext(view)) {
++		// Support whole-area clones. Leave partial views, wired pages
++		// and copy-on-write caches untouched.
++		if (view->cache_offset != area->cache_offset
++			|| view->Size() != area->Size() || view->wiring != B_NO_LOCK
++			|| view->IsWired(view->Base() + offset, size)) {
++			return B_BUSY;
++		}
++	}
++
++	for (VMArea* view = cache->areas.First(); view != NULL;
++		view = cache->areas.GetNext(view)) {
++		unmap_pages(view, view->Base() + offset, size);
++	}
++	cache->Discard(area->cache_offset + offset, size);
++	return B_OK;
++}
++
++
+ status_t
+ _user_memory_advice(void* _address, size_t size, uint32 advice)
+ {
+@@ -6417,6 +6466,9 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
+ 			// TODO: Implement!
+ 			break;
+ 
++		case MADV_REMOVE:
++			return size == 0 ? B_OK : remove_shared_pages(address, size);
++
+ 		case MADV_FREE:
+ 		{
+ 			AddressSpaceWriteLocker locker;
+diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
+index d33112e2..1a2a1e83 100644
+--- a/src/system/kernel/vm/vm_page.cpp
++++ b/src/system/kernel/vm/vm_page.cpp
+@@ -3320,6 +3320,10 @@ vm_page_get_stats(system_info *info)
+ 		info->cached_pages = info->max_pages - info->used_pages;
+ 	}
+ 
++	// Report physical memory available to applications, including reclaimable
++	// caches. The VM's commitment limit can include swap and need not change
++	// at all when an anonymous page becomes resident.
++	info->free_memory = (info->max_pages - info->used_pages) * B_PAGE_SIZE;
+ 	info->page_faults = vm_num_page_faults();
+ 	info->ignored_pages = sIgnoredPages;
+ 
+diff --git a/src/system/runtime_loader/elf_symbol_lookup.cpp b/src/system/runtime_loader/elf_symbol_lookup.cpp
+index a63a7a46..1656d295 100644
+--- a/src/system/runtime_loader/elf_symbol_lookup.cpp
++++ b/src/system/runtime_loader/elf_symbol_lookup.cpp
+@@ -14,12 +14,62 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <syscalls.h>
++
+ #include "add_ons.h"
+ #include "errors.h"
+ #include "images.h"
+ #include "runtime_loader_private.h"
+ 
+ 
++SymbolLookupCache::SymbolLookupCache(image_t* image)
++	:
++	fArea(-1),
++	fTableSize(0),
++	fValues(NULL),
++	fDSOs(NULL),
++	fValuesResolved(NULL)
++{
++	size_t count = image->symhash != NULL ? image->symhash[1] : 0;
++	size_t bitmapSize = (count / 32 + (count % 32 != 0)) * sizeof(uint32);
++	if (count == 0 || count > (SIZE_MAX - bitmapSize - (B_PAGE_SIZE - 1))
++			/ (sizeof(addr_t) + sizeof(image_t*)))
++		return;
++
++	size_t size = count * (sizeof(addr_t) + sizeof(image_t*)) + bitmapSize;
++	void* buffer = NULL;
++	if (size >= 16 * 1024) {
++		// Large relocation caches only live for the relocation of one image.
++		// The loader heap would keep these pages for the life of the team.
++		size_t areaSize = (size + B_PAGE_SIZE - 1) & ~(size_t)(B_PAGE_SIZE - 1);
++		fArea = _kern_create_area("rld symbol cache", &buffer,
++			B_ANY_ADDRESS, areaSize, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA);
++		if (fArea < 0)
++			return;
++	} else {
++		buffer = malloc(size);
++		if (buffer == NULL)
++			return;
++	}
++
++	fTableSize = count;
++	fValues = (addr_t*)buffer;
++	fDSOs = (image_t**)(fValues + count);
++	fValuesResolved = (uint32*)(fDSOs + count);
++	if (fArea < 0)
++		memset(fValuesResolved, 0, bitmapSize);
++}
++
++
++SymbolLookupCache::~SymbolLookupCache()
++{
++	if (fArea >= 0)
++		_kern_delete_area(fArea);
++	else
++		free(fValues);
++}
++
++
+ /*!	Checks whether \a name matches the name of \a image.
+ 
+ 	It is expected that \a name does not contain directory components. It is
+diff --git a/src/system/runtime_loader/elf_symbol_lookup.h b/src/system/runtime_loader/elf_symbol_lookup.h
+index cce102e7..6033e2bd 100644
+--- a/src/system/runtime_loader/elf_symbol_lookup.h
++++ b/src/system/runtime_loader/elf_symbol_lookup.h
+@@ -45,40 +45,8 @@ struct SymbolLookupInfo {
+ 
+ 
+ struct SymbolLookupCache {
+-	SymbolLookupCache(image_t* image)
+-		:
+-		fTableSize(image->symhash != NULL ? image->symhash[1] : 0),
+-		fValues(NULL),
+-		fDSOs(NULL),
+-		fValuesResolved(NULL)
+-	{
+-		if (fTableSize > 0) {
+-			fValues = (addr_t*)malloc(sizeof(addr_t) * fTableSize);
+-			fDSOs = (image_t**)malloc(sizeof(image_t*) * fTableSize);
+-
+-			size_t elementCount = (fTableSize + 31) / 32;
+-			fValuesResolved = (uint32*)malloc(4 * elementCount);
+-
+-			if (fValues == NULL || fDSOs == NULL || fValuesResolved == NULL) {
+-				free(fValuesResolved);
+-				fValuesResolved = NULL;
+-				free(fValues);
+-				fValues = NULL;
+-				free(fDSOs);
+-				fDSOs = NULL;
+-				fTableSize = 0;
+-			} else {
+-				memset(fValuesResolved, 0, 4 * elementCount);
+-			}
+-		}
+-	}
+-
+-	~SymbolLookupCache()
+-	{
+-		free(fValuesResolved);
+-		free(fValues);
+-		free(fDSOs);
+-	}
++	explicit SymbolLookupCache(image_t* image);
++	~SymbolLookupCache();
+ 
+ 	bool IsSymbolValueCached(size_t index) const
+ 	{
+@@ -108,6 +76,7 @@ struct SymbolLookupCache {
+ 	}
+ 
+ private:
++	area_id		fArea;
+ 	size_t		fTableSize;
+ 	addr_t*		fValues;
+ 	image_t**	fDSOs;
