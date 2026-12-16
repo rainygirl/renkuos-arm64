@@ -509,7 +509,7 @@ fi
 # Mac's drag would drop is fetched from RenkuOS and unpacked
 if guest 'grep -q "drag-test" /bin/renku_windows' 2>/dev/null; then
 	guest 'mkdir -p /boot/home/drag-out && echo "renku drag out" > /boot/home/drag-out/note.txt' || true
-	guest 'renku_windows --drag-test /boot/home/drag-out >/dev/null 2>&1 &' || true
+	guest 'cp /bin/renku_windows /tmp/renku-drag-test && /tmp/renku-drag-test --drag-test /boot/home/drag-out >/dev/null 2>&1 &' || true
 	drag_token() { notch windows | tail -n +2 | awk -F'\t' '$2 == "renku drag test" {split($1, f, " "); print f[1]; exit}'; }
 	has_drag_window() { [ -n "$(drag_token)" ]; }
 	if wait_for 60 has_drag_window; then

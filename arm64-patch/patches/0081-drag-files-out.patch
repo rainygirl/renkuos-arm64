@@ -21,14 +21,15 @@ RenkuOS's button (its drag ends on the unseen window, which does nothing
 with it), and fetches each item once the Finder takes it.
 
 renku_windows --drag-test <path> opens a window that drags that path when
-pressed, as Tracker would, for tests/window-e2e.sh.
+pressed, as Tracker would, for tests/window-e2e.sh (run from a copy of the
+file: B_SINGLE_LAUNCH keeps /bin/renku_windows to one instance).
 
 ---
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index e54d7ce4..fb589702 100644
+index e54d7ce4..e1e0b26c 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
-@@ -38,6 +38,18 @@
+@@ -38,6 +38,19 @@
   *				flags: "e" enabled, "m" marked, "s" it has a
   *				submenu, "-" a separator. n 0: no menu bar.
   *	menu <token> <path>	(0080) that item chosen, as a click would
@@ -43,11 +44,12 @@ index e54d7ce4..fb589702 100644
 + *				(length 0: it could not be made)
 + *
 + * (renku_windows --drag-test <path>: a window that, pressed, drags that
-+ * file, as Tracker would; for tests/window-e2e.sh.)
++ * file, as Tracker would; for tests/window-e2e.sh, which runs a copy of
++ * this file: B_SINGLE_LAUNCH keeps this one to one instance.)
   *
   * Clicks and keys reach RenkuOS as any other.
   */
-@@ -46,6 +58,9 @@
+@@ -46,6 +59,9 @@
  #include <AppFileInfo.h>
  #include <Application.h>
  #include <Bitmap.h>
@@ -57,7 +59,7 @@ index e54d7ce4..fb589702 100644
  #include <BitmapStream.h>
  #include <DataIO.h>
  #include <Entry.h>
-@@ -68,6 +83,8 @@
+@@ -68,6 +84,8 @@
  #include <stdlib.h>
  #include <string.h>
  #include <sys/socket.h>
@@ -66,7 +68,7 @@ index e54d7ce4..fb589702 100644
  #include <sys/time.h>
  #include <unistd.h>
  
-@@ -79,6 +96,8 @@
+@@ -79,6 +97,8 @@
  static const int kPort = 2286;
  static const bigtime_t kInterval = 50000;
  static const int kListeners = 4;
@@ -75,7 +77,7 @@ index e54d7ce4..fb589702 100644
  
  
  static bool
-@@ -181,6 +200,11 @@ describe_windows()
+@@ -181,6 +201,11 @@ describe_windows()
  			|| !frame.IsValid())
  			continue;
  		client_window_info* info = get_window_info(tokens[i]);
@@ -87,7 +89,7 @@ index e54d7ce4..fb589702 100644
  		uint32 flags = 0;
  		if ((shape & BPrivate::WINDOW_SHAPE_VISIBLE) == 0) {
  			// a minimized window, for the Mac's Dock menu; nothing else that
-@@ -382,6 +406,126 @@ application_icon(const char* signature)
+@@ -382,6 +407,126 @@ application_icon(const char* signature)
  }
  
  
@@ -214,7 +216,7 @@ index e54d7ce4..fb589702 100644
  class WindowsApp : public BApplication {
  public:
  	WindowsApp()
-@@ -395,6 +539,15 @@ public:
+@@ -395,6 +540,15 @@ public:
  
  	virtual void ReadyToRun()
  	{
@@ -230,7 +232,7 @@ index e54d7ce4..fb589702 100644
  		resume_thread(spawn_thread(_Listen, "renku windows listener",
  			B_NORMAL_PRIORITY, this));
  		resume_thread(spawn_thread(_Watch, "renku windows watcher",
-@@ -548,7 +701,30 @@ private:
+@@ -548,7 +702,30 @@ private:
  			pthread_mutex_unlock(&fLock);
  		} else if (sscanf(line, "front %" B_SCNd32, &token) == 1)
  			do_window_action(token, B_BRING_TO_FRONT, BRect(), false);
@@ -262,7 +264,7 @@ index e54d7ce4..fb589702 100644
  			std::string menus = describe_menus(token);
  			pthread_mutex_lock(&fLock);
  			send_all(socket, menus);
-@@ -591,6 +767,46 @@ private:
+@@ -591,6 +768,46 @@ private:
  		return B_OK;
  	}
  
@@ -309,7 +311,7 @@ index e54d7ce4..fb589702 100644
  	pthread_mutex_t		fLock;
  	int					fSockets[kListeners];
  	bigtime_t			fSince[kListeners];
-@@ -600,9 +816,27 @@ private:
+@@ -600,9 +817,27 @@ private:
  };
  
  

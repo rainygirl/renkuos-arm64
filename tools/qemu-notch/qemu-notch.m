@@ -2181,13 +2181,13 @@ static NSString* SeamDragOutTest(int32_t token, NSString* dir) {
         double f = MIN(step, 10) / 10.0;
         NSPoint p = NSMakePoint(from.x + (to.x - from.x) * f + (step > 10 ? (step % 2) * 3 : 0),
             from.y + (to.y - from.y) * f);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * 0.15 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * 0.3 * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
                 if (gSeamDragDown && !gSeamDragStarted)
                     [view mouseDragged:event(NSEventTypeLeftMouseDragged, p)];
             });
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9.5 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(19 * NSEC_PER_SEC)),
         dispatch_get_main_queue(), ^{
             if (gSeamDragDown && !gSeamDragStarted) {
                 [view mouseUp:event(NSEventTypeLeftMouseUp, to)];
