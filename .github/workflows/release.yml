@@ -92,6 +92,9 @@ jobs:
       - name: The images
         env:
           GH_TOKEN: ${{ github.token }}
+          # ECDSA P-256 (PEM): the private half of tools/release-sums.sh's
+          # signing key
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           mkdir -p dl out
           gh run download "${{ steps.build.outputs.run }}" -R "$REPO" -n renku-arm64-iso -D dl
@@ -102,6 +105,15 @@ jobs:
           (cd out && sha256sum renku-arm64-live-current.iso renku-arm64-current.iso \
             renku-arm64-live-current.iso.gz renku-arm64-live-current.iso.blocks) > sums.txt
           cat sums.txt
+          # signed: what the launcher and qemu-renkuos.sh go by
+          # (tools/release-sums.sh); no release without it
+          [ -n "$SIGNING_KEY" ] || { echo "::error::no RELEASE_SIGNING_KEY secret: releases are signed"; exit 1; }
+          cp sums.txt out/SHA256SUMS
+          ( umask 077; printf '%s\n' "$SIGNING_KEY" > key.pem )
+          openssl dgst -sha256 -sign key.pem -out out/SHA256SUMS.sig out/SHA256SUMS
+          rm -f key.pem
+          sed -n '/^PUBKEY=/,/END PUBLIC KEY/p' tools/release-sums.sh | sed "1s/^PUBKEY='//; \$s/'\$//" > pub.pem
+          openssl dgst -sha256 -verify pub.pem -signature out/SHA256SUMS.sig out/SHA256SUMS
       - name: Notes
         env:
           RUN: ${{ steps.build.outputs.run }}
@@ -130,7 +142,7 @@ jobs:
             echo
             echo "**Updating:** with the launcher from 2026.12.15.4 or later, only the changed blocks are fetched. The system overlay is replaced as with every release; your home folder stays. \`qemu-renkuos.sh --rollback\` goes back to the release before."
             echo
-            echo "SHA-256:"
+            echo "SHA-256 (also as \`SHA256SUMS\`, signed with this project's key in \`SHA256SUMS.sig\`; the launcher and \`qemu-renkuos.sh\` take no image it does not sign -- \`tools/release-sums.sh\`):"
             echo '```'
             cat sums.txt
             echo '```'
@@ -147,13 +159,21 @@ jobs:
           if [ "$CHANNEL" = stable ]; then kind=--latest; else kind=--prerelease; fi
           gh release create "$TAG" -R "$REPO" --target "$SHA" --title "$TITLE" --notes-file notes.md "$kind" \
             out/renku-arm64-live-current.iso out/renku-arm64-current.iso \
-            out/renku-arm64-live-current.iso.gz out/renku-arm64-live-current.iso.blocks
+            out/renku-arm64-live-current.iso.gz out/renku-arm64-live-current.iso.blocks \
+            out/SHA256SUMS out/SHA256SUMS.sig
       - name: An update from the release before, through the published files
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.build.outputs.tag }}
           PREVIOUS: ${{ steps.build.outputs.previous }}
         run: |
+          # the signed list as the launcher reads it, through the published files
+          want="$(bash tools/release-sums.sh "$TAG" renku-arm64-live-current.iso)" \
+            && [ "$want" = "$(sha256sum out/renku-arm64-live-current.iso | cut -d' ' -f1)" ] || {
+            echo "the published SHA256SUMS of $TAG is not signed, or not this image: taking the release down"
+            gh release delete "$TAG" -R "$REPO" --yes --cleanup-tag
+            exit 1
+          }
           [ -n "$PREVIOUS" ] || { echo "no release before this one"; exit 0; }
           base="https://github.com/$REPO/releases/download"
           curl -fsSL --retry 3 -o old.iso.gz "$base/$PREVIOUS/renku-arm64-live-current.iso.gz" \

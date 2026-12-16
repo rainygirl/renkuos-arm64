@@ -30,6 +30,15 @@
 #                           newer one is out.
 #   --fetch-only            the image (a new release, or the rollback) and
 #                           the launcher made ready, without starting RenkuOS
+#
+#   --mac-apps              shortcuts on the Mac to RenkuOS's applications, in
+#                           ~/Applications/RenkuOS (Spotlight, Launchpad); each
+#                           runs this script with --seamless --open=<signature>
+#   --open=<signature>      opens that application in RenkuOS, starting it
+#                           first when it is not running
+#   --clean                 removes what an interrupted download or copy left,
+#                           the copies --restore set aside, and reports and
+#                           logs over 30 days old (--status says how much)
 set -euo pipefail
 
 # (RENKU_DATA_DIR: another folder, for a test)
@@ -68,6 +77,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 set -- ${ARGS[@]+"${ARGS[@]}"}
+# what the Mac's shortcuts to RenkuOS's applications run (--mac-apps)
+export RENKU_SHORTCUT_CMD="${RENKU_SHORTCUT_CMD:-$(cd "$(dirname "$0")" && pwd)/$(basename "$0")}"
+OPENS=0
+for a in "$@"; do
+  case "$a" in --open=*|--mac-apps) OPENS=1 ;; esac
+done
 
 channel() {
   local c="${RENKU_CHANNEL:-$(cat "$CHANNEL_FILE" 2>/dev/null || true)}"
@@ -118,6 +133,18 @@ if [ "${1:-}" = "--status" ]; then
     exec "$DATA/run-qemu-renku-arm64.sh" --live --status
 fi
 
+# --mac-apps, and --open when RenkuOS runs: the launcher here does it
+if [ "$OPENS" = 1 ] && [ -x "$DATA/run-qemu-renku-arm64.sh" ] && { printf '%s\n' "$@" | grep -qx -- --mac-apps \
+    || pgrep -fx "(.*/)?qemu-system-aarch64 .*-drive file=$(printf '%s' "$OVERLAY" | sed 's/[][\.*^$]/\\&/g'),.*" >/dev/null; }; then
+  RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img" exec "$DATA/run-qemu-renku-arm64.sh" --live "$@"
+fi
+
+# --clean: what is left over, and old reports (the launcher says what)
+if [ "${1:-}" = "--clean" ]; then
+  [ -x "$DATA/run-qemu-renku-arm64.sh" ] || { echo "RenkuOS has not been set up here yet ($DATA)."; exit 0; }
+  RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img" exec "$DATA/run-qemu-renku-arm64.sh" --live --clean
+fi
+
 # (this folder's overlay: another one, of a test or a checkout, is not this)
 if pgrep -fx "(.*/)?qemu-system-aarch64 .*-drive file=$(printf '%s' "$OVERLAY" | sed 's/[][\.*^$]/\\&/g'),.*" >/dev/null; then
   [ -z "$ROLLBACK" ] || die "RenkuOS is running: shut it down (Deskbar > Shut Down), then roll back"
@@ -160,6 +187,8 @@ fetch tools/qemu-notch/qemu-notch.m
 fetch tools/qemu-notch/mic-status.m
 fetch tools/mac-folder.pl
 fetch tools/iso-delta.pl
+fetch tools/mac-apps.pl
+fetch tools/release-sums.sh
 chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
 if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ]; then
   log "Building the notch dylib"
@@ -174,7 +203,15 @@ fi
 # copies and a saved session belong to the old image and go; the home disk
 # (renku-arm64-live-home.qcow2) stays. 1 when it could not be had.
 get_release() {
-  local tag="$1" want_sha="$2" got=0 have_sha
+  local tag="$1" want_sha="$2" got=0 have_sha signed rc=0
+  # the SHA-256 from the release's signed list; GitHub's own only for a
+  # release from before they were signed (tools/release-sums.sh)
+  signed=$(bash tools/release-sums.sh "$tag" renku-arm64-live-current.iso) || rc=$?
+  case "$rc" in
+    0) want_sha="$signed" ;;
+    2) ;;
+    *) echo "RenkuOS $tag is not signed by this project; not using it." >&2; return 1 ;;
+  esac
   local base="https://github.com/$REPO/releases/download/$tag/renku-arm64-live-current.iso"
   # A partial download of a different release cannot be resumed.
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$tag" ] || rm -f "$ISO.part" "$ISO.gz.part"

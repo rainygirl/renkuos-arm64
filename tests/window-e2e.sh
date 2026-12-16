@@ -65,10 +65,19 @@ SHARE="http://127.0.0.1:$SHARE_PORT/$SHARE_KEY/RenkuOS"
 KEY="$E2E_DIR/id_ed25519"
 rm -f "$KEY" "$KEY.pub"
 ssh-keygen -q -t ed25519 -N '' -C renku-window-e2e -f "$KEY"
+# (a failed connection -- ssh's own 255 -- is tried again, twice, as in
+# tests/desktop-e2e.sh)
 guest() {
-	ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
-		-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@"
+	local try rc
+	for try in 1 2 3; do
+		rc=0
+		ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+			-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@" || rc=$?
+		[ "$rc" = 255 ] || return "$rc"
+		sleep 3
+	done
+	return "$rc"
 }
 desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
 

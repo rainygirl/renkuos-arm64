@@ -184,6 +184,23 @@ marks them -- and brings the one chosen to the front. (Cmd-Tab still shows
 one entry for all of RenkuOS: an entry an application would take a process
 of the Mac's each.)
 
+## Mac shortcuts
+
+RenkuOS's applications can be the Mac's to start (`0074`):
+
+```sh
+./qemu-renkuos.sh --mac-apps     # or renkuos --mac-apps
+```
+
+makes, in `~/Applications/RenkuOS`, a shortcut for each of them --
+"WebPositive (RenkuOS)", "StyledEdit (RenkuOS)", ... with its icon -- that
+Spotlight, Launchpad and the Dock start like any Mac application: it opens
+that application in RenkuOS, in seamless mode, starting RenkuOS first when
+it is not running. The list comes from RenkuOS while it runs (it has to
+have run once), and the shortcuts follow what is installed from then on;
+delete the folder to remove them. `--open=<signature>` does the same from a
+terminal (`--open=application/x-vnd.Haiku-WebPositive`).
+
 ## Keyboard
 
 Command works as it does on the Mac: Cmd-C, Cmd-V, Cmd-Q and the rest reach
@@ -332,7 +349,28 @@ and clicking it runs `pkgman update` for them in a Terminal (`0052`).
 
 Files deleted in the guest give their space back to the Mac at the next
 boot: RenkuOS discards the home volume's free space then (`fstrim`, `0054`),
-and QEMU drops those parts of the home disk.
+and QEMU drops those parts of the home disk. The system volume does the
+same (`0076`): what was installed and removed no longer stays in the
+overlay until the next release.
+
+`--status` also says what RenkuOS's files take on the Mac, and how much
+`--clean` would free: with RenkuOS shut down, it removes what an
+interrupted download or copy left, the copies `--restore` set aside, and
+reports, crash reports and serial logs more than 30 days old
+(`RENKU_CLEAN_DAYS`) -- never a disk, its clean copy, a saved session or a
+downloaded update.
+
+```sh
+./qemu-renkuos.sh --clean        # or renkuos --clean
+```
+
+## Language and time zone
+
+A new home folder starts in the Mac's languages, formats and time zone
+(`0074`): a Mac in Korean starts RenkuOS in Korean, with the Korean input
+method selected, in Seoul's time. RenkuOS takes them once, and only what
+nobody chose there yet -- Locale and Time preferences decide from then on.
+`RENKU_MAC_LOCALE=0` leaves RenkuOS in English and UTC.
 
 ## Korean input
 
@@ -464,6 +502,14 @@ folder and the apps installed with pkgman are kept, as with any new
 release. `RENKU_UPDATE=0` turns it off; `--status` shows a downloaded
 update.
 
+Each release's files are listed in a `SHA256SUMS` signed with this
+project's key (`SHA256SUMS.sig`, ECDSA P-256), and the launcher and
+`qemu-renkuos.sh` take an image only as that list gives it
+(`tools/release-sums.sh`, with nothing but the Mac's own `openssl`): a
+GitHub account or token taken over could replace a release's files, and
+the SHA-256 GitHub shows for them, but not sign them. Releases from before
+2026.12.16 are not signed, and go by GitHub's SHA-256 as before.
+
 Releases come in two channels. **Stable**, the default, is GitHub's latest
 release: a release first comes out as a beta (a prerelease) and becomes
 stable after three days with no newer beta. **Beta** takes the newest
@@ -512,6 +558,11 @@ The serial console logs of the runs before the last are kept too, as
 after a crash no longer overwrites the crash's log -- and a report takes
 the last three. `RENKU_SERIAL_KEEP` changes how many are kept.
 
+An application that crashes in RenkuOS is reported too (`0075`): once it is
+killed (the crash alert's Kill), its report -- the stack of each of its
+threads, the images it had loaded -- is kept in `reports/crashes`, the Mac
+shows which application quit, and the next report includes the last five.
+
 ## Tests and CI
 
 ```sh
@@ -548,7 +599,15 @@ the `.gz` and the block list, SHA-256, notes from the commits since the last
 release, as a beta unless stable is picked. It then updates the release
 before into the new one through the published files, as the launcher does,
 and takes the release down again if that does not come out byte for byte.
-Every day it makes the newest beta stable once it has been out three days.
+It signs `SHA256SUMS` with the key in the `RELEASE_SIGNING_KEY` secret (a
+second, backup key is kept off GitHub; `tools/release-sums.sh` takes
+either) and takes the release down too if the published list does not
+check out. Every day it makes the newest beta stable once it has been out
+three days.
+
+The tests try a connection that failed (ssh's own error, as on a runner
+short of CPU) again, twice, rather than failing a check on it, as some of
+what `tools/ci-flaky.py` counted as going away on a rerun did.
 
 The build downloads packages it does not build -- HaikuPorts' bootstrap
 packages, RenkuPorts' WebKit, R Chromium -- from servers that keep only what

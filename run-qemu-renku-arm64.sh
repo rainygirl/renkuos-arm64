@@ -25,6 +25,10 @@
 #                                       --fullscreen is accepted, the default
 #   ./run-qemu-renku-arm64.sh --seamless     each of RenkuOS's windows a window
 #                                       of the Mac's (see "Seamless" below)
+#   ./run-qemu-renku-arm64.sh --mac-apps     shortcuts on the Mac to RenkuOS's apps
+#                                       (see "Mac shortcuts" below)
+#   ./run-qemu-renku-arm64.sh --open=SIG     open an application in RenkuOS (starting it)
+#   ./run-qemu-renku-arm64.sh --clean        remove leftovers and old reports
 #   ./run-qemu-renku-arm64.sh --restore      put back the copy of the disk taken
 #                                       after the last clean shutdown, then
 #                                       boot (see "Clean copies" below)
@@ -308,6 +312,44 @@
 #   addexclusion): all of it can be made again, and the copies are new
 #   after every clean shutdown. The home disk and an installed disk are not.
 #
+# Languages and time zone (arm64-patch 0074; RENKU_MAC_LOCALE=0 leaves it):
+#   The Mac's languages, formats and time zone go to the guest's renku_mac
+#   through the share, which takes them where nobody chose yet -- once for
+#   a home folder, and a Locale or Time settings file there wins. A Korean
+#   Mac starts RenkuOS in Korean, with the Korean input method, in Seoul's
+#   time. RENKU_MAC_LOCALE="languages=..;conventions=..;timezone=.." gives
+#   them instead.
+#
+# Mac shortcuts (arm64-patch 0074):
+#   --mac-apps makes, in ~/Applications/RenkuOS (RENKU_MAC_APPS_DIR), a
+#   shortcut for each of RenkuOS's applications -- "StyledEdit
+#   (RenkuOS).app", with its icon -- that Spotlight, Launchpad and the Dock
+#   start like the Mac's: it runs the launcher with --seamless
+#   --open=<signature> (qemu-renkuos.sh when it started this one), which
+#   asks the running RenkuOS to open it, or starts RenkuOS first. The list
+#   comes from RenkuOS while it runs (kept in renku-apps/ next to the
+#   disk); the shortcuts follow it once made, and delete the folder to
+#   remove them.
+#
+# Crashes (arm64-patch 0075; RENKU_MAC_BRIDGE=0 leaves it):
+#   An application that crashes in RenkuOS and is killed leaves debug_server's
+#   report (its threads' stacks, the images loaded) in reports/crashes; the
+#   Mac shows which one quit, and --report includes the last five.
+#
+# Disk space:
+#   A guest with arm64-patch 0076 trims the system's free space at boot as
+#   well as the home folder's, so the overlay gives back what was installed
+#   and removed. --status says what the files here take and what --clean
+#   would free; --clean (with RenkuOS shut down) removes what an interrupted
+#   download or copy left, the copies --restore set aside, and reports,
+#   crash reports and serial logs over RENKU_CLEAN_DAYS (30) days old --
+#   never a disk, its clean copy, a saved session or a downloaded update.
+#
+# Signed releases:
+#   A release's images are taken only as its SHA256SUMS, signed with this
+#   project's key, gives them (tools/release-sums.sh); one from before
+#   releases were signed, by the SHA-256 GitHub gives.
+#
 # Reports (--report, and after a crash or a failed boot):
 #   A .zip in reports/ next to this script (RENKU_REPORT_DIR moves it) with
 #   the serial console log, QEMU's command line, and what this Mac and QEMU
@@ -338,9 +380,12 @@ ISO="${RENKU_ISO:-$DIR/renku-arm64.iso}"
 HDA_CODEC="hda-output"
 
 INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; FULLSCREEN=1; SEAMLESS=0
-RESTORE=0; REPORT=0; STATUS=0
+RESTORE=0; REPORT=0; STATUS=0; OPEN_APP=""; MAC_APPS=0; CLEAN=0
 for a in "$@"; do
 	case "$a" in
+		--open=*)    OPEN_APP="${a#--open=}" ;;
+		--mac-apps)  MAC_APPS=1 ;;
+		--clean)     CLEAN=1 ;;
 		--install)   INSTALL=1 ;;
 		--live)      LIVE=1 ;;
 		--headless)  HEADLESS=1 ;;
@@ -557,6 +602,10 @@ make_report() {
 		[ -f "$SERIAL.$i" ] && redact < "$SERIAL.$i" > "$work/serial-previous-$i.log" 2>/dev/null
 	done
 	[ -f "$DIR/qemu.log" ] && redact < "$DIR/qemu.log" > "$work/launcher.log" 2>/dev/null
+	# the last few crashes in RenkuOS (0075)
+	ls -t "$dir/crashes" 2>/dev/null | grep '\.report$' | head -5 | while IFS= read -r i; do
+		mkdir -p "$work/crashes" && redact < "$dir/crashes/$i" > "$work/crashes/$i" 2>/dev/null
+	done
 	if command -v zip >/dev/null 2>&1; then
 		file="$dir/$name.zip"
 		(cd "$RUN_DIR" && zip -qr "$file" "$name") || return 0
@@ -626,9 +675,96 @@ show_status() {
 	[ -f "$SERIAL" ] && echo "serial:   $SERIAL (last run), $(date -r "$SERIAL" '+%Y-%m-%d %H:%M')"
 	return 0
 }
+# What --clean takes away (see "Disk space" above), one path a line: left
+# over from an interrupted download or copy, the copies a --restore set
+# aside, reports, crash reports and serial logs older than RENKU_CLEAN_DAYS
+# (30). Never a disk, its clean copy, a saved session or a downloaded
+# update.
+cleanable() {
+	local data dir days="${RENKU_CLEAN_DAYS:-30}"
+	data="$(dirname "$DISK")"
+	dir="${RENKU_REPORT_DIR:-$DIR/reports}"
+	find "$data" -maxdepth 1 -type f \( -name '*.tmp.*' -o -name '*.before-restore' \
+		-o -name 'renku-arm64-live.iso.part' -o -name 'renku-arm64-live.iso.gz.part' \
+		-o -name '*.vmstate.part' \) 2>/dev/null
+	find "$dir" "$dir/crashes" -maxdepth 1 -type f -mtime +"$days" \
+		\( -name 'renku-report-*' -o -name '*.report' \) 2>/dev/null
+	find "$(dirname "$SERIAL")" -maxdepth 1 -type f -name "$(basename "$SERIAL").[0-9]*" \
+		-mtime +"$days" 2>/dev/null
+	return 0
+}
+space_of() {	# what files take on the disk, from stdin: "123M"
+	local kb=0 f
+	while IFS= read -r f; do
+		[ -f "$f" ] && kb=$((kb + $(du -k "$f" | cut -f1)))
+	done
+	if [ "$kb" -ge 1048576 ]; then
+		echo "$((kb / 1048576)).$(( (kb % 1048576) * 10 / 1048576 ))G"
+	elif [ "$kb" -ge 1024 ]; then
+		echo "$((kb / 1024))M"
+	else
+		echo "${kb}K"
+	fi
+}
 if [ "$STATUS" = "1" ]; then
 	show_status
+	echo "space:    $(find "$(dirname "$DISK")" -maxdepth 1 -type f 2>/dev/null | space_of) in $(dirname "$DISK") (clones counted whole); --clean would free $(cleanable | space_of)"
 	exit 0
+fi
+if [ "$CLEAN" = "1" ]; then
+	if pgrep -f "qemu-system-aarch64.*($LIVE_OVERLAY|$DISK)" >/dev/null 2>&1; then
+		echo "RenkuOS is running: --clean leaves what it may be writing alone; run it again once RenkuOS is shut down" >&2
+		exit 1
+	fi
+	freed="$(cleanable | space_of)"
+	cleanable | while IFS= read -r f; do
+		rm -f "$f" && echo "removed:  $f"
+	done
+	echo "freed:    $freed"
+	exit 0
+fi
+
+# Shortcuts on the Mac to RenkuOS's applications (see "Mac shortcuts"
+# above): the list renku_mac (0074) wrote, as the Mac side keeps it.
+APPS_MIRROR="$(dirname "$DISK")/renku-apps"
+MAC_APPS_DIR="${RENKU_MAC_APPS_DIR:-$HOME/Applications/RenkuOS}"
+OPEN_SPOOL="$(dirname "$DISK")/renku-open"
+# What a shortcut runs: the command that started this one, when it says
+# (qemu-renkuos.sh, MacRenkuOS), else this launcher on the same files.
+shortcut_command() {
+	if [ -n "${RENKU_SHORTCUT_CMD:-}" ]; then
+		printf '%s\n' "$RENKU_SHORTCUT_CMD" --seamless
+	else
+		printf '%s\n' /usr/bin/env "RENKU_ISO=$ISO" "RENKU_DISK=$DISK" "$DIR/run-qemu-renku-arm64.sh"
+		[ "$LIVE" = "1" ] && echo --live
+		echo --seamless
+	fi
+}
+if [ "$MAC_APPS" = "1" ]; then
+	[ -f "$DIR/tools/mac-apps.pl" ] || { echo "tools/mac-apps.pl is missing next to this script" >&2; exit 1; }
+	command=()
+	while IFS= read -r line; do command+=("$line"); done < <(shortcut_command)
+	count="$(perl "$DIR/tools/mac-apps.pl" "$APPS_MIRROR" "$MAC_APPS_DIR" "${command[@]}")" || exit 1
+	echo "shortcuts: $count of RenkuOS's applications in $MAC_APPS_DIR (kept up to date while RenkuOS runs; delete the folder to remove them)"
+	exit 0
+fi
+if [ -n "$OPEN_APP" ]; then
+	case "$OPEN_APP" in
+		*/*) ;;
+		*) echo "--open takes an application's signature (application/x-vnd.Haiku-WebPositive)" >&2; exit 1 ;;
+	esac
+	case "$OPEN_APP" in
+		*[!A-Za-z0-9./+_-]*) echo "--open: not a signature: $OPEN_APP" >&2; exit 1 ;;
+	esac
+	# taken by the running launcher's bridge, or by this one's once
+	# RenkuOS is up
+	mkdir -p "$OPEN_SPOOL"
+	printf '%s\n' "$OPEN_APP" > "$OPEN_SPOOL/.$$"
+	mv "$OPEN_SPOOL/.$$" "$OPEN_SPOOL/$(date +%s)-$$"
+	if pgrep -f "qemu-system-aarch64.*$([ "$LIVE" = "1" ] && echo "$LIVE_OVERLAY" || echo "$DISK")" >/dev/null 2>&1; then
+		echo "open:     asked RenkuOS to open $OPEN_APP"
+		exit 0
+	fi
 fi
 if [ "${RENKU_USB:-}" = "list" ]; then
 	# hubs left out: nothing to hand over
@@ -922,7 +1058,9 @@ if [ "$LIVE" = "1" ]; then
 				|| echo "could not enlarge $ISO_OVERLAY to ${LIVE_DISK_GB}G" >&2
 		fi
 	fi
-	MEDIA=(-drive file="$ISO_OVERLAY",if=none,id=drv0,format=qcow2
+	# discard=unmap: a guest with arm64-patch 0076 trims the system's free
+	# space at boot, and QEMU gives it back to the Mac
+	MEDIA=(-drive file="$ISO_OVERLAY",if=none,id=drv0,format=qcow2,discard=unmap
 	       -device usb-storage,bus=usb.0,drive=drv0)
 	echo "medium:   $ISO (live, writes persist in $ISO_OVERLAY -- delete it to reset)"
 	if [ "$HOME_VOLUME" = "1" ] && [ ! -f "$HOME_DISK" ]; then
@@ -1816,7 +1954,37 @@ WATCHDOG_SCALE=1
 # Started before QEMU, not after the boot watchdog's budget (40 s, 160 s
 # under TCG), and kept for as long as this script runs.
 BRIDGE_PID=""
-if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ]; then
+# The Mac's languages, formats and time zone (see "Languages and time
+# zone" above), as lines renku_mac (0074) reads; RENKU_MAC_LOCALE gives
+# them instead ("languages=ko,en;conventions=ko_KR;timezone=Asia/Seoul"),
+# or 0 to leave them out.
+mac_locale_text() {
+	local tags="" conventions="" zone="" t lang sub languages=""
+	case "${RENKU_MAC_LOCALE:-}" in
+		0) return 0 ;;
+		?*) printf '%s\nend\n' "$RENKU_MAC_LOCALE" | tr ';' '\n'; return 0 ;;
+	esac
+	if [ "$OS" = "Darwin" ]; then
+		tags="$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' "(),' | grep -v '^$' || true)"
+		conventions="$(defaults read -g AppleLocale 2>/dev/null | sed 's/@.*//' || true)"
+		zone="$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)"
+	else
+		tags="$(printf '%s' "${LANGUAGE:-${LANG:-}}" | tr ':' '\n' | sed 's/[.@].*//; s/_/-/')"
+		conventions="$(printf '%s' "${LC_ALL:-${LC_TIME:-${LANG:-}}}" | sed 's/[.@].*//')"
+		zone="$(cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)"
+	fi
+	# ko-KR -> ko_KR,ko; zh-Hans-CN -> zh_Hans,zh
+	for t in $tags; do
+		lang="${t%%-*}"
+		sub=""; [ "$t" != "$lang" ] && sub="$(printf '%s' "${t#*-}" | cut -d- -f1)"
+		for t in ${sub:+${lang}_$sub} "$lang"; do
+			case ",$languages," in *",$t,"*) ;; *) languages="${languages:+$languages,}$t" ;; esac
+		done
+	done
+	case "$conventions" in C|POSIX) conventions="" ;; esac
+	printf 'languages=%s\nconventions=%s\ntimezone=%s\nend\n' "$languages" "$conventions" "$zone"
+}
+if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ] || [ "${RENKU_MAC_BRIDGE:-1}" != "0" ]; then
 	cat > "$RUN_DIR/mac-bridge.pl" <<'BRIDGE'
 # mac-bridge.pl <share URL ending in /> <launcher pid>
 #
@@ -1832,7 +2000,20 @@ if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ]; then
 #     (title, text, application as its arguments) or, by default, macOS's own
 #     notifications through osascript, then removed.
 #
-# RENKU_TO_MAC=0 / RENKU_NOTIFY=0 leave either out.
+#   - the Mac's languages, formats and time zone, for RenkuOS to take where
+#     nobody chose yet (renku_mac, 0074): RENKU_MAC_LOCALE_TEXT, written once
+#     to ~/config/cache/renku-mac/locale;
+#   - applications to open (--open): each file in RENKU_OPEN_SPOOL goes to
+#     ~/config/cache/renku-mac/open/, which renku_mac takes;
+#   - RenkuOS's applications and their icons, renku_mac's list, kept in
+#     RENKU_APPS_MIRROR; the Mac's shortcuts to them (RENKU_MAC_APPS_DIR)
+#     follow it once made (tools/mac-apps.pl, --mac-apps);
+#   - crashes (0075): a report debug_server writes into
+#     ~/config/cache/renku-mac-crashes is kept in RENKU_CRASH_DIR, and the
+#     Mac told which application quit.
+#
+# RENKU_TO_MAC=0 / RENKU_NOTIFY=0 / RENKU_MAC_BRIDGE=0 (the last four) leave
+# them out.
 use strict;
 use warnings;
 use HTTP::Tiny;
@@ -1842,6 +2023,16 @@ my ($base_path) = $base =~ m{^https?://[^/]+(/.*)$};
 my $http = HTTP::Tiny->new(timeout => 10);
 my $to_mac = ($ENV{RENKU_TO_MAC} // '1') ne '0';
 my $notify = ($ENV{RENKU_NOTIFY} // '1') ne '0';
+my $mac = ($ENV{RENKU_MAC_BRIDGE} // '1') ne '0';
+my $locale = $ENV{RENKU_MAC_LOCALE_TEXT} // '';
+my $spool = $ENV{RENKU_OPEN_SPOOL} // '';
+my $mirror = $ENV{RENKU_APPS_MIRROR} // '';
+my $mac_apps = $ENV{RENKU_MAC_APPS_DIR} // '';
+my $mac_apps_tool = $ENV{RENKU_MAC_APPS_TOOL} // '';
+my @shortcut = split /\n/, ($ENV{RENKU_SHORTCUT_COMMAND} // '');
+my $crash_dir = $ENV{RENKU_CRASH_DIR} // '';
+my $macdir = 'config/cache/renku-mac/';
+my $crashes = 'config/cache/renku-mac-crashes/';
 my $mac_dir = $ENV{RENKU_TO_MAC_DIR} || "$ENV{HOME}/Downloads";
 my $drop = 'Desktop/To%20Mac/';
 my $notes = 'config/cache/renku-mac-notifications/';
@@ -1947,10 +2138,92 @@ sub show_notification {
 	system(@cmd) == 0;
 }
 
+sub made {	# MKCOL, true when the collection is there
+	my ($path) = @_;
+	my $r = $http->request('MKCOL', "$base$path");
+	return $r->{status} == 201 || $r->{status} == 405;
+}
+
 my %seen;      # top-level "To Mac" entry -> its tree when last looked at
 my $made_drop = 0;
 my $made_notes = 0;
+my ($made_mac, $locale_sent, $made_crashes, $apps_seen, $tick) = (0, 0, 0, '', 0);
 while (kill 0, $owner_pid) {
+	$tick++;
+	if ($mac) {
+		if (!$made_mac) {
+			made($_) for @notes_parents;
+			$made_mac = made($macdir) && made("${macdir}open/");
+		}
+		if ($made_mac && !$locale_sent && $locale ne '') {
+			my $text = $locale;
+			utf8::encode($text) if utf8::is_utf8($text);
+			my $r = $http->request('PUT', "$base${macdir}locale", { content => $text });
+			$locale_sent = 1 if $r->{success};
+		}
+		# applications to open, from --open
+		if ($made_mac && $spool ne '' && opendir(my $dh, $spool)) {
+			for my $f (sort grep { !/^\./ && -f "$spool/$_" } readdir $dh) {
+				open(my $in, '<', "$spool/$f") or next;
+				local $/;
+				my $body = <$in> // '';
+				close $in;
+				(my $name = "$$-$f") =~ s/[^\w.-]/-/g;
+				my $r = $http->request('PUT', "$base${macdir}open/.$name", { content => $body });
+				$r = $http->request('MOVE', "$base${macdir}open/.$name",
+					{ headers => { Destination => "$base${macdir}open/$name" } }) if $r->{success};
+				next unless $r->{success};
+				unlink "$spool/$f";
+				my ($what) = split /\n/, $body;
+				print "open:     $what\n";
+			}
+			closedir $dh;
+		}
+		# RenkuOS's applications, every 30 s
+		if ($made_mac && $mirror ne '' && $tick % 30 == 3) {
+			my $r = $http->get("$base${macdir}apps/list");
+			if ($r->{success} && $r->{content} ne $apps_seen) {
+				my $list = $r->{content};
+				mkdir $mirror;
+				my $ok = 1;
+				for my $line (split /\n/, $list) {
+					my ($n) = $line =~ /^(\d+)\t/ or next;
+					my $i = $http->mirror("$base${macdir}apps/$n.rgba", "$mirror/$n.rgba");
+					$ok = 0 unless $i->{success} || $i->{status} == 304 || $i->{status} == 404;
+				}
+				if ($ok && open(my $out, '>', "$mirror/list.part")) {
+					print $out $list;
+					close $out;
+					rename "$mirror/list.part", "$mirror/list";
+					$apps_seen = $list;
+					# the Mac's shortcuts follow, once made
+					if ($mac_apps ne '' && -d $mac_apps && -f $mac_apps_tool && @shortcut) {
+						system('perl', $mac_apps_tool, $mirror, $mac_apps, @shortcut) == 0
+							and print "apps:     the Mac's shortcuts to RenkuOS's applications are up to date\n";
+					}
+				}
+			}
+		}
+		# crashes
+		if ($crash_dir ne '') {
+			$made_crashes ||= made($crashes);
+			for my $e (@{ ($made_crashes ? list($crashes) : undef) // [] }) {
+				my ($name, $dir) = @$e;
+				next if $dir || $name =~ /^\./;
+				my $url = $base . $crashes . escape($name);
+				system('mkdir', '-p', $crash_dir);
+				my $r = $http->mirror($url, "$crash_dir/$name");
+				next unless $r->{success};
+				$http->request('DELETE', $url);
+				my $app = $name;
+				$app =~ s/-\d+-debug-[\d-]+\.report$//;
+				print "crash:    $app quit unexpectedly in RenkuOS -- its report: $crash_dir/$name\n";
+				show_notification("$app quit unexpectedly",
+					"Its report is kept for a bug report (renkuos --report).", 'RenkuOS')
+					if $notify;
+			}
+		}
+	}
 	if ($to_mac) {
 		if (!$made_drop) {
 			my $r = $http->request('MKCOL', "$base$drop");
@@ -2003,7 +2276,11 @@ while (kill 0, $owner_pid) {
 	sleep 1;
 }
 BRIDGE
-	perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$$" &
+	RENKU_MAC_LOCALE_TEXT="$(mac_locale_text)" RENKU_OPEN_SPOOL="$OPEN_SPOOL" \
+	RENKU_APPS_MIRROR="$APPS_MIRROR" RENKU_MAC_APPS_DIR="$MAC_APPS_DIR" \
+	RENKU_MAC_APPS_TOOL="$DIR/tools/mac-apps.pl" RENKU_SHORTCUT_COMMAND="$(shortcut_command)" \
+	RENKU_CRASH_DIR="${RENKU_REPORT_DIR:-$DIR/reports}/crashes" \
+		perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$$" &
 	BRIDGE_PID=$!
 fi
 
@@ -2062,6 +2339,18 @@ check_update() {
 	[ -z "$skip" ] || [ "$(printf '%s\n%s\n' "$latest" "$skip" | sort -V | tail -1)" = "$latest" ] \
 		&& [ "$latest" != "$skip" ] || return 0
 	[ -f "$NEXT_ISO" ] && [ "$(cat "$NEXT_ISO.tag" 2>/dev/null)" = "$latest" ] && return 0
+	# the SHA-256 from the release's signed list (tools/release-sums.sh);
+	# GitHub's own only for a release from before they were signed
+	local signed rc=0
+	if [ -f "$DIR/tools/release-sums.sh" ]; then
+		signed="$(bash "$DIR/tools/release-sums.sh" "$latest" renku-arm64-live-current.iso)" || rc=$?
+		case "$rc" in
+			0) digest="$signed" ;;
+			2) ;;
+			*) echo "update:   RenkuOS $latest is not signed by this project -- not taking it" >&2
+			   return 0 ;;
+		esac
+	fi
 	echo "update:   RenkuOS $latest is out (this is ${current:-unknown}) -- downloading it"
 	[ "$(cat "$NEXT_ISO.part.tag" 2>/dev/null)" = "$latest" ] || rm -f "$NEXT_ISO.gz.part"
 	echo "$latest" > "$NEXT_ISO.part.tag"
@@ -2069,7 +2358,8 @@ check_update() {
 	if [ -n "$blocks" ] && [ -s "$ISO" ] && [ -f "$DIR/tools/iso-delta.pl" ] \
 		&& curl -fsSL --max-time 60 -o "$NEXT_ISO.blocks" "$blocks" 2>/dev/null \
 		&& nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
-			"${blocks%.blocks}" "$NEXT_ISO.part"; then
+			"${blocks%.blocks}" "$NEXT_ISO.part" \
+		&& { [ -z "$digest" ] || [ "$(shasum -a 256 "$NEXT_ISO.part" | cut -d' ' -f1)" = "$digest" ]; }; then
 		rm -f "$NEXT_ISO.blocks" "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"
 		mv -f "$NEXT_ISO.part" "$NEXT_ISO"
 		echo "$latest" > "$NEXT_ISO.tag"

@@ -33,6 +33,10 @@
 #     page to the default printer) the page reaches it as a PDF;
 #   - the keymap and Korean input follow the Mac's input source, sent as
 #     the dylib sends it (tests/input-source-peer.py; 0072);
+#   - the Mac's languages and time zone (RENKU_MAC_LOCALE) taken where
+#     nobody chose yet; RenkuOS's applications and icons on the Mac, --open
+#     starting one, --mac-apps making the Mac's shortcuts (0074); a crash
+#     (bash out of stack) leaving its report on the Mac (0075);
 #   - the Mac short of memory (RENKU_PRESSURE_FILE): the launcher takes what
 #     RenkuOS can spare from its balloon statistics, RenkuOS keeps
 #     answering, and it all comes back once the pressure is gone (0073);
@@ -95,6 +99,10 @@ if [ "$(uname -s)" = Darwin ]; then
 else
 	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
 fi
+# The Mac's languages and time zone, as the test gives them (0074), and
+# where the Mac's crash reports and shortcuts go (0075, 0074)
+export RENKU_MAC_LOCALE="languages=en_GB,en;conventions=en_GB;timezone=Asia/Seoul"
+export RENKU_MAC_APPS_DIR="$E2E_DIR/Applications"
 # The Mac's memory pressure, as the test sets it (0073)
 export RENKU_PRESSURE_FILE="$E2E_DIR/pressure" RENKU_PRESSURE_DELAY=5 RENKU_PRESSURE_INTERVAL=2
 echo 1 > "$RENKU_PRESSURE_FILE"
@@ -124,10 +132,20 @@ SHARE="http://127.0.0.1:$SHARE_PORT/$SHARE_KEY/RenkuOS"
 KEY="$E2E_DIR/id_ed25519"
 rm -f "$KEY" "$KEY.pub"
 ssh-keygen -q -t ed25519 -N '' -C renku-e2e -f "$KEY"
+# A failed connection (ssh's own 255: refused, or "timed out during banner
+# exchange" on a runner short of CPU) is tried again, twice: what failed was
+# getting there, not the command (tools/ci-flaky.py counted those).
 guest() {
-	ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
-		-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@"
+	local try rc
+	for try in 1 2 3; do
+		rc=0
+		ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+			-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@" || rc=$?
+		[ "$rc" = 255 ] && [ -z "${GUEST_NO_RETRY:-}" ] || return "$rc"
+		sleep 3
+	done
+	return "$rc"
 }
 
 desktop_up() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" && grep -q /system/Deskbar <<<"$p"; }
@@ -739,6 +757,73 @@ else
 	skip_check "the memory balloon (0061)"
 fi
 
+# The Mac's languages and time zone, applications opened from the Mac and
+# its shortcuts to them (0074), a crash's report on the Mac (0075)
+if guest 'test -x /bin/renku_mac'; then
+	locale_taken() {
+		guest 'grep -q "renku_mac: the Mac.s time zone, Asia/Seoul: No error" /var/log/syslog \
+			&& grep -q "renku_mac: the Mac.s languages, en_GB,en: No error" /var/log/syslog \
+			&& test -f ~/config/settings/renku/mac-locale'
+	}
+	if wait_for 60 locale_taken; then
+		pass "RenkuOS took the Mac's languages and time zone"
+	else
+		fail "RenkuOS did not take the Mac's languages and time zone"
+		guest 'grep renku_mac /var/log/syslog | tail -5' 2>&1 | sed 's/^/      /' || true
+	fi
+
+	apps_listed() {
+		grep -q "	application/x-vnd.Haiku-StyledEdit	" "$E2E_DIR/renku-apps/list" 2>/dev/null
+	}
+	if wait_for 90 apps_listed; then
+		n="$(grep "	application/x-vnd.Haiku-StyledEdit	" "$E2E_DIR/renku-apps/list" | cut -f1)"
+		if [ "$(wc -c < "$E2E_DIR/renku-apps/$n.rgba" 2>/dev/null | tr -d ' ')" = 65536 ]; then
+			pass "RenkuOS's applications reached the Mac, with their icons ($(wc -l < "$E2E_DIR/renku-apps/list" | tr -d ' ') of them)"
+		else
+			fail "StyledEdit's icon did not reach the Mac"
+		fi
+	else
+		fail "RenkuOS's list of applications did not reach the Mac"
+	fi
+
+	opened="$("$DIR/run-qemu-renku-arm64.sh" --live --open=application/x-vnd.Haiku-StyledEdit 2>&1 || true)"
+	stylededit_up() { guest ps | grep -q /StyledEdit; }
+	if [ "$opened" = "open:     asked RenkuOS to open application/x-vnd.Haiku-StyledEdit" ] \
+		&& wait_for 30 stylededit_up; then
+		pass "--open started StyledEdit in RenkuOS"
+		guest 'hey StyledEdit quit' >/dev/null 2>&1 || true
+	else
+		fail "--open did not start StyledEdit ($opened)"
+	fi
+
+	shortcuts="$("$DIR/run-qemu-renku-arm64.sh" --live --mac-apps 2>&1 || true)"
+	bundle="$RENKU_MAC_APPS_DIR/StyledEdit (RenkuOS).app/Contents"
+	if grep -q -- "--open=application/x-vnd.Haiku-StyledEdit" "$bundle/MacOS/open-in-renkuos" 2>/dev/null \
+		&& { [ "$(uname -s)" != Darwin ] || [ -s "$bundle/Resources/icon.icns" ]; }; then
+		pass "--mac-apps made the Mac's shortcuts (${shortcuts#shortcuts: })"
+	else
+		fail "--mac-apps made no shortcut to StyledEdit ($shortcuts)"
+	fi
+
+	# a crash: bash recursing until its stack runs out, which debug_server
+	# kills (this test's own debug_server settings, taken away after)
+	guest 'mkdir -p ~/config/settings/system/debug_server \
+		&& printf "executable_actions {\n\tbash kill\n}\n" > ~/config/settings/system/debug_server/settings'
+	GUEST_NO_RETRY=1 guest 'bash -c "f() { f; }; f"' >/dev/null 2>&1 &
+	crasher=$!
+	crash_kept() { ls "$E2E_DIR/reports/crashes"/bash-*.report >/dev/null 2>&1 && grep -q "^crash:    bash quit unexpectedly" "$LOG"; }
+	if wait_for 120 crash_kept; then
+		pass "a crash in RenkuOS left its report on the Mac ($(basename "$(ls "$E2E_DIR/reports/crashes"/bash-*.report | head -1)"))"
+	else
+		fail "a crash in RenkuOS left no report on the Mac"
+		guest 'grep debug_server /var/log/syslog | tail -5' 2>&1 | sed 's/^/      /' || true
+	fi
+	kill "$crasher" 2>/dev/null || true
+	guest 'rm -f ~/config/settings/system/debug_server/settings' || true
+else
+	skip_check "the Mac's languages, shortcuts and crash reports (0074, 0075)"
+fi
+
 # The Mac short of memory (0073): the launcher takes what RenkuOS can spare,
 # from its statistics, and gives it back once the Mac has memory again
 # (QEMU has the statistics once RenkuOS sent them: last-update; until then,
@@ -821,6 +906,26 @@ if guest 'grep -q x-vnd.Renku-fstrim /boot/system/data/launch/system' 2>/dev/nul
 	fi
 else
 	skip_check "no fstrim at boot (0054)"
+fi
+
+# The boot volume, on the overlay QEMU's USB disk holds: 200 MB written and
+# deleted there comes back to the Mac with fstrim (0076)
+if guest 'grep -q x-vnd.Renku-fstrim-boot /boot/system/data/launch/system' 2>/dev/null; then
+	used() { du -k "$OVERLAY" | cut -f1; }
+	if guest 'dd if=/dev/zero of=/boot/system/var/e2e-big bs=1048576 count=200 2>/dev/null && sync'; then
+		written="$(used)"
+		guest 'rm /boot/system/var/e2e-big && sync && fstrim -f /boot' >/dev/null 2>&1 || true
+		trimmed="$(used)"
+		if [ $(( (written - trimmed) / 1024 )) -ge 150 ]; then
+			pass "fstrim gave the boot volume's deleted 200 MB back to the Mac ($((written / 1024)) -> $((trimmed / 1024)) MB)"
+		else
+			fail "fstrim of the boot volume gave nothing back ($((written / 1024)) -> $((trimmed / 1024)) MB)"
+		fi
+	else
+		fail "could not write 200 MB to the boot volume"
+	fi
+else
+	skip_check "no fstrim of the boot volume (0076)"
 fi
 
 guest 'echo kept > /boot/home/e2e-kept && sync' || fail "could not write to the home folder"
