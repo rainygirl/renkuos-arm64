@@ -323,6 +323,15 @@ static NSRect ViewFrame(NSView* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, _cmd);
     if (Proposing(self.window))
         frame.size = ProposedSize(self.window);
+    else if (gInUIInfo > 0) {
+        // never under 640x480 pixels: the firmware's text console wants
+        // 80x25 characters and stops for good on less (an ASSERT in
+        // GraphicsConsoleDxe) -- a restart in seamless mode offered the
+        // 599x400 QEMU's hidden window had shrunk to
+        CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 1;
+        frame.size.width = MAX(frame.size.width, 640 / scale);
+        frame.size.height = MAX(frame.size.height, 480 / scale);
+    }
     return frame;
 }
 
@@ -1525,6 +1534,7 @@ static void SeamApply(NSArray* windows, int screenW, int screenH);
 static void SeamEnter(void);
 static BOOL SeamCanEnter(void);
 static void SeamLeave(void);
+static NSRect gSeamHostFrame;              // QEMU's window before seamless
 
 // QMP: one connection of its own, commands fire and forget; its answers are
 // read and dropped.
@@ -3157,6 +3167,7 @@ static void SeamEnter(void) {
     SetUpDockMenu();
     // QEMU's window stays on the screen (QEMU reads the display's size and
     // dpi through it), unseen and out of the way
+    gSeamHostFrame = host.frame;
     gSeamHostAlpha = host.alphaValue;
     gSeamHostBehavior = host.collectionBehavior;
     host.alphaValue = 0;
@@ -3183,6 +3194,9 @@ static void SeamLeave(void) {
     host.alphaValue = gSeamHostAlpha;
     host.ignoresMouseEvents = NO;
     host.collectionBehavior = gSeamHostBehavior;
+    // (a new guest surface meanwhile, a restart's, resized it)
+    if (host != nil && !NSIsEmptyRect(gSeamHostFrame) && !NSEqualRects(host.frame, gSeamHostFrame))
+        [host setFrame:gSeamHostFrame display:NO];
     [host makeKeyAndOrderFront:nil];
     Refresh(gSeamView);
     gSeamFrontApp = nil;

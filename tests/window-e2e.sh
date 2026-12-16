@@ -476,15 +476,23 @@ def ppm(path):
 sw, sh, screen = ppm(sys.argv[1])
 ww, wh, window = ppm(sys.argv[2])
 gx, gy = int(float(sys.argv[3])), int(float(sys.argv[4]))
-off = total = 0
-for y in range(wh):
-    for x in range(ww):
-        if not (0 <= gx + x < sw and 0 <= gy + y < sh): continue
-        a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
-        b = screen[((gy + y) * sw + gx + x) * 3:((gy + y) * sw + gx + x) * 3 + 3]
-        total += 1
-        off += sum(abs(p - q) for p, q in zip(a, b)) > 120
-print(off, total)
+# (a window partly off an edge of the screen is pictured from that edge: the
+# best of the positions a pixel around)
+best = None
+for oy in (0, 1, -1):
+    for ox in (0, 1, -1):
+        off = total = 0
+        for y in range(wh):
+            for x in range(ww):
+                X, Y = gx + ox + x, gy + oy + y
+                if not (0 <= X < sw and 0 <= Y < sh): continue
+                a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
+                b = screen[(Y * sw + X) * 3:(Y * sw + X) * 3 + 3]
+                total += 1
+                off += sum(abs(p - q) for p, q in zip(a, b)) > 120
+        if total and (best is None or off * best[1] < best[0] * total):
+            best = (off, total)
+print(*(best or (0, 0)))
 PY
 )"
 	read -r off total <<<"$stale"

@@ -1,15 +1,21 @@
 From: RENKU arm64
-Subject: [PATCH] renku-mac-folder: one run at a time
+Subject: [PATCH] renku-mac-folder: one run at a time; renku_macfs asks vm_agent first each time
 
 Under UTM (0086) two runs of renku-mac-folder start together: the
 login's (data/launch/user, 3 tries, for the launcher's folder) and
 vm_agent's (30 tries, once its shared-folder bridge is up). The first,
 finding no launcher's folder, removed /Mac at its end, and when that
-came between the other's mkdir and its mounts, every try after failed:
-/Mac stayed missing, now and then. The runs now take a lock (a directory
-in /tmp, broken after 300 s), the mount point is made before each try,
-a run finds /Mac mounted by the one it waited for, and /Mac is removed
-only when nothing is mounted there.
+came between the other's mkdir and its mounts, every try after failed.
+The runs now take a lock (a directory in /tmp, broken after 300 s), the
+mount point is made before each try, a run finds /Mac mounted by the
+one it waited for, and /Mac is removed only when nothing is mounted
+there.
+
+The failures that stayed had another cause: userlandfs runs renku_macfs's
+main() again for each mount in the same server, and a first try made
+before vm_agent's bridge was up set the address to the launcher's
+(10.0.2.100) for good: every later try asked only that, which nothing
+answers under UTM. main() now starts from 127.0.0.1 each time.
 ---
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
 index 1fc96914..4121c7b4 100755
@@ -48,3 +54,18 @@ index 1fc96914..4121c7b4 100755
 -rmdir "$mountPoint" 2>/dev/null
 +mounted || rmdir "$mountPoint" 2>/dev/null
  exit 0
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+index dca32a32..e9ca7458 100644
+--- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -1014,6 +1014,10 @@ main(int argc, char* argv[])
+ 	// nothing to mount without the Mac side
+ 	// (vm_agent's shared folder first: on this machine, it answers or
+ 	// refuses at once)
++	// (main runs again for each mount, in the same userlandfs_server: a
++	// try before vm_agent's bridge was up must not leave the next one
++	// asking the launcher's address alone)
++	sHost = kSharedHost;
+ 	std::vector<string> fields;
+ 	if (call("HELLO", fields) != 0) {
+ 		sHost = kHost;
