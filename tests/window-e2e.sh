@@ -134,11 +134,11 @@ s.sendall(sys.argv[2].encode() + b"\n")
 f = s.makefile("rb")
 first = f.readline().decode().rstrip("\n")
 print(first)
-# "windows" and "dock" say how many lines follow
+# "windows", "dock" and "menubar" say how many lines follow
 parts = first.split()
 command = sys.argv[2].split()[0]
-if parts and parts[0] == "ok" and command in ("windows", "dock"):
-    for _ in range(int(parts[1] if command == "windows" else parts[3])):
+if parts and parts[0] == "ok" and command in ("windows", "dock", "menubar"):
+    for _ in range(int(parts[3] if command == "dock" else parts[1])):
         print(f.readline().decode().rstrip("\n"))
 PY
 }
@@ -400,11 +400,20 @@ else
 fi
 
 # each shows what the guest's screen shows there
+# (but where other RenkuOS windows cover one: there it shows its own pixels,
+# 0095, checked by itself below)
 qmp screendump "$E2E_DIR/seamless-screen.ppm" || true
 sleep 2
+covered_tokens=" $(guest_windows 2>/dev/null | awk -F'\t' 'NR > 1 && $5 == 1 {split($1, f, " "); printf "%s ", f[1]}')"
 matched=0
+skipped=0
 while read -r token _ _ _ _ _ gx gy gw gh _; do
 	[ -n "${gh:-}" ] || continue
+	if [[ "$covered_tokens" == *" $token "* ]]; then
+		note "window $token (${gw}x${gh} at $gx,$gy): covered in RenkuOS, not compared"
+		skipped=$((skipped + 1))
+		continue
+	fi
 	notch picture "$token" "$E2E_DIR/window-$token.ppm" >/dev/null
 	diff="$(python3 -I - "$E2E_DIR/seamless-screen.ppm" "$E2E_DIR/window-$token.ppm" "$gx" "$gy" <<'PY'
 import sys
@@ -433,10 +442,10 @@ PY
 	note "window $token (${gw}x${gh} at $gx,$gy): differs from the screen by $diff on average"
 	python3 -c "import sys; sys.exit(0 if $diff < 12 else 1)" && matched=$((matched + 1))
 done < <(tail -n +2 <<<"$WINDOWS")
-if [ "$matched" -ge 1 ] && [ "$matched" = "${count:-0}" ]; then
-	pass "each window shows what RenkuOS's screen has there"
+if [ "$matched" -ge 1 ] && [ $((matched + skipped)) = "${count:-0}" ]; then
+	pass "each window shows what RenkuOS's screen has there ($skipped covered, not compared)"
 else
-	fail "$matched of ${count:-0} windows show what RenkuOS's screen has there"
+	fail "$matched of $(( ${count:-0} - skipped )) windows show what RenkuOS's screen has there"
 fi
 
 # what changes inside a window, the list of windows the same, shows too:
@@ -552,6 +561,15 @@ if grep -q "Tracker" <<<"$DOCK" && grep -q "Deskbar" <<<"$DOCK"; then
 	pass "the Dock menu lists RenkuOS's applications and windows ($(( $(wc -l <<<"$DOCK") - 1 )) items)"
 else
 	fail "the Dock menu: $(tail -n +2 <<<"$DOCK" | tr '\n' '|')"
+fi
+# the name in bold in the Mac's menu bar: the RenkuOS application's in front
+appname="$(notch appname | cut -d' ' -f2-)"
+if [ "$appname" = "-" ]; then
+	echo "skip  the menu bar's application name -- LaunchServices does not say it here"
+elif [ -n "$appname" ] && [ "$appname" != qemu-system-aarch64 ]; then
+	pass "the Mac's menu bar is named after the RenkuOS app in front ($appname)"
+else
+	fail "the Mac's menu bar is named '${appname:-?}', not after the RenkuOS app in front"
 fi
 section "a minimized window"
 # a minimized window: in the Dock menu (marked), and back when chosen there

@@ -2005,9 +2005,64 @@ static void SeamSendLine(NSString* text) {
     });
 }
 
+static NSString* gSeamFrontName;           // that application's name
+
+// The name in bold at the left of the Mac's menu bar (and the Dock's):
+// QEMU's process name, qemu-system-aarch64, unless LaunchServices is told
+// another -- SPI, as Chromium's base::mac::SetProcessName() uses it; left
+// alone where it is not there.
+static void SeamMenuBarName(NSString* name) {
+    static CFTypeRef (*getASN)(void);
+    static OSStatus (*setItem)(int, CFTypeRef, CFStringRef, CFStringRef, CFDictionaryRef*);
+    static CFStringRef key;
+    static NSString* original;
+    static NSString* shown;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        getASN = dlsym(RTLD_DEFAULT, "_LSGetCurrentApplicationASN");
+        setItem = dlsym(RTLD_DEFAULT, "_LSSetApplicationInformationItem");
+        CFStringRef* k = dlsym(RTLD_DEFAULT, "_kLSDisplayNameKey");
+        key = k != NULL ? *k : NULL;
+        original = NSProcessInfo.processInfo.processName;
+    });
+    if (name.length == 0)
+        name = original;
+    if (getASN == NULL || setItem == NULL || key == NULL || name == nil
+        || [name isEqual:shown])
+        return;
+    CFTypeRef asn = getASN();             // (not ours to release)
+    if (asn == NULL || setItem(-2, asn, key, (__bridge CFStringRef)name, NULL) != noErr)
+        return;
+    shown = name;
+    // the menu bar, drawn already, is laid out again with it
+    NSMenu* menu = NSApp.mainMenu;
+    if (menu != nil) {
+        NSApp.mainMenu = nil;
+        NSApp.mainMenu = menu;
+    }
+}
+
+// What LaunchServices has as the name now, for the test hook ("-": unknown).
+static NSString* SeamMenuBarNameNow(void) {
+    CFTypeRef (*getASN)(void) = dlsym(RTLD_DEFAULT, "_LSGetCurrentApplicationASN");
+    CFTypeRef (*copyItem)(int, CFTypeRef, CFStringRef) =
+        dlsym(RTLD_DEFAULT, "_LSCopyApplicationInformationItem");
+    CFStringRef* key = dlsym(RTLD_DEFAULT, "_kLSDisplayNameKey");
+    CFTypeRef asn = getASN != NULL ? getASN() : NULL;
+    if (asn == NULL || copyItem == NULL || key == NULL)
+        return @"-";
+    CFTypeRef value = copyItem(-2, asn, *key);
+    NSString* name = value != NULL && CFGetTypeID(value) == CFStringGetTypeID()
+        ? [(__bridge NSString*)value copy] : @"-";
+    if (value != NULL)
+        CFRelease(value);
+    return name;
+}
+
 static void SeamShowIdentity(void) {
     id icon = gSeamFrontApp != nil ? gSeamIcons[gSeamFrontApp] : nil;
     NSApp.applicationIconImage = gSeamOn && [icon isKindOfClass:[NSImage class]] ? icon : nil;
+    SeamMenuBarName(gSeamOn ? gSeamFrontName : nil);
 }
 
 static void SeamFrontApp(NSString* signature) {
@@ -2708,6 +2763,7 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
     QNSeamWindow* focus = nil;
     BOOL active = NSApp.isActive;
     NSString* frontApp = nil;
+    NSString* frontName = nil;
     // (renku_windows from 0095 on says which are covered, and answers "pixels")
     BOOL pixels = NO;
     for (NSArray* entry in windows)
@@ -2771,6 +2827,7 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
         if ([entry[1] boolValue]) {
             focus = window;
             frontApp = entry[4];
+            frontName = entry[5];
         }
         // stacked as RenkuOS stacks them; the frontmost in front of the
         // Mac's other windows only while QEMU is the active app (or when it
@@ -2789,6 +2846,10 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
     }
     if (focus != nil && active && !focus.isKeyWindow)
         [focus makeKeyWindow];
+    if (frontName.length > 0 && ![frontName isEqual:gSeamFrontName]) {
+        gSeamFrontName = frontName;
+        SeamShowIdentity();
+    }
     if (frontApp != nil)
         SeamFrontApp(frontApp);
     int32_t focusToken = 0;
@@ -3107,6 +3168,7 @@ static void SeamLeave(void) {
     [host makeKeyAndOrderFront:nil];
     Refresh(gSeamView);
     gSeamFrontApp = nil;
+    gSeamFrontName = nil;
     SeamShowIdentity();
     gSeamMenuToken = 0;
     SeamMenusRestore();
@@ -3319,6 +3381,8 @@ static NSString* TestCommand(NSString* line) {
             SeamLeave();
         return gSeamOn == [words[1] isEqual:@"on"] ? @"ok" : @"no";
     }
+    if ([command isEqual:@"appname"])
+        return [NSString stringWithFormat:@"ok %@", SeamMenuBarNameNow()];
     if ([command isEqual:@"windows"]) {
         NSMutableString* out = [NSMutableString stringWithFormat:@"ok %lu %.0f %.0f %.0f %.0f %d %d %d",
             (unsigned long)gSeamWindows.count, gSeamVisible.origin.x, gSeamVisible.origin.y,
