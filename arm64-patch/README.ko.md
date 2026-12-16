@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0105
+### 오디오 너머: 0005-0106
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -165,6 +165,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0103-airos-usb` | air/OS의 USB: 허브 전원 대기를 겹치고, 루트 허브에 연결된 포트들을 함께 디바운스합니다(cc78329d33; 이 게스트의 ISO, 디스크, 키보드, 태블릿이 모두 xHCI 루트 포트). xHCI 취소를 대기 중이거나 실행 중인 완료와 동기화합니다(2d3c3c1dc9). |
 | `0104-airos-screen-saver-filter` | air/OS 0eea51b2b0의 screen_saver: input_server 필터가 libscreensaver 전체(libgame, libmedia 포함) 대신 설정 코드만 빌드합니다. |
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
+| `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

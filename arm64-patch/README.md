@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0105
+### Beyond audio: 0005-0106
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -168,6 +168,7 @@ in the image rather than worked around in it:
 | `0103-airos-usb` | USB from air/OS: hub power-on delays overlapped and the root hub's connected ports debounced together (cc78329d33; this guest's ISO, disks, keyboard and tablet are all on xHCI root ports), and xHCI cancellation synchronized with completions queued or running (2d3c3c1dc9). |
 | `0104-airos-screen-saver-filter` | screen_saver from air/OS 0eea51b2b0: the input_server filter builds only the settings code, not all of libscreensaver with libgame and libmedia. |
 | `0105-airos-hidpi-polish` | Interface Kit from air/OS: menu shortcut modifiers drawn as keycaps in the menu font (db750a6187, 2e507884dc), not 11-pixel bitmaps, tiny at 2x. |
+| `0106-renku-scroll-stop` | `renku_scroll` (0060) waits in `poll()` for half a second at most, not in `accept()` or `read()`: a stop by `shutdown()` of the listener did not always wake it, and the old thread kept port 2283, refusing every connection, while the device's next start could not take it. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

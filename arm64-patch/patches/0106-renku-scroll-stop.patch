@@ -1,0 +1,66 @@
+From: RENKU arm64
+Subject: [PATCH] renku_scroll: a stop does not wait in accept() or read()
+
+0060's device stopped its thread by shutdown() of the listening socket,
+which did not always wake the thread's accept(): the thread then kept
+the port, every connection to 2283 was refused, and input_server's next
+start of the device could not take it (desktop-e2e: "nothing listens for
+trackpad scrolling on port 2283", two "renku scroll" threads). A read()
+on the Mac's connection, which stays open, did not end either. Both now
+wait in poll() for half a second at most and look at fRunning; the
+thread closes its own sockets.
+---
+diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+index c11b22fc..2b851324 100644
+--- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
++++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
+@@ -30,6 +30,7 @@
+ #include <OS.h>
+ 
+ #include <arpa/inet.h>
++#include <poll.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <stdio.h>
+@@ -118,9 +119,11 @@ RenkuScrollDevice::Stop(const char* name, void* cookie)
+ {
+ 	if (fThread < 0)
+ 		return B_OK;
++	// (the thread looks at fRunning at least twice a second: a shutdown()
++	// of the listener did not always wake its accept(), and the thread then
++	// kept the port, refusing every connection, while input_server's next
++	// start of this device could not take it)
+ 	fRunning = false;
+-	if (fListener >= 0)
+-		shutdown(fListener, SHUT_RDWR);
+ 	status_t result;
+ 	wait_for_thread(fThread, &result);
+ 	fThread = -1;
+@@ -171,6 +174,12 @@ RenkuScrollDevice::_Thread()
+ 		fListener = listener;
+ 
+ 		while (fRunning) {
++			pollfd waiting = { listener, POLLIN, 0 };
++			int ready = poll(&waiting, 1, 500);
++			if (ready < 0)
++				snooze(100000);
++			if (ready <= 0)
++				continue;
+ 			sockaddr_in peer;
+ 			socklen_t length = sizeof(peer);
+ 			int connection = accept(listener, (sockaddr*)&peer, &length);
+@@ -200,6 +209,14 @@ RenkuScrollDevice::_Serve(int connection)
+ 	char buffer[512];
+ 	size_t used = 0;
+ 	while (fRunning) {
++		// (the Mac's dylib keeps its connection: a stop must not wait for
++		// its next line)
++		pollfd waiting = { connection, POLLIN, 0 };
++		int ready = poll(&waiting, 1, 500);
++		if (ready == 0)
++			continue;
++		if (ready < 0)
++			return;
+ 		ssize_t bytes = read(connection, buffer + used, sizeof(buffer) - 1 - used);
+ 		if (bytes <= 0)
+ 			return;
