@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0096
+### 오디오 너머: 0005-0097
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -157,6 +157,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0094-follow-mac-appearance` | renku_windows(0067)가 Mac에서 "appearance dark\|light"를 받아 다크 모드(0090)를 맞춥니다. qemu-notch dylib이 연결할 때와 Mac 외관이 바뀔 때 보냅니다. `RENKU_FOLLOW_MAC_APPEARANCE=0`이면 끕니다. |
 | `0095-seamless-window-pixels` | 심리스에서 RenkuOS 안에서 다른 창에 가려진 창이 Mac에서는 그 부분까지 자기 화소로 보입니다. air/OS의 창 캡처(MIT; 0fec0a7d2b, 5da6c97a3b, 5a13342fa6과 310947c190의 고침)가 가려진 창을 화면 밖에서 다시 그립니다. renku_windows는 가려진 창을 표시하고(넷째 필드) `pixels <token>`에 내용의 PNG로 답하며, dylib은 창의 보이는 부분이 바뀔 때 요청해(초당 최대 다섯 번, 한 번에 하나) 가려진 부분에 덮어 그립니다. air/OS의 초록색 "캡처 중" 탭은 뺐습니다. 캡처 뒤에는 화면에 그려야 했던 부분만 다시 그려, Mac의 요청이 스스로 이어지지 않게 했습니다. `RENKU_SEAMLESS_PIXELS=0`이면 끕니다. |
 | `0096-mac-folder-one-run` | `renku-mac-folder`가 한 번에 하나만 돕니다(`/tmp`의 잠금). UTM에서는 로그인 때의 실행(런처 폴더용 3번 시도)과 vm_agent의 실행(0086)이 함께 시작되는데, 앞의 것이 끝에 `/Mac`을 지워, 가끔 뒤의 것이 `mkdir`한 뒤 마운트하기 전에 사라졌습니다. 마운트 지점은 시도마다 만들고, 아무것도 마운트되지 않았을 때만 지웁니다. 또 `renku_macfs`는 마운트할 때마다 vm_agent의 `127.0.0.1`부터 묻습니다. userlandfs가 같은 서버에서 `main()`을 다시 돌리는데, 다리가 뜨기 전의 시도가 런처의 `10.0.2.100`만 묻게 남겨 두었기 때문입니다. |
+| `0097-deskbar-dock-icon` | 심리스에서 Deskbar가 앞에 있을 때 맥 Dock에 Deskbar의 앱 아이콘 대신 Deskbar 메뉴의 RenkuOS 로고(밝은 메뉴용 색, 밝은 둥근 사각형 위)를 보여 줍니다. `renku_windows`가 Deskbar의 리소스에서 그립니다. 맥에 보내는 아이콘만 바뀝니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

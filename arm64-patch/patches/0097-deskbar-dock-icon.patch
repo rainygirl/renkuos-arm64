@@ -1,0 +1,117 @@
+From: RENKU arm64
+Subject: [PATCH] renku_windows: Deskbar's icon in the Mac's Dock is its RenkuOS wordmark
+
+In seamless mode (0067) the Mac's Dock shows the icon of the RenkuOS
+app in front, from "icon <signature>". For Deskbar that is now the
+wordmark its menu shows (R_WordmarkLogoBitmap, in its light-menu
+colours, from Deskbar's own resources) on a light rounded square, not
+Deskbar's app icon: that is what one sees of Deskbar. RenkuOS's own
+icons are not changed. Without the logo, Deskbar's app icon as before.
+---
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index 738e86c2..4ef6557d 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -91,6 +91,8 @@
+ #include <File.h>
+ #include <NodeInfo.h>
+ #include <Region.h>
++#include <Resources.h>
++#include <IconUtils.h>
+ #include <Roster.h>
+ #include <Screen.h>
+ #include <TranslatorRoster.h>
+@@ -99,12 +101,14 @@
+ 
+ #include <arpa/inet.h>
+ #include <errno.h>
++#include <math.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+@@ -412,6 +416,57 @@ choose_menu_item(int32 token, const char* text)
+ }
+ 
+ 
++/*!	Deskbar's icon for the Mac's Dock: the wordmark its menu shows, in its
++	light-menu colours (R_WordmarkLogoBitmap, 25, in Deskbar's resources), on
++	a light rounded square -- Deskbar's own app icon is not what one sees of
++	it. NULL when Deskbar has no such logo.
++*/
++static BBitmap*
++deskbar_dock_icon(const entry_ref& ref)
++{
++	BFile file(&ref, B_READ_ONLY);
++	BResources resources;
++	if (file.InitCheck() != B_OK || resources.SetTo(&file) != B_OK)
++		return NULL;
++	size_t size;
++	const void* data = resources.LoadResource(B_VECTOR_ICON_TYPE, 25, &size);
++	if (data == NULL)
++		return NULL;
++	// the wordmark's own shape (22.658 x 4.782), 104 pixels wide
++	const float width = 104, height = floorf(width * 4.782f / 22.658f);
++	BBitmap logo(BRect(0, 0, width - 1, height - 1), B_RGBA32);
++	if (logo.InitCheck() != B_OK
++		|| BIconUtils::GetVectorIcon((const uint8*)data, size, &logo) != B_OK) {
++		return NULL;
++	}
++	BBitmap* bitmap = new(std::nothrow) BBitmap(BRect(0, 0, 127, 127),
++		B_RGBA32, true);
++	if (bitmap == NULL || bitmap->InitCheck() != B_OK) {
++		delete bitmap;
++		return NULL;
++	}
++	memset(bitmap->Bits(), 0, bitmap->BitsLength());
++	BView* view = new BView(bitmap->Bounds(), "dock icon", B_FOLLOW_NONE, 0);
++	bitmap->AddChild(view);
++	if (bitmap->Lock()) {
++		view->SetDrawingMode(B_OP_ALPHA);
++		view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
++		BRect square(8, 8, 119, 119);
++		view->SetHighColor(239, 239, 239);
++		view->FillRoundRect(square, 22, 22);
++		view->SetHighColor(190, 190, 190);
++		view->StrokeRoundRect(square, 22, 22);
++		view->DrawBitmap(&logo, BPoint(floorf((128 - width) / 2),
++			floorf((128 - height) / 2)));
++		view->Sync();
++		bitmap->Unlock();
++	}
++	bitmap->RemoveChild(view);
++	delete view;
++	return bitmap;
++}
++
++
+ /*!	The icon of the application with \a signature, as a 128x128 PNG; empty
+ 	when there is none.
+ */
+@@ -421,11 +476,15 @@ application_icon(const char* signature)
+ 	entry_ref ref;
+ 	if (be_roster->FindApp(signature, &ref) != B_OK)
+ 		return "";
+-	BBitmap* bitmap = new BBitmap(BRect(0, 0, 127, 127), B_RGBA32);
+-	if (bitmap->InitCheck() != B_OK
+-		|| BNodeInfo::GetTrackerIcon(&ref, bitmap, (icon_size)128) != B_OK) {
+-		delete bitmap;
+-		return "";
++	BBitmap* bitmap = strcasecmp(signature, "application/x-vnd.Be-TSKB") == 0
++		? deskbar_dock_icon(ref) : NULL;
++	if (bitmap == NULL) {
++		bitmap = new BBitmap(BRect(0, 0, 127, 127), B_RGBA32);
++		if (bitmap->InitCheck() != B_OK
++			|| BNodeInfo::GetTrackerIcon(&ref, bitmap, (icon_size)128) != B_OK) {
++			delete bitmap;
++			return "";
++		}
+ 	}
+ 	BBitmapStream stream(bitmap);
+ 	BMallocIO png;
