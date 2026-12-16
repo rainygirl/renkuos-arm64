@@ -229,6 +229,12 @@ RenkuOS의 클립보드와 맥의 클립보드는 하나입니다(`0065`). 글, 
 동작합니다. `RENKU_CLIPBOARD=0`이면 끕니다. (이제 SSH가 필요 없습니다.
 `--clipboard`는 받아들이지만 아무것도 바꾸지 않습니다.)
 
+Clipper(응용 프로그램, air/OS의 것: `0089`)는 어느 쪽에서 복사했든 복사한
+것의 기록을 남깁니다. 켜 둔 뒤 Cmd+V를 누르고 있으면(또는 Shift+Cmd+V)
+포인터 옆에 목록이 뜹니다. 찾고, 고정하고, 예전 것을 있던 창에 다시 붙여
+넣습니다. Cmd+V를 짧게 누르면 예전처럼 붙여 넣습니다. 설정에서 RenkuOS와
+함께 켜지게 할 수 있고, 켜기 전까지 Cmd+V는 그대로입니다.
+
 ## 맥으로 파일 보내기
 
 반대 방향도 됩니다. RenkuOS 바탕화면의 "To Mac" 폴더에 파일이나 폴더(안의 것
@@ -623,6 +629,22 @@ RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
 
 각각 `[tcp|udp:]<맥 포트>:<게스트 포트>` 형식이고, 숫자 하나만 쓰면 같은
 번호끼리 연결합니다.
+
+## 네트워크 공유
+
+Tracker 설정에 "네트워크 공유" 페이지가 있습니다(arm64-patch 0088, air/OS의
+smbfs). 서버, 공유 이름, 사용자, 암호, 그리고 RenkuOS가 시작할 때 마운트할지를
+적습니다. 마운트 메뉴에는 아직 마운트하지 않은 공유가 나옵니다. SMB2나 SMB3
+서버면 됩니다. 맥 자신의 파일 공유(시스템 설정 > 일반 > 공유)는 RenkuOS 안에서
+10.0.2.2입니다. 터미널에서는:
+
+```sh
+mkdir /tmp/share
+mount -t userlandfs -p "smbfs server=10.0.2.2 share=Public user=me password=..." /tmp/share
+```
+
+CI가 이렇게 Samba 공유를 마운트해 파일을 읽고, 쓰고, 옮기고, 지웁니다
+(`tests/vm-agent.sh`).
 
 ## UTM에서
 

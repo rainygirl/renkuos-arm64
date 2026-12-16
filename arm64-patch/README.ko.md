@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0086
+### 오디오 너머: 0005-0089
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -147,6 +147,9 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0084-tracker-promised-files` | air/OS에서(haiku#241, MIT): Tracker가 파일 약속(`B_PROMISED_FILES_PASTE`, PromisedFiles.h)을 받습니다. SPICE 클라이언트가 떨어뜨린 파일처럼 요청해야 생기는 파일입니다. |
 | `0085-vm-agent` | air/OS에서(haiku#241, MIT): `vm_agent` 시스템 서버. `com.redhat.spice.0`(UTM, virt-manager 등 SPICE 클라이언트)으로 SPICE 에이전트 프로토콜을 말합니다: 클립보드 양방향(텍스트, 그림, 파일), 창을 따라가는 화면 크기, 창에 떨어뜨린 파일을 데스크톱에. 그런 포트가 없으면(런처의 구성) 몇 초 안에 끝나고 renku_clipboard(0065)가 일합니다. `vm_cliptool`은 시험 도구입니다. |
 | `0086-shared-folder-over-webdav` | 이 포트의 것: vm_agent가 `org.spice-space.webdav.0`(UTM의 "SPICE WebDAV" 공유 디렉터리)을 127.0.0.1:2284의 renku_macfs 줄 프로토콜로 잇습니다. PROPFIND, 범위 GET, 1초 쉰 뒤 파일 전체 PUT, MKCOL, DELETE, MOVE, 2초마다 변경 확인. 그리고 /Mac으로 마운트하므로(renku-mac-folder) 공유 디렉터리가 런처의 공유와 같은 /Mac입니다. renku_macfs는 10.0.2.100보다 이 다리를 먼저 시도합니다. |
+| `0087-airos-kernel-fixes` | air/OS에서(MIT): arm64 타이머 틱을 `B_NO_LOCK_VECTOR`로 설치(모든 CPU의 틱이 스핀락 하나를 잡았습니다. QEMU/HVF에서 사운드 플레이어를 반복해 켜고 끄면 "Failed to acquire spinlock"으로 패닉), VirtIO 1 장치의 virtio_net 헤더 크기(#257), packagefs 고침 셋: 패키지 변경이 바꾼 파일의 `fstat()`(#262, 0036과 이웃), 지우거나 업데이트한 패키지의 메모리 해제(#263), `last_modified` 쿼리(#261). |
+| `0088-network-shares-smbfs` | air/OS에서(MIT, libsmb2는 LGPL-2.1): SMB2/SMB3 공유. libsmb2 6.2 위의 `smbfs`(userlandfs 애드온, renku_macfs와 함께 userland_fs.hpkg에), 공유를 기억하고 부팅 때 마운트하는 mount_server, Tracker 설정의 "네트워크 공유" 페이지와 마운트 메뉴. 암호는 키 저장소에 둡니다. |
+| `0089-clipper-clipboard-history` | air/OS의 Clipper(MIT): Deskbar의 클립보드 기록. 텍스트, 서식 있는 텍스트, 그림, 파일을 기억하고 검색, 고정, 연 곳에 다시 붙여넣기(Alt+V를 누르고 있거나 Shift+Alt+V). Alt+V 필터는 Clipper가 실행 중일 때만 작동하게 고쳤습니다(입력 스레드 밖에서 1초마다 확인). 그래서 누군가 켜기 전까지 붙여넣기는 예전 그대로입니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

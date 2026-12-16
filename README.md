@@ -245,6 +245,12 @@ the Mac's are looked at twice a second. In RenkuOS's Terminal,
 `RENKU_CLIPBOARD=0` turns it off. (It no longer needs SSH: `--clipboard` is
 still accepted and changes nothing.)
 
+Clipper (Applications, from air/OS: `0089`) keeps a history of what was
+copied, on either side: start it, then hold Cmd+V (or press Shift+Cmd+V)
+for the list beside the pointer -- search, pin, and paste an older clip
+back into the window you were in. A quick Cmd+V pastes as ever. Its settings
+can start it with RenkuOS; until it runs, Cmd+V is untouched.
+
 ## Files to the Mac
 
 The other way round: whatever is put in the "To Mac" folder on RenkuOS's
@@ -681,6 +687,22 @@ RENKU_FORWARD="8080:80,3000,udp:5353:53" ./run-qemu-renku-arm64.sh --live
 
 Each is `[tcp|udp:]<Mac port>:<guest port>`; one number forwards that port to
 the same one.
+
+## Network shares
+
+Tracker's preferences have a "Network shares" page (arm64-patch 0088, air/OS's
+smbfs): server, share, user and password, and whether to mount it when
+RenkuOS starts; the Mount menu lists the shares not mounted. Any SMB2 or SMB3
+server works -- a Mac's own File Sharing (System Settings > General > Sharing)
+is 10.0.2.2 from inside RenkuOS. From a Terminal:
+
+```sh
+mkdir /tmp/share
+mount -t userlandfs -p "smbfs server=10.0.2.2 share=Public user=me password=..." /tmp/share
+```
+
+CI mounts a Samba share this way and reads, writes, moves and removes files
+on it (`tests/vm-agent.sh`).
 
 ## In UTM
 

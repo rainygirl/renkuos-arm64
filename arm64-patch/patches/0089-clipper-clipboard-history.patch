@@ -1,0 +1,1454 @@
+From: RENKU arm64
+Subject: [PATCH] Clipper, clipboard history, from air/OS
+
+Clipper (https://github.com/airos-works/clipper, commit 1b55065, MIT
+License, Copyright (c) 2026 air/OS contributors: src/apps/clipper/LICENSE;
+the icon is the project's own, MIT, resources/ICON-ATTRIBUTION.md there),
+built in the tree as the app and its two input_server add-ons:
+
+- Clipper, in the Deskbar: remembers what is copied (text, styled text,
+  pictures, files; up to 100 clips by default, kept in
+  ~/config/settings/Clipper), searched, pinned, and pasted back into the
+  window it was opened from. Hold Alt+V (Cmd+V on a Mac's keyboard) or
+  press Shift+Alt+V for the list beside the pointer; a tap pastes as ever.
+- clipper_shortcuts (filter): that Alt+V. Changed for RenkuOS: it holds
+  Alt+V back only while Clipper runs, which a looper of its own looks at
+  once a second, so that until someone starts Clipper paste is exactly as
+  before (Clipper does not start by itself; its settings can make it).
+- clipper_paste (device): types the one paste into the window it returns
+  to.
+
+What the Mac copies comes in through renku_clipboard (0065) like anything
+else copied, so it is in the list too.
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 23e71e02..02dfd953 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -141,6 +141,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+ 	AboutSystem
+ 	BootManager@x86,x86_64
+ 	CharacterMap
++	Clipper
+ 	Debugger@libedit
+ 	DeskCalc
+ 	Devices
+@@ -160,6 +161,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+ 
+ DESKBAR_APPLICATIONS =
+ 	CharacterMap
++	Clipper
+ 	DeskCalc
+ 	Devices
+ 	DiskProbe
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index 4a72ef4d..4c78b890 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -502,6 +502,7 @@ AddSymlinkToPackage add-ons Tracker
+ 	: /boot/system/apps/DiskUsage : DiskUsage ;
+ 
+ AddFilesToPackage add-ons input_server devices :
++	<input>clipper_paste
+ 	<input>keyboard
+ 	<input>mouse
+ 	<input>renku_scroll
+@@ -510,6 +511,7 @@ AddFilesToPackage add-ons input_server devices :
+ 	<input>wacom
+ 	;
+ AddFilesToPackage add-ons input_server filters :
++	clipper_shortcuts
+ 	padblocker
+ 	screen_saver
+ 	shortcut_catcher
+diff --git a/src/add-ons/input_server/devices/Jamfile b/src/add-ons/input_server/devices/Jamfile
+index 69c14761..2fa09ab2 100644
+--- a/src/add-ons/input_server/devices/Jamfile
++++ b/src/add-ons/input_server/devices/Jamfile
+@@ -4,6 +4,7 @@ SubInclude HAIKU_TOP src add-ons input_server devices easypen ;
+ SubInclude HAIKU_TOP src add-ons input_server devices keyboard ;
+ SubInclude HAIKU_TOP src add-ons input_server devices mouse ;
+ SubInclude HAIKU_TOP src add-ons input_server devices renku_scroll ;
++SubInclude HAIKU_TOP src add-ons input_server devices clipper_paste ;
+ SubInclude HAIKU_TOP src add-ons input_server devices serial_mouse ;
+ SubInclude HAIKU_TOP src add-ons input_server devices tablet ;
+ SubInclude HAIKU_TOP src add-ons input_server devices virtio ;
+diff --git a/src/add-ons/input_server/devices/clipper_paste/Jamfile b/src/add-ons/input_server/devices/clipper_paste/Jamfile
+new file mode 100644
+index 00000000..29f78dd8
+--- /dev/null
++++ b/src/add-ons/input_server/devices/clipper_paste/Jamfile
+@@ -0,0 +1,11 @@
++SubDir HAIKU_TOP src add-ons input_server devices clipper_paste ;
++
++# Clipper's paste into the window it came from (src/apps/clipper), from
++# air/OS (MIT)
++
++SubDirC++Flags -std=gnu++17 -Wno-multichar ;
++
++Addon <input>clipper_paste :
++	PasteDevice.cpp
++	: be input_server [ TargetLibsupc++ ]
++;
+diff --git a/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp b/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp
+new file mode 100644
+index 00000000..27a3430f
+--- /dev/null
++++ b/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp
+@@ -0,0 +1,39 @@
++#include "Protocol.h"
++#include <add-ons/input_server/InputServerDevice.h>
++#include <InterfaceDefs.h>
++#include <Message.h>
++#include <cstring>
++using namespace clipper;
++class PasteDevice : public BInputServerDevice {
++public:
++    PasteDevice() {
++        ref.name = const_cast<char*>(kDevice); ref.type = B_KEYBOARD_DEVICE; ref.cookie = this;
++        input_device_ref* devices[] = {&ref, nullptr}; status = RegisterDevices(devices);
++    }
++    status_t InitCheck() override { return status; }
++    status_t Start(const char*, void*) override { return B_OK; }
++    status_t Stop(const char*, void*) override { return B_OK; }
++    status_t Control(const char*, void*, uint32 code, BMessage*) override {
++        if (code != kPaste) return B_BAD_VALUE;
++        key_info info; status_t result = get_key_info(&info);
++        if (result != B_OK) return result;
++        // Don't synthesize a shortcut while any physical modifier is held.
++        if (info.modifiers & (B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY | B_SHIFT_KEY)) return B_BUSY;
++        for (int32 i = 0; i < 2; ++i) {
++            auto event = new BMessage(i == 0 ? B_KEY_DOWN : B_KEY_UP);
++            event->AddInt64("when", system_time()); event->AddInt32("key", 0x56);
++            event->AddInt32("modifiers", i == 0 ? (info.modifiers | B_COMMAND_KEY | B_LEFT_COMMAND_KEY) : info.modifiers);
++            event->AddInt32("raw_char", 'v'); event->AddString("bytes", "v");
++            event->AddInt8("byte", 'v'); event->AddBool("clipper:injected", true);
++            uint8 states[16]; memcpy(states, info.key_states, sizeof(states));
++            if (i == 0) states[0x56 >> 3] |= 1 << (7 - (0x56 & 7));
++            event->AddData("states", B_UINT8_TYPE, states, sizeof(states));
++            result = EnqueueMessage(event);
++            if (result != B_OK) { delete event; return result; }
++        }
++        return B_OK;
++    }
++private:
++    input_device_ref ref; status_t status;
++};
++extern "C" _EXPORT BInputServerDevice* instantiate_input_device() { return new PasteDevice; }
+diff --git a/src/add-ons/input_server/devices/clipper_paste/Protocol.h b/src/add-ons/input_server/devices/clipper_paste/Protocol.h
+new file mode 100644
+index 00000000..8b89d41d
+--- /dev/null
++++ b/src/add-ons/input_server/devices/clipper_paste/Protocol.h
+@@ -0,0 +1,13 @@
++#pragma once
++#include <SupportDefs.h>
++namespace clipper {
++constexpr const char* kSignature = "application/x-vnd.airOS-Clipper";
++constexpr const char* kDevice = "Clipper paste bridge";
++constexpr uint32 kShow = 'clSH', kChanged = 'clCH', kChoose = 'clPS', kPin = 'clPN',
++    kDelete = 'clDL', kClear = 'clCL', kPause = 'clPA', kSettings = 'clST',
++    kSave = 'clSV', kPaste = 'clIN', kHide = 'clHD', kSearch = 'clSE', kSelected = 'clSL',
++    kForcePaste = 'clFP', kCopyOnly = 'clCO', kSaveSettings = 'clSS', kPasteReady = 'clPR',
++    kShowPopup = 'clSP';
++constexpr ssize_t kMaxEntryBytes = 32 * 1024 * 1024;
++constexpr ssize_t kMaxHistoryBytes = 128 * 1024 * 1024;
++}
+diff --git a/src/add-ons/input_server/filters/Jamfile b/src/add-ons/input_server/filters/Jamfile
+index 3cf8d790..5c73c966 100644
+--- a/src/add-ons/input_server/filters/Jamfile
++++ b/src/add-ons/input_server/filters/Jamfile
+@@ -1,5 +1,6 @@
+ SubDir HAIKU_TOP src add-ons input_server filters ;
+ 
++SubInclude HAIKU_TOP src add-ons input_server filters clipper ;
+ SubInclude HAIKU_TOP src add-ons input_server filters minimize_all ;
+ SubInclude HAIKU_TOP src add-ons input_server filters screen_saver ;
+ SubInclude HAIKU_TOP src add-ons input_server filters shortcut_catcher ;
+diff --git a/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp b/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp
+new file mode 100644
+index 00000000..63d0fe60
+--- /dev/null
++++ b/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp
+@@ -0,0 +1,101 @@
++// Never sends IPC or launches applications on the input thread.
++#include "Protocol.h"
++#include <add-ons/input_server/InputServerFilter.h>
++#include <InterfaceDefs.h>
++#include <List.h>
++#include <Locker.h>
++#include <Looper.h>
++#include <Message.h>
++#include <MessageRunner.h>
++#include <Messenger.h>
++#include <Roster.h>
++#include <atomic>
++using namespace clipper;
++namespace {
++constexpr uint32 kHold = 'clHL';
++constexpr uint32 kCheckRunning = 'clCR';
++class Dispatcher : public BLooper {
++public:
++    Dispatcher() : BLooper("Clipper shortcut dispatcher") {
++        Run();
++        PostMessage(kCheckRunning);
++        BMessage check(kCheckRunning);
++        fRunner = new BMessageRunner(BMessenger(this), &check, 1000000);
++    }
++    ~Dispatcher() override { delete fRunner; }
++    // RenkuOS: Alt+V is held back only while Clipper runs, which this looper
++    // looks at once a second (the input thread never asks the registrar):
++    // with Clipper not started, paste is as it always was.
++    std::atomic<bool> running{false};
++    BLocker guard;
++    bool down = false, shown = false;
++    int64 generation = 0;
++    void MessageReceived(BMessage* msg) override {
++        if (msg->what == kHold) {
++            guard.Lock();
++            bool show = down && generation == msg->GetInt64("generation", -1);
++            if (show) shown = true;
++            guard.Unlock();
++            if (show) Show();
++        } else if (msg->what == kCheckRunning) {
++            running = be_roster->IsRunning(kSignature);
++        } else if (msg->what == kShow) Show();
++        else BLooper::MessageReceived(msg);
++    }
++    void Show() {
++        BMessage message(kShowPopup); message.AddBool("toggle", true);
++        BMessenger app(kSignature);
++        if (app.IsValid()) app.SendMessage(&message, static_cast<BHandler*>(nullptr), 100000);
++        else be_roster->Launch(kSignature, &message);
++    }
++private:
++    BMessageRunner* fRunner = nullptr;
++};
++class ClipperFilter : public BInputServerFilter {
++public:
++    ClipperFilter() : dispatcher(new Dispatcher) {}
++    status_t InitCheck() override { return B_OK; }
++    ~ClipperFilter() override { if (dispatcher->Lock()) dispatcher->Quit(); }
++    filter_result Filter(BMessage* message, BList* out) override {
++        if (message->GetBool("clipper:injected", false)) return B_DISPATCH_MESSAGE;
++        if (!dispatcher->running && savedKey < 0) return B_DISPATCH_MESSAGE;
++        int32 key = message->GetInt32("key", -1);
++        uint32 mods = message->GetInt32("modifiers", 0);
++        // Haiku maps the physical Alt key to B_COMMAND_KEY. raw_char follows the keymap.
++        int32 rawChar = message->GetInt32("raw_char", -1);
++        bool isV = rawChar == 'v' || rawChar == 'V' || (rawChar < 0 && key == 0x56);
++        if (message->what == B_KEY_DOWN && isV && (mods & B_COMMAND_KEY)
++            && !(mods & (B_CONTROL_KEY | B_OPTION_KEY))) {
++            dispatcher->guard.Lock();
++            if (dispatcher->down) { dispatcher->guard.Unlock(); return B_SKIP_MESSAGE; }
++            dispatcher->down = true; dispatcher->shown = false;
++            ++dispatcher->generation; saved = *message; savedKey = key;
++            BMessage hold(kHold); hold.AddInt64("generation", dispatcher->generation);
++            dispatcher->guard.Unlock();
++            // Shift+Alt+V opens immediately, useful for accessibility and remote input.
++            if (mods & B_SHIFT_KEY) {
++                dispatcher->guard.Lock(); dispatcher->shown = true; dispatcher->guard.Unlock();
++                dispatcher->PostMessage(kShow);
++            } else BMessageRunner::StartSending(BMessenger(dispatcher), &hold, 350000, 1);
++            return B_SKIP_MESSAGE;
++        }
++        if (message->what == B_KEY_UP && key == savedKey) {
++            dispatcher->guard.Lock();
++            bool down = dispatcher->down, shown = dispatcher->shown;
++            dispatcher->down = false; ++dispatcher->generation; savedKey = -1;
++            dispatcher->guard.Unlock();
++            if (down && !shown) {
++                // Replay one ordinary paste on a tap. Other filters and app_server receive it.
++                auto press = new BMessage(saved); press->ReplaceInt64("when", system_time());
++                out->AddItem(press); out->AddItem(new BMessage(*message));
++                return B_DISPATCH_MESSAGE;
++            }
++            if (down) return B_SKIP_MESSAGE;
++        }
++        return B_DISPATCH_MESSAGE;
++    }
++private:
++    Dispatcher* dispatcher; BMessage saved; int32 savedKey = -1;
++};
++}
++extern "C" _EXPORT BInputServerFilter* instantiate_input_filter() { return new ClipperFilter; }
+diff --git a/src/add-ons/input_server/filters/clipper/Jamfile b/src/add-ons/input_server/filters/clipper/Jamfile
+new file mode 100644
+index 00000000..1178d2ce
+--- /dev/null
++++ b/src/add-ons/input_server/filters/clipper/Jamfile
+@@ -0,0 +1,10 @@
++SubDir HAIKU_TOP src add-ons input_server filters clipper ;
++
++# Clipper's Alt+V (src/apps/clipper), from air/OS (MIT)
++
++SubDirC++Flags -std=gnu++17 -Wno-multichar ;
++
++Addon clipper_shortcuts :
++	ClipperFilter.cpp
++	: be input_server [ TargetLibsupc++ ]
++;
+diff --git a/src/add-ons/input_server/filters/clipper/Protocol.h b/src/add-ons/input_server/filters/clipper/Protocol.h
+new file mode 100644
+index 00000000..8b89d41d
+--- /dev/null
++++ b/src/add-ons/input_server/filters/clipper/Protocol.h
+@@ -0,0 +1,13 @@
++#pragma once
++#include <SupportDefs.h>
++namespace clipper {
++constexpr const char* kSignature = "application/x-vnd.airOS-Clipper";
++constexpr const char* kDevice = "Clipper paste bridge";
++constexpr uint32 kShow = 'clSH', kChanged = 'clCH', kChoose = 'clPS', kPin = 'clPN',
++    kDelete = 'clDL', kClear = 'clCL', kPause = 'clPA', kSettings = 'clST',
++    kSave = 'clSV', kPaste = 'clIN', kHide = 'clHD', kSearch = 'clSE', kSelected = 'clSL',
++    kForcePaste = 'clFP', kCopyOnly = 'clCO', kSaveSettings = 'clSS', kPasteReady = 'clPR',
++    kShowPopup = 'clSP';
++constexpr ssize_t kMaxEntryBytes = 32 * 1024 * 1024;
++constexpr ssize_t kMaxHistoryBytes = 128 * 1024 * 1024;
++}
+diff --git a/src/apps/Jamfile b/src/apps/Jamfile
+index c883cf7b..0c5bc9c6 100644
+--- a/src/apps/Jamfile
++++ b/src/apps/Jamfile
+@@ -5,6 +5,7 @@ HaikuSubInclude activitymonitor ;
+ HaikuSubInclude autoraise ;
+ HaikuSubInclude bootmanager ;
+ HaikuSubInclude charactermap ;
++HaikuSubInclude clipper ;
+ HaikuSubInclude clock ;
+ HaikuSubInclude codycam ;
+ HaikuSubInclude cortex ;
+diff --git a/src/apps/clipper/App.cpp b/src/apps/clipper/App.cpp
+new file mode 100644
+index 00000000..f6e769fc
+--- /dev/null
++++ b/src/apps/clipper/App.cpp
+@@ -0,0 +1,209 @@
++#include "History.h"
++#include "HistoryWindow.h"
++#include "Protocol.h"
++#include <Application.h>
++#include <Alert.h>
++#include <Clipboard.h>
++#include <Deskbar.h>
++#include <Entry.h>
++#include <File.h>
++#include <Input.h>
++#include <MessageRunner.h>
++#include <Path.h>
++#include <Roster.h>
++#include <WindowInfo.h>
++#include <cstdio>
++#include <cstring>
++#include <unistd.h>
++#include <sys/stat.h>
++#include <algorithm>
++namespace clipper {
++class App : public BApplication {
++public:
++    App():BApplication(kSignature) {}
++    void ArgvReceived(int32 argc,char** argv) override {
++        for(int32 i=1;i<argc;++i) {
++            if(strcmp(argv[i],"--history")==0 || strcmp(argv[i],"--popup")==0) {
++                wantsHistory=true; wantsPopup=strcmp(argv[i],"--popup")==0;
++                if(window) Show(false,wantsPopup);
++            }
++            else if(strcmp(argv[i],"--quit")==0) PostMessage(B_QUIT_REQUESTED);
++        }
++    }
++    void ReadyToRun() override {
++        BFile file(SettingsPath("settings").String(),B_READ_ONLY); BMessage settings;
++        if(settings.Unflatten(&file)==B_OK) {
++            history.limit=std::max(int32(10),std::min(int32(1000),settings.GetInt32("limit",100)));
++            persist=settings.GetBool("persist",true); autoPaste=settings.GetBool("auto_paste",true);
++        }
++        if(persist) {
++            status_t loaded=history.Load(SettingsPath("history").String());
++            if(loaded!=B_OK && loaded!=B_ENTRY_NOT_FOUND) notice="Saved history could not be read.";
++        }
++        window=new HistoryWindow; window->Run();
++        popup=new HistoryWindow(true); popup->Run();
++        be_clipboard->StartWatching(be_app_messenger);
++        Capture(); Refresh();
++        app_info info; GetAppInfo(&info); BDeskbar deskbar;
++        if(deskbar.HasItem("Clipper")) deskbar.RemoveItem("Clipper");
++        status_t status=deskbar.AddItem(&info.ref);
++        if(status!=B_OK) { notice="Could not add the Deskbar icon."; Refresh(); }
++        if(wantsHistory) Show(false,wantsPopup);
++    }
++    void MessageReceived(BMessage* msg) override {
++        switch(msg->what) {
++            case B_CLIPBOARD_CHANGED: Capture(); break;
++            case kShow: case kShowPopup:
++                if(window) Show(msg->GetBool("toggle",false),msg->what==kShowPopup);
++                else { wantsHistory=true; wantsPopup=msg->what==kShowPopup; }
++                break;
++            case kHide: Hide(); break;
++            case kChoose: Choose(msg->GetInt64("id",0),autoPaste); break;
++            case kForcePaste: Choose(msg->GetInt64("id",0),true); break;
++            case kCopyOnly: Choose(msg->GetInt64("id",0),false); break;
++            case kPin: {
++                auto clip=history.Find(msg->GetInt64("id",0)); if(clip) { clip->pinned=!clip->pinned; history.Trim(); Changed(); } break;
++            }
++            case kDelete: if(history.Remove(msg->GetInt64("id",0))) Changed(); break;
++            case kClear: {
++                bool all=msg->GetBool("all",false);
++                history.clips.erase(std::remove_if(history.clips.begin(),history.clips.end(),[all](const Clip& c){ return all||!c.pinned; }),history.clips.end());
++                Changed(); break;
++            }
++            case kPause: paused=!paused; Refresh(); break;
++            case kSave: saveQueued=false; Save(); break;
++            case kPasteReady: PasteReady(msg); break;
++            case kSettings: {
++                BMessenger existing("application/x-vnd.airOS-Clipper");
++                // Settings is a transient native window; one at a time.
++                for(int32 i=0;auto candidate=WindowAt(i);++i) if(strcmp(candidate->Title(),"Clipper settings")==0) {
++                    if(candidate->Lock()) { candidate->Activate(); candidate->Unlock(); } return;
++                }
++                (new SettingsWindow(history.limit,persist,autoPaste))->Show(); break;
++            }
++            case kSaveSettings: {
++                history.limit=std::max(int32(10),std::min(int32(1000),msg->GetInt32("limit",100))); persist=msg->GetBool("persist",true); autoPaste=msg->GetBool("auto_paste",true);
++                history.Trim(); SaveSettings();
++                if(!persist) unlink(SettingsPath("history").String());
++                Changed(); break;
++            }
++            default: BApplication::MessageReceived(msg);
++        }
++    }
++    bool QuitRequested() override {
++        be_clipboard->StopWatching(be_app_messenger); Save(); BDeskbar().RemoveItem("Clipper");
++        if(window && window->Lock()) { window->Quit(); window=nullptr; }
++        if(popup && popup->Lock()) { popup->Quit(); popup=nullptr; }
++        return true;
++    }
++private:
++    void Refresh() {
++        if(window && window->Lock()) { window->Update(history,paused,notice.String()); window->Unlock(); }
++        if(popup && popup->Lock()) { popup->Update(history,paused,notice.String()); popup->Unlock(); }
++    }
++    void Changed() {
++        Refresh();
++        if(persist && !saveQueued) { saveQueued=true; BMessage save(kSave); BMessageRunner::StartSending(be_app_messenger,&save,500000,1); }
++    }
++    void Save() {
++        if(persist && history.Save(SettingsPath("history").String())!=B_OK) { notice="History could not be saved."; Refresh(); }
++    }
++    void SaveSettings() {
++        BMessage settings; settings.AddInt32("limit",history.limit); settings.AddBool("persist",persist); settings.AddBool("auto_paste",autoPaste);
++        BString path=SettingsPath("settings"),temp(path); temp<<".new";
++        BFile file(temp.String(),B_WRITE_ONLY|B_CREATE_FILE|B_ERASE_FILE);
++        if(settings.Flatten(&file)==B_OK && file.Sync()==B_OK) { chmod(temp.String(),0600); rename(temp.String(),path.String()); }
++    }
++    void Capture() {
++        if(paused || !be_clipboard->Lock()) return;
++        BMessage data(*be_clipboard->Data()); uint32 count=be_clipboard->LocalCount();
++        team_id sourceTeam=be_clipboard->DataSource().Team(); be_clipboard->Unlock();
++        if(count==selfCommit) { selfCommit=0; return; }
++        app_info source; BString name("Application");
++        if(be_roster->GetRunningAppInfo(sourceTeam,&source)==B_OK) name=source.ref.name;
++        if(history.Capture(data,name.String())) { notice=""; Changed(); }
++        else if(!history.notice.IsEmpty()) { notice=history.notice; Refresh(); }
++    }
++    void RememberTarget() {
++        targetTeam=-1; targetToken=-1;
++        app_info active; if(be_roster->GetActiveAppInfo(&active)==B_OK && active.team!=Team()
++            && strcmp(active.signature,"application/x-vnd.Be-TSKB")!=0) targetTeam=active.team;
++        int32* tokens=nullptr,count=0;
++        if(BPrivate::get_window_order(current_workspace(),&tokens,&count)==B_OK) {
++            for(int32 i=0;i<count;++i) {
++                auto info=get_window_info(tokens[i]); if(!info) continue;
++                bool use=info->team!=Team() && info->feel==B_NORMAL_WINDOW_FEEL && info->show_hide_level==0
++                    && !info->is_mini && !(info->flags&B_AVOID_FOCUS);
++                if(use && (targetTeam < 0 || info->team == targetTeam)) { targetTeam=info->team; targetToken=tokens[i]; free(info); break; }
++                free(info);
++            } free(tokens);
++        }
++    }
++    void Hide() {
++        for (auto picker : {window,popup}) if(picker && picker->Lock()) {
++            picker->Dismiss(); picker->Unlock();
++        }
++    }
++    void Show(bool toggle,bool usePopup) {
++        HistoryWindow* picker=usePopup?popup:window;
++        HistoryWindow* other=usePopup?window:popup;
++        if(!picker || !picker->Lock()) return;
++        if(getenv("CLIPPER_TRACE")) { printf("show popup=%d toggle=%d hidden=%d\n",usePopup,toggle,picker->IsHidden()); fflush(stdout); }
++        ++pasteGeneration;
++        if(toggle && !picker->IsHidden()) picker->Dismiss();
++        else {
++            // Preserve the original destination when switching Clipper views,
++            // but use the current app when the user invokes us from elsewhere.
++            app_info active;
++            if(be_roster->GetActiveAppInfo(&active)!=B_OK || active.team!=Team()) RememberTarget();
++            if(other && other->Lock()) { other->Dismiss(); other->Unlock(); }
++            picker->Open(); be_roster->ActivateApp(Team());
++        }
++        picker->Unlock();
++    }
++    void Choose(int64 id,bool paste) {
++        Clip* clip=history.Find(id); if(!clip) return;
++        if(getenv("CLIPPER_TRACE")) { printf("choose id=%lld paste=%d target=%d token=%d\n",(long long)id,paste,(int)targetTeam,(int)targetToken); fflush(stdout); }
++        if(!be_clipboard->Lock()) { notice="Clipboard is busy; try again."; Refresh(); return; }
++        be_clipboard->Clear(); *be_clipboard->Data()=clip->data;
++        status_t result=be_clipboard->Commit(); selfCommit=be_clipboard->LocalCount(); be_clipboard->Unlock();
++        if(result!=B_OK) { notice="Could not restore the clipboard."; Refresh(); return; }
++        notice="";
++        Hide();
++        // Chosen clips move to the top so they're easy to reuse. Capture skips
++        // our own commit (selfCommit), so this is the only place that reorders.
++        if(history.Promote(id)) Changed();
++        if(!paste) return;
++        if(targetTeam<0 || targetTeam==Team()) { notice="Copied. Switch to your app and press Alt+V."; Refresh(); return; }
++        if(targetToken>=0) do_window_action(targetToken,B_BRING_TO_FRONT,BRect(),false);
++        be_roster->ActivateApp(targetTeam);
++        ++pasteGeneration; BMessage next(kPasteReady); next.AddInt64("generation",pasteGeneration); next.AddInt32("attempt",0);
++        BMessageRunner::StartSending(be_app_messenger,&next,80000,1);
++    }
++    void PasteReady(BMessage* msg) {
++        if(msg->GetInt64("generation",0)!=pasteGeneration) return;
++        app_info active; bool known=be_roster->GetActiveAppInfo(&active)==B_OK;
++        bool arrived=known && active.team==targetTeam;
++        // Activation is asynchronous: while Clipper is still the active app the
++        // switch back is pending, so wait for it. Only another app cancels.
++        if(!arrived && known && active.team!=Team()) {
++            notice="Copied. Paste cancelled because the destination changed."; Refresh(); return;
++        }
++        key_info keys; bool held=get_key_info(&keys)==B_OK && (keys.modifiers&(B_COMMAND_KEY|B_CONTROL_KEY|B_OPTION_KEY|B_SHIFT_KEY));
++        status_t result=B_BUSY;
++        if(arrived && !held) {
++            BInputDevice* device=find_input_device(kDevice);
++            if(device) { BMessage request(kPaste); result=device->Control(kPaste,&request); delete device; }
++            else result=B_NAME_NOT_FOUND;
++        }
++        int32 attempt=msg->GetInt32("attempt",0);
++        if(result==B_BUSY && attempt<30) { msg->ReplaceInt32("attempt",attempt+1); BMessageRunner::StartSending(be_app_messenger,msg,50000,1); return; }
++        if(getenv("CLIPPER_TRACE")) { printf("paste result=%d\n",(int)result); fflush(stdout); }
++        if(result!=B_OK) { notice="Copied. Press Alt+V in your app to paste (paste bridge unavailable or keys held)."; Refresh(); }
++    }
++    History history; HistoryWindow* window=nullptr; HistoryWindow* popup=nullptr;
++    bool paused=false,persist=true,autoPaste=true,wantsHistory=false,wantsPopup=false,saveQueued=false;
++    uint32 selfCommit=0; BString notice; team_id targetTeam=-1; int32 targetToken=-1; int64 pasteGeneration=0;
++};
++}
++int main() { clipper::App app; app.Run(); return 0; }
+diff --git a/src/apps/clipper/Clipper.rdef b/src/apps/clipper/Clipper.rdef
+new file mode 100644
+index 00000000..efa4eabb
+--- /dev/null
++++ b/src/apps/clipper/Clipper.rdef
+@@ -0,0 +1,8 @@
++resource app_signature "application/x-vnd.airOS-Clipper";
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
++resource vector_icon { import "clipper.hvif" };
++resource app_version {
++ major = 1, middle = 0, minor = 0, variety = B_APPV_FINAL, internal = 0,
++ short_info = "Clipper 1.0.0 — clipboard history",
++ long_info = "Clipboard history: text, images, search, pinning, and paste from the Deskbar. From air/OS's Clipper (MIT)."
++};
+diff --git a/src/apps/clipper/DeskbarView.cpp b/src/apps/clipper/DeskbarView.cpp
+new file mode 100644
+index 00000000..43cc2088
+--- /dev/null
++++ b/src/apps/clipper/DeskbarView.cpp
+@@ -0,0 +1,82 @@
++#include "Protocol.h"
++#include <View.h>
++#include <Window.h>
++#include <Message.h>
++#include <Messenger.h>
++#include <Roster.h>
++#include <PopUpMenu.h>
++#include <MenuItem.h>
++#include <Deskbar.h>
++#include <AppFileInfo.h>
++#include <Bitmap.h>
++#include <File.h>
++#include <image.h>
++#include <cmath>
++namespace clipper {
++class DeskbarView : public BView {
++public:
++    DeskbarView(BRect frame) : BView(frame,"Clipper",B_FOLLOW_NONE,B_WILL_DRAW) { InitIcon(); }
++    DeskbarView(BMessage* archive) : BView(archive) { InitIcon(); }
++    ~DeskbarView() override { delete icon; }
++    static BArchivable* Instantiate(BMessage* archive);
++    status_t Archive(BMessage* archive,bool deep=true) const override {
++        status_t status=BView::Archive(archive,deep);
++        if(status==B_OK) status=archive->AddString("add_on",kSignature);
++        if(status==B_OK) status=archive->AddString("class","clipper::DeskbarView");
++        return status;
++    }
++    void AttachedToWindow() override { AdoptParentColors(); }
++    void Draw(BRect) override {
++        if (!icon) return;
++        PushState();
++        SetDrawingMode(B_OP_ALPHA);
++        SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
++        DrawBitmap(icon, BPoint(0, 0));
++        PopState();
++    }
++    void MouseDown(BPoint point) override {
++        uint32 buttons=Window()->CurrentMessage()->GetInt32("buttons",B_PRIMARY_MOUSE_BUTTON);
++        if(buttons&B_SECONDARY_MOUSE_BUTTON) {
++            BPopUpMenu menu("Clipper",false,false);
++            menu.AddItem(new BMenuItem("Clipboard history",new BMessage(kShow)));
++            menu.AddItem(new BMenuItem("Pause / resume recording",new BMessage(kPause)));
++            menu.AddItem(new BMenuItem("Settings…",new BMessage(kSettings)));
++            menu.AddSeparatorItem(); menu.AddItem(new BMenuItem("Quit Clipper",new BMessage(B_QUIT_REQUESTED)));
++            auto item=menu.Go(ConvertToScreen(point)); if(item) Send(item->Message()->what);
++        } else Send(kShow);
++    }
++    void Send(uint32 what) {
++        BMessenger app(kSignature); BMessage msg(what);
++        if(app.IsValid()) app.SendMessage(&msg);
++        else be_roster->Launch(kSignature,&msg);
++    }
++private:
++    void InitIcon() {
++        SetToolTip("Clipper — clipboard history\nHold Alt+V or press Shift+Alt+V");
++        // This view runs inside Deskbar: load the resource from the image that
++        // contains our code, not Deskbar's own application resources.
++        image_info image;
++        int32 cookie = 0;
++        addr_t address = reinterpret_cast<addr_t>(&DeskbarView::Instantiate);
++        while (get_next_image_info(B_CURRENT_TEAM, &cookie, &image) == B_OK) {
++            if (address < reinterpret_cast<addr_t>(image.text)
++                || address >= reinterpret_cast<addr_t>(image.text) + image.text_size) continue;
++            BFile file(image.name, B_READ_ONLY);
++            BAppFileInfo info(&file);
++            int32 size = Bounds().IntegerHeight() + 1;
++            icon = new BBitmap(BRect(0, 0, size-1, size-1), B_RGBA32);
++            if (icon->InitCheck() != B_OK || info.GetIcon(icon, static_cast<icon_size>(size)) != B_OK) {
++                delete icon; icon = nullptr;
++            }
++            break;
++        }
++    }
++    BBitmap* icon = nullptr;
++};
++BArchivable* DeskbarView::Instantiate(BMessage* archive) {
++    return validate_instantiation(archive,"clipper::DeskbarView") ? new DeskbarView(archive) : nullptr;
++}
++}
++extern "C" _EXPORT BView* instantiate_deskbar_item(float,float maxHeight) {
++    float size=floorf(maxHeight>0?maxHeight:20); return new clipper::DeskbarView(BRect(0,0,size-1,size-1));
++}
+diff --git a/src/apps/clipper/History.cpp b/src/apps/clipper/History.cpp
+new file mode 100644
+index 00000000..ef41f7dc
+--- /dev/null
++++ b/src/apps/clipper/History.cpp
+@@ -0,0 +1,150 @@
++#include "History.h"
++#include "Protocol.h"
++#include <Bitmap.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Path.h>
++#include <Directory.h>
++#include <OS.h>
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <sys/stat.h>
++#include <unistd.h>
++namespace clipper {
++BString SettingsPath(const char* leaf) {
++    BPath path;
++    if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK) return BString();
++    path.Append("Clipper");
++    create_directory(path.Path(), 0700);
++    chmod(path.Path(), 0700);
++    path.Append(leaf);
++    return BString(path.Path());
++}
++bool Matches(const BString& value, const BString& query) {
++    BString text(value), needle(query); text.ToLower(); needle.ToLower();
++    int32 at = 0;
++    for (int32 i = 0; i < needle.Length(); ++i) {
++        if (needle[i] == ' ') continue;
++        at = text.FindFirst(needle[i], at);
++        if (at < 0) return false;
++        ++at;
++    }
++    return true;
++}
++bool History::Describe(Clip& clip) {
++    const void* raw; ssize_t size;
++    clip.text = ""; clip.kind = "";
++    if (clip.data.FindData("text/plain", B_MIME_TYPE, &raw, &size) == B_OK && size > 0) {
++        clip.text.SetTo(static_cast<const char*>(raw), std::min<ssize_t>(size, 1024 * 1024));
++        clip.kind = "Text";
++    }
++    BMessage bitmap;
++    if (clip.data.FindMessage("image/bitmap", &bitmap) == B_OK) {
++        clip.kind = "Image";
++        BRect bounds;
++        if (bitmap.FindRect("_frame", &bounds) == B_OK) {
++            clip.kind.SetToFormat("Image · %.0f × %.0f", bounds.Width()+1, bounds.Height()+1);
++        }
++        if (clip.text.IsEmpty()) clip.text = clip.kind;
++        return true;
++    }
++    char* name; type_code type; int32 count;
++    for (int32 i = 0; clip.data.GetInfo(B_ANY_TYPE, i, &name, &type, &count) == B_OK; ++i) {
++        if (strncmp(name, "image/", 6) == 0 || strcmp(name, "text/html") == 0 || strcmp(name, "text/rtf") == 0) {
++            clip.kind = strncmp(name, "image/", 6) == 0 ? "Image" : "Rich text";
++            if (clip.text.IsEmpty()) clip.text = name;
++            return true;
++        }
++    }
++    if (!clip.kind.IsEmpty()) return true;
++    entry_ref ref;
++    if (clip.data.FindRef("refs", &ref) == B_OK) {
++        clip.kind = "Files"; clip.text = ref.name; return true;
++    }
++    return false;
++}
++static bool Equal(const BMessage& a, const BMessage& b) {
++    ssize_t size = a.FlattenedSize();
++    if (size != b.FlattenedSize()) return false;
++    std::vector<char> left(size), right(size);
++    return a.Flatten(left.data(), size) == B_OK && b.Flatten(right.data(), size) == B_OK
++        && left == right;
++}
++bool History::Capture(const BMessage& data, const char* source) {
++    notice = "";
++    if (data.FlattenedSize() > kMaxEntryBytes) {
++        notice = "Clipboard item exceeds 32 MiB; it can still be pasted normally."; return false;
++    }
++    Clip clip; clip.data = data; clip.data.what = 0;
++    if (!Describe(clip)) return false;
++    for (auto it = clips.begin(); it != clips.end(); ++it) {
++        if (!Equal(it->data, clip.data)) continue;
++        clip.id = it->id; clip.pinned = it->pinned; clips.erase(it); break;
++    }
++    if (clip.id == 0) clip.id = real_time_clock_usecs();
++    while (Find(clip.id)) ++clip.id;
++    clip.time = real_time_clock_usecs(); clip.source = source ? source : "Application";
++    clips.insert(clips.begin(), clip); Trim();
++    return true;
++}
++Clip* History::Find(int64 id) {
++    for (auto& clip : clips) if (clip.id == id) return &clip;
++    return nullptr;
++}
++bool History::Remove(int64 id) {
++    auto it = std::find_if(clips.begin(), clips.end(), [id](const Clip& c) { return c.id == id; });
++    if (it == clips.end()) return false;
++    clips.erase(it); return true;
++}
++// Move a clip chosen from history back to the front, as if it was copied again.
++bool History::Promote(int64 id) {
++    auto it = std::find_if(clips.begin(), clips.end(), [id](const Clip& c) { return c.id == id; });
++    if (it == clips.end()) return false;
++    it->time = real_time_clock_usecs();
++    std::rotate(clips.begin(), it, std::next(it));
++    return true;
++}
++void History::Trim() {
++    ssize_t bytes = 0; for (const auto& c : clips) bytes += c.data.FlattenedSize();
++    while (clips.size() > static_cast<size_t>(limit) || bytes > kMaxHistoryBytes) {
++        auto it = std::find_if(clips.rbegin(), clips.rend(), [](const Clip& c) { return !c.pinned; });
++        if (it == clips.rend()) break;
++        bytes -= it->data.FlattenedSize(); clips.erase(std::next(it).base());
++    }
++}
++status_t History::Save(const char* path) const {
++    BMessage archive('clH1'); archive.AddInt32("version", 1);
++    for (const auto& c : clips) {
++        BMessage row; row.AddInt64("id", c.id); row.AddInt64("time", c.time);
++        row.AddBool("pinned", c.pinned); row.AddString("source", c.source);
++        row.AddMessage("data", &c.data); archive.AddMessage("clip", &row);
++    }
++    BString temp(path); temp << ".new";
++    BFile file(temp.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
++    status_t status = file.InitCheck();
++    if (status == B_OK) status = archive.Flatten(&file);
++    if (status == B_OK) status = file.Sync();
++    chmod(temp.String(), 0600);
++    if (status == B_OK && rename(temp.String(), path) != 0) status = B_IO_ERROR;
++    if (status != B_OK) unlink(temp.String());
++    return status;
++}
++status_t History::Load(const char* path) {
++    BFile file(path, B_READ_ONLY); status_t status = file.InitCheck();
++    if (status != B_OK) return status;
++    off_t size; if (file.GetSize(&size) != B_OK || size > kMaxHistoryBytes + 1024 * 1024) return B_BAD_DATA;
++    BMessage archive; status = archive.Unflatten(&file);
++    if (status != B_OK || archive.GetInt32("version", 0) != 1) return B_BAD_DATA;
++    clips.clear();
++    BMessage row;
++    for (int32 i = 0; archive.FindMessage("clip", i, &row) == B_OK; ++i) {
++        Clip c; c.id = row.GetInt64("id", 0); c.time = row.GetInt64("time", 0);
++        c.pinned = row.GetBool("pinned", false); c.source = row.GetString("source", "Application");
++        if (c.id <= 0 || Find(c.id) || row.FindMessage("data", &c.data) != B_OK
++            || c.data.FlattenedSize() > kMaxEntryBytes || !Describe(c)) continue;
++        clips.push_back(c);
++    }
++    Trim(); return B_OK;
++}
++}
+diff --git a/src/apps/clipper/History.h b/src/apps/clipper/History.h
+new file mode 100644
+index 00000000..ecbb5b21
+--- /dev/null
++++ b/src/apps/clipper/History.h
+@@ -0,0 +1,29 @@
++#pragma once
++#include <Message.h>
++#include <String.h>
++#include <vector>
++namespace clipper {
++struct Clip {
++    int64 id = 0;
++    int64 time = 0;
++    bool pinned = false;
++    BString text, source, kind;
++    BMessage data;
++};
++class History {
++public:
++    std::vector<Clip> clips;
++    int32 limit = 100;
++    BString notice;
++    bool Capture(const BMessage& data, const char* source);
++    Clip* Find(int64 id);
++    bool Remove(int64 id);
++    bool Promote(int64 id);
++    void Trim();
++    status_t Load(const char* path);
++    status_t Save(const char* path) const;
++    static bool Describe(Clip& clip);
++};
++bool Matches(const BString& text, const BString& query);
++BString SettingsPath(const char* leaf);
++}
+diff --git a/src/apps/clipper/HistoryWindow.cpp b/src/apps/clipper/HistoryWindow.cpp
+new file mode 100644
+index 00000000..92addbc4
+--- /dev/null
++++ b/src/apps/clipper/HistoryWindow.cpp
+@@ -0,0 +1,334 @@
++#include "HistoryWindow.h"
++#include "PopupPlacement.h"
++#include "Startup.h"
++#include "Protocol.h"
++#include <Application.h>
++#include <Alert.h>
++#include <Bitmap.h>
++#include <Button.h>
++#include <CheckBox.h>
++#include <CardLayout.h>
++#include <GroupView.h>
++#include <LayoutBuilder.h>
++#include <ListView.h>
++#include <ScrollView.h>
++#include <StringView.h>
++#include <TextControl.h>
++#include <TextView.h>
++#include <TranslationUtils.h>
++#include <DataIO.h>
++#include <Screen.h>
++#include <Entry.h>
++#include <Path.h>
++#include <Roster.h>
++#include <cstdio>
++#include <ctime>
++#include <algorithm>
++#include <cstdlib>
++namespace clipper {
++static BBitmap* Decode(const BMessage& data) {
++    BMessage archive;
++    if (data.FindMessage("image/bitmap", &archive) == B_OK) {
++        auto bitmap = new BBitmap(&archive);
++        if (bitmap->InitCheck() == B_OK) return bitmap;
++        delete bitmap;
++    }
++    char* name; type_code type; int32 count;
++    for (int32 i=0; data.GetInfo(B_ANY_TYPE, i, &name, &type, &count)==B_OK; ++i) {
++        if (strncmp(name, "image/", 6) != 0) continue;
++        const void* bytes; ssize_t length;
++        if (data.FindData(name, type, &bytes, &length) != B_OK) continue;
++        BMemoryIO stream(bytes, length);
++        if (auto bitmap = BTranslationUtils::GetBitmap(&stream)) return bitmap;
++    }
++    return nullptr;
++}
++class ImageView : public BView {
++public:
++    ImageView() : BView("image preview", B_WILL_DRAW) {
++        SetViewUIColor(B_DOCUMENT_BACKGROUND_COLOR); SetExplicitMinSize(BSize(80, 145));
++    }
++    ~ImageView() override { delete bitmap; }
++    void Set(BBitmap* value) { delete bitmap; bitmap = value; Invalidate(); }
++    void Draw(BRect) override {
++        if (!bitmap) {
++            SetHighUIColor(B_DOCUMENT_TEXT_COLOR); DrawString("Image preview", BPoint(12, 25)); return;
++        }
++        BRect source = bitmap->Bounds(); BRect target = Bounds().InsetByCopy(10, 10);
++        if (!target.IsValid()) return;
++        float scale = std::min((target.Width()+1) / (source.Width()+1),
++            (target.Height()+1) / (source.Height()+1));
++        float w = (source.Width()+1) * scale, h = (source.Height()+1) * scale;
++        BRect dest(target.left + (target.Width()+1-w)/2, target.top + (target.Height()+1-h)/2, 0, 0);
++        dest.right = dest.left+w-1; dest.bottom = dest.top+h-1;
++        SetDrawingMode(B_OP_ALPHA); SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
++        DrawBitmap(bitmap, source, dest, B_FILTER_BITMAP_BILINEAR); SetDrawingMode(B_OP_COPY);
++    }
++private: BBitmap* bitmap = nullptr;
++};
++class ClipItem : public BListItem {
++public:
++    ClipItem(const Clip& c) : id(c.id), pinned(c.pinned), title(c.text), subtitle(c.source) {
++        title.ReplaceAll("\r", " "); title.ReplaceAll("\n", "  "); title.ReplaceAll("\t", " ");
++        if (title.Length() > 600) title.Truncate(600);
++        time_t stamp = c.time / 1000000; tm local; localtime_r(&stamp, &local);
++        char date[80]; strftime(date, sizeof(date), "%b %d, %H:%M", &local);
++        subtitle << "  ·  " << c.kind << "  ·  " << date;
++        if (c.pinned) subtitle.Prepend("Pinned  ·  ");
++        if (c.kind.FindFirst("Image") == 0) {
++            BBitmap* original = Decode(c.data);
++            if (original) {
++                // Cache small thumbnails so search doesn't retain full-size bitmaps.
++                thumbnail = new BBitmap(BRect(0,0,47,47), B_RGBA32, true);
++                if (thumbnail->InitCheck() == B_OK && thumbnail->Lock()) {
++                    auto canvas = new BView(thumbnail->Bounds(), "thumb", B_FOLLOW_NONE, B_WILL_DRAW);
++                    thumbnail->AddChild(canvas); canvas->SetHighColor(240,240,240); canvas->FillRect(canvas->Bounds());
++                    BRect b = original->Bounds(); float s = std::min(46/(b.Width()+1),46/(b.Height()+1));
++                    float w=(b.Width()+1)*s,h=(b.Height()+1)*s;
++                    canvas->SetDrawingMode(B_OP_ALPHA); canvas->SetBlendingMode(B_PIXEL_ALPHA,B_ALPHA_OVERLAY);
++                    canvas->DrawBitmap(original,b,BRect((48-w)/2,(48-h)/2,(48+w)/2-1,(48+h)/2-1),B_FILTER_BITMAP_BILINEAR);
++                    canvas->Sync(); thumbnail->RemoveChild(canvas); delete canvas; thumbnail->Unlock();
++                } else { delete thumbnail; thumbnail=nullptr; }
++                delete original;
++            }
++        }
++    }
++    ~ClipItem() override { delete thumbnail; }
++    void Update(BView* view, const BFont* font) override {
++        BListItem::Update(view,font); font_height h; font->GetHeight(&h);
++        SetHeight(std::max(64.0f, 2*(h.ascent+h.descent+h.leading)+18));
++    }
++    void DrawItem(BView* owner, BRect frame, bool) override {
++        owner->SetHighUIColor(IsSelected()?B_LIST_SELECTED_BACKGROUND_COLOR:B_LIST_BACKGROUND_COLOR);
++        owner->FillRect(frame);
++        owner->SetHighUIColor(IsSelected()?B_LIST_SELECTED_ITEM_TEXT_COLOR:B_LIST_ITEM_TEXT_COLOR);
++        float x=frame.left+12;
++        if (thumbnail) {
++            owner->SetDrawingMode(B_OP_ALPHA); owner->SetBlendingMode(B_PIXEL_ALPHA,B_ALPHA_OVERLAY);
++            owner->DrawBitmap(thumbnail,BPoint(x,frame.top+8)); owner->SetDrawingMode(B_OP_COPY); x+=60;
++        }
++        BString label(title); owner->TruncateString(&label,B_TRUNCATE_END,frame.right-x-12);
++        font_height h; owner->GetFontHeight(&h);
++        owner->DrawString(label.String(),BPoint(x,frame.top+10+h.ascent));
++        BFont small; owner->GetFont(&small); small.SetSize(small.Size()*0.84f); owner->SetFont(&small);
++        label=subtitle; owner->TruncateString(&label,B_TRUNCATE_END,frame.right-x-12);
++        owner->DrawString(label.String(),BPoint(x,frame.top+14+2*h.ascent+h.descent));
++        owner->SetFont(be_plain_font);
++        owner->SetHighUIColor(B_PANEL_BACKGROUND_COLOR); owner->StrokeLine(frame.LeftBottom(),frame.RightBottom());
++    }
++    int64 id; bool pinned;
++private: BString title,subtitle; BBitmap* thumbnail = nullptr;
++};
++HistoryWindow::HistoryWindow(bool popup) : BWindow(BRect(160,100,720,770),
++    popup ? "Clipper popup" : "Clipper", popup ? B_BORDERED_WINDOW_LOOK : B_TITLED_WINDOW_LOOK,
++    B_NORMAL_WINDOW_FEEL, B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE
++        | (popup ? B_NOT_MOVABLE | B_NOT_RESIZABLE | B_NOT_MINIMIZABLE | B_NOT_CLOSABLE : 0)),
++    popup(popup) {
++    search = new BTextControl("search", "Search:", "", new BMessage(kSearch));
++    search->SetModificationMessage(new BMessage(kSearch)); search->TextView()->SetExplicitMinSize(BSize(250, B_SIZE_UNSET));
++    search->TextView()->SetToolTip("Search clipboard text, type, or source. Fuzzy matching is supported.");
++    auto heading=new BStringView("heading","Clipboard history"); heading->SetFont(be_bold_font);
++    list = new BListView("clips", B_SINGLE_SELECTION_LIST); list->SetSelectionMessage(new BMessage(kSelected));
++    list->SetInvocationMessage(new BMessage(popup ? kForcePaste : kChoose)); list->SetExplicitMinSize(popup ? BSize(250,100) : BSize(440,280));
++    auto scroll=new BScrollView("history",list,0,false,true,B_FANCY_BORDER);
++    paste=new BButton("paste","Paste",new BMessage(kForcePaste));
++    copy=new BButton("copy","Copy",new BMessage(kCopyOnly));
++    status=new BStringView("status","Copy something to get started.");
++    status->SetTruncation(B_TRUNCATE_END); status->SetExplicitMinSize(BSize(popup ? 100 : 200,B_SIZE_UNSET));
++    status->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,B_SIZE_UNSET));
++    if (popup) {
++        auto help = new BStringView("help", "Esc to dismiss");
++        BLayoutBuilder::Group<>(this,B_VERTICAL,8).SetInsets(12)
++            .AddGroup(B_HORIZONTAL).Add(heading).AddGlue().Add(help).End()
++            .Add(search).Add(scroll)
++            .AddGroup(B_HORIZONTAL,8).Add(status).AddGlue().Add(copy).Add(paste).End();
++        // The popup is opened by the paste shortcut, so Enter and double-click
++        // always paste, like the Paste button. Full history honors the
++        // paste-on-selection preference. Do not redirect search Enter to a default.
++        return;
++    }
++    auto help = new BStringView("help", "Tap Alt+V to paste · hold Alt+V for history");
++    text = new BTextView("text preview"); text->MakeEditable(false); text->SetWordWrap(true);
++    text->SetViewUIColor(B_DOCUMENT_BACKGROUND_COLOR); text->SetHighUIColor(B_DOCUMENT_TEXT_COLOR);
++    auto preview = new BScrollView("preview",text,0,false,true,B_FANCY_BORDER);
++    preview->SetExplicitMinSize(BSize(100,120)); preview->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,160));
++    image = new ImageView();
++    auto deck = new BView("preview deck", 0); previewLayout = new BCardLayout(); deck->SetLayout(previewLayout);
++    previewLayout->AddView(preview); previewLayout->AddView(image);
++    deck->SetExplicitMinSize(BSize(100,145)); deck->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,160));
++    pin=new BButton("pin","Pin",new BMessage(kPin));
++    remove=new BButton("delete","Delete",new BMessage(kDelete));
++    auto clear=new BButton("clear","Clear…",new BMessage(kClear));
++    auto settings=new BButton("settings","Settings…",new BMessage(kSettings));
++    pause=new BButton("pause","Pause recording",new BMessage(kPause));
++    BLayoutBuilder::Group<>(this,B_VERTICAL,10).SetInsets(16)
++        .AddGroup(B_HORIZONTAL).Add(heading).AddGlue().Add(settings).End()
++        .Add(help).Add(search).Add(scroll)
++        .Add(deck)
++        .AddGroup(B_HORIZONTAL,8).Add(paste).Add(copy).Add(pin).Add(remove).AddGlue().Add(clear).End()
++        .AddGroup(B_HORIZONTAL,8).Add(status).AddGlue().Add(pause).End();
++    SetDefaultButton(paste); CenterOnScreen();
++}
++void HistoryWindow::Dismiss() {
++    if (popup) GetLayout()->Owner()->SetEventMask(0);
++    // BWindow counts Hide/Show calls. Repeated dismissal of this popup must
++    // not require multiple history shortcuts to make it visible again.
++    if (!IsHidden()) Hide();
++}
++bool HistoryWindow::QuitRequested() { Dismiss(); return false; }
++void HistoryWindow::WindowActivated(bool active) {
++    BWindow::WindowActivated(active);
++    if (popup && !active) Dismiss();
++}
++void HistoryWindow::WorkspaceActivated(int32 workspace, bool active) {
++    BWindow::WorkspaceActivated(workspace, active);
++    if (popup && !active) Dismiss();
++}
++void HistoryWindow::Open() {
++    BPoint cursor; uint32 buttons;
++    search->GetMouse(&cursor, &buttons, false);
++    OpenAt(search->ConvertToScreen(cursor));
++}
++void HistoryWindow::OpenAt(BPoint cursor) {
++    search->SetText(""); Rebuild();
++    if(!clips.empty()) for(int32 i=0;i<list->CountItems();++i) {
++        auto item=static_cast<ClipItem*>(list->ItemAt(i));
++        if(item->id==clips.front().id) { list->Select(i); break; }
++    }
++    if (popup) {
++        SetWorkspaces(1UL << current_workspace());
++        BRect screen = PopupScreenFrame(cursor);
++        float scale = be_plain_font->Size() / 12.0f;
++        BSize minimum = GetLayout()->MinSize();
++        BRect frame = PopupFrame(cursor, BSize(std::max(480 * scale, minimum.Width()),
++            std::max(420 * scale, minimum.Height())), screen);
++        ResizeTo(frame.Width(), frame.Height());
++        MoveTo(frame.LeftTop());
++        // Observe outside clicks without grabbing the pointer or consuming the
++        // click meant for the destination app (including non-activating views).
++        GetLayout()->Owner()->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
++    }
++    if (IsHidden()) Show();
++    Layout(true);
++    list->ScrollTo(0, 0);
++    list->ScrollToSelection();
++    Activate(true); search->MakeFocus(true);
++}
++void HistoryWindow::Update(const History& history, bool paused, const char* notice) {
++    clips=history.clips;
++    if (pause) pause->SetLabel(paused ? "Resume recording" : "Pause recording");
++    BString line; line.SetToFormat("%zu clips%s",clips.size(),paused?" · paused":"");
++    if (notice && *notice) { line << " · " << notice; }
++    statusText = line;
++    status->SetText(line); status->SetToolTip(line.String());
++    if(!IsHidden()) Rebuild();
++}
++void HistoryWindow::Rebuild() {
++    int64 selected=0; if (auto item=dynamic_cast<ClipItem*>(list->ItemAt(list->CurrentSelection()))) selected=item->id;
++    while (auto item=list->RemoveItem(int32(0))) delete item;
++    BString query(search->Text());
++    int32 index=-1;
++    for (int group=0; group<2; ++group) for (const auto& clip:clips) {
++        if (clip.pinned != (group==0)) continue;
++        BString haystack(clip.text); haystack << " " << clip.source << " " << clip.kind;
++        if (!Matches(haystack,query)) continue;
++        if (clip.id==selected) index=list->CountItems();
++        list->AddItem(new ClipItem(clip));
++    }
++    if (list->CountItems()>0) list->Select(index>=0?index:0);
++    Selection();
++}
++void HistoryWindow::Selection() {
++    auto item=dynamic_cast<ClipItem*>(list->ItemAt(list->CurrentSelection()));
++    paste->SetEnabled(item); copy->SetEnabled(item);
++    if (popup) {
++        status->SetText(item ? statusText.String() : clips.empty()
++            ? "Copy something to get started." : "No matching clips.");
++        return;
++    }
++    pin->SetEnabled(item); remove->SetEnabled(item);
++    pin->SetLabel(item && item->pinned?"Unpin":"Pin");
++    const Clip* clip=nullptr; if (item) for (const auto& c:clips) if(c.id==item->id) { clip=&c; break; }
++    BBitmap* bitmap=clip && clip->kind.FindFirst("Image")==0?Decode(clip->data):nullptr;
++    image->Set(bitmap);
++    previewLayout->SetVisibleItem(bitmap ? 1 : 0);
++    text->SetText(clip ? clip->text.String() : clips.empty()
++        ? "Copy text or an image in any app to start your history."
++        : "No matching clips. Try a different search.");
++}
++void HistoryWindow::Send(uint32 what) {
++    auto item=dynamic_cast<ClipItem*>(list->ItemAt(list->CurrentSelection())); if (!item) return;
++    BMessage message(what); message.AddInt64("id",item->id); be_app_messenger.SendMessage(&message);
++}
++void HistoryWindow::MessageReceived(BMessage* msg) {
++    switch(msg->what) {
++        case kSearch: Rebuild(); break;
++        case kSelected: Selection(); break;
++        case kChoose: case kForcePaste: case kCopyOnly: case kPin: case kDelete: Send(msg->what); break;
++        case kClear: {
++            auto alert=new BAlert("Clear history","Clear clipboard history? Pinned clips can be kept.","Cancel","Keep pinned","Clear all",B_WIDTH_AS_USUAL,B_WARNING_ALERT);
++            int32 choice=alert->Go(); if(choice==0) break;
++            BMessage request(kClear); request.AddBool("all",choice==2); be_app_messenger.SendMessage(&request); break;
++        }
++        case kPause: case kSettings: be_app_messenger.SendMessage(msg); break;
++        default: BWindow::MessageReceived(msg);
++    }
++}
++void HistoryWindow::DispatchMessage(BMessage* msg, BHandler* target) {
++    if (popup && msg->what==B_MOUSE_DOWN) {
++        BPoint where;
++        if (msg->FindPoint("screen_where", &where)==B_OK && !Frame().Contains(where)) {
++            Dismiss(); return;
++        }
++    }
++    if(msg->what==B_KEY_DOWN) {
++        const char* bytes=msg->GetString("bytes","");
++        if(bytes[0]==B_ESCAPE) { Dismiss(); return; }
++        bool navigating = target==list || target==search || target==search->TextView();
++        if(navigating && bytes[0]==B_ENTER) { Send(list->InvocationCommand()); return; }
++        if(navigating && (bytes[0]==B_UP_ARROW || bytes[0]==B_DOWN_ARROW)) {
++            int32 count=list->CountItems(); if(count>0) {
++                int32 selected=list->CurrentSelection()+(bytes[0]==B_DOWN_ARROW?1:-1);
++                list->Select(std::max(int32(0),std::min(count-1,selected))); list->ScrollToSelection();
++            } return;
++        }
++        if(target==list && bytes[0]==B_DELETE) { Send(kDelete); return; }
++        if(target==list && static_cast<unsigned char>(bytes[0])>=32
++            && !(msg->GetInt32("modifiers",0)&(B_COMMAND_KEY|B_CONTROL_KEY))) {
++            search->MakeFocus(true); search->TextView()->Insert(bytes); Rebuild(); return;
++        }
++    }
++    BWindow::DispatchMessage(msg,target);
++}
++SettingsWindow::SettingsWindow(int32 cap,bool remember,bool autoValue):BWindow(BRect(0,0,430,220),"Clipper settings",B_TITLED_WINDOW,
++    B_ASYNCHRONOUS_CONTROLS|B_AUTO_UPDATE_SIZE_LIMITS|B_NOT_RESIZABLE|B_NOT_ZOOMABLE|B_CLOSE_ON_ESCAPE) {
++    char number[16]; snprintf(number,sizeof(number),"%d",cap);
++    limit=new BTextControl("limit","History limit (10–1000):",number,nullptr);
++    persist=new BCheckBox("persist","Remember history between restarts",nullptr); persist->SetValue(remember);
++    autoPaste=new BCheckBox("auto","Paste into the previous app when choosing from full history",nullptr); autoPaste->SetValue(autoValue);
++    startup=new BCheckBox("startup","Start Clipper when the computer starts",nullptr);
++    startup->SetValue(StartupEnabled());
++    auto info=new BStringView("info","Images and text are saved locally, up to 128 MiB.");
++    auto save=new BButton("save","Save",new BMessage(kSaveSettings));
++    auto cancel=new BButton("cancel","Cancel",new BMessage(B_QUIT_REQUESTED));
++    BLayoutBuilder::Group<>(this,B_VERTICAL,12).SetInsets(18).Add(startup).Add(limit).Add(persist).Add(autoPaste).Add(info)
++        .AddGroup(B_HORIZONTAL).AddGlue().Add(cancel).Add(save).End(); SetDefaultButton(save); CenterOnScreen();
++    limit->MakeFocus(true); limit->TextView()->SelectAll();
++}
++void SettingsWindow::MessageReceived(BMessage* msg) {
++    if(msg->what!=kSaveSettings) { BWindow::MessageReceived(msg); return; }
++    char* end; long cap=strtol(limit->Text(),&end,10);
++    if(*end || cap<10 || cap>1000) { (new BAlert("limit","Enter a history limit from 10 to 1000.","OK"))->Go(); return; }
++    app_info app; BPath executable;
++    status_t result=be_app->GetAppInfo(&app);
++    if(result==B_OK) result=BEntry(&app.ref).GetPath(&executable);
++    if(result==B_OK) result=SetStartupEnabled(startup->Value()==B_CONTROL_ON,executable.Path());
++    if(result!=B_OK) {
++        BString error("Could not update login startup: "); error<<strerror(result);
++        (new BAlert("startup",error.String(),"OK",nullptr,nullptr,B_WIDTH_AS_USUAL,B_WARNING_ALERT))->Go();
++        return;
++    }
++    BMessage settings(kSaveSettings); settings.AddInt32("limit",cap); settings.AddBool("persist",persist->Value());
++    settings.AddBool("auto_paste",autoPaste->Value()); be_app_messenger.SendMessage(&settings); PostMessage(B_QUIT_REQUESTED);
++}
++}
+diff --git a/src/apps/clipper/HistoryWindow.h b/src/apps/clipper/HistoryWindow.h
+new file mode 100644
+index 00000000..d9ea44ed
+--- /dev/null
++++ b/src/apps/clipper/HistoryWindow.h
+@@ -0,0 +1,38 @@
++#pragma once
++#include <Window.h>
++#include <Messenger.h>
++#include "History.h"
++class BCardLayout; class BListView; class BTextControl; class BStringView; class BTextView; class BButton; class BCheckBox;
++namespace clipper {
++class ImageView;
++class HistoryWindow : public BWindow {
++public:
++    explicit HistoryWindow(bool popup = false);
++    void Update(const History& history, bool paused, const char* notice = "");
++    void Open();
++    void OpenAt(BPoint cursor);
++    void Dismiss();
++    bool QuitRequested() override;
++    void WindowActivated(bool active) override;
++    void WorkspaceActivated(int32 workspace, bool active) override;
++    void MessageReceived(BMessage* msg) override;
++    void DispatchMessage(BMessage* msg, BHandler* target) override;
++private:
++    void Rebuild();
++    void Selection();
++    void Send(uint32 what);
++    const bool popup;
++    BString statusText;
++    std::vector<Clip> clips;
++    BTextControl* search; BListView* list; BStringView* status;
++    BTextView* text = nullptr; ImageView* image = nullptr; BCardLayout* previewLayout = nullptr;
++    BButton* pin = nullptr; BButton* paste; BButton* copy; BButton* remove = nullptr; BButton* pause = nullptr;
++};
++class SettingsWindow : public BWindow {
++public:
++    SettingsWindow(int32 limit, bool persist, bool autoPaste);
++    void MessageReceived(BMessage* msg) override;
++private:
++    BTextControl* limit; BCheckBox* persist; BCheckBox* autoPaste; BCheckBox* startup;
++};
++}
+diff --git a/src/apps/clipper/Jamfile b/src/apps/clipper/Jamfile
+new file mode 100644
+index 00000000..b2151348
+--- /dev/null
++++ b/src/apps/clipper/Jamfile
+@@ -0,0 +1,19 @@
++SubDir HAIKU_TOP src apps clipper ;
++
++# Clipper, clipboard history, from air/OS (https://github.com/airos-works/
++# clipper, 1b55065, MIT: LICENSE). Its input_server add-ons are in
++# src/add-ons/input_server/filters/clipper and devices/clipper_paste.
++
++UsePrivateHeaders interface ;
++SubDirC++Flags -std=gnu++17 -Wno-multichar ;
++
++Application Clipper :
++	App.cpp
++	DeskbarView.cpp
++	History.cpp
++	HistoryWindow.cpp
++	PopupPlacement.cpp
++	Startup.cpp
++	: be tracker translation [ TargetLibstdc++ ]
++	: Clipper.rdef
++;
+diff --git a/src/apps/clipper/LICENSE b/src/apps/clipper/LICENSE
+new file mode 100644
+index 00000000..721a7ea3
+--- /dev/null
++++ b/src/apps/clipper/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 air/OS contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/src/apps/clipper/PopupPlacement.cpp b/src/apps/clipper/PopupPlacement.cpp
+new file mode 100644
+index 00000000..ebccdf1f
+--- /dev/null
++++ b/src/apps/clipper/PopupPlacement.cpp
+@@ -0,0 +1,41 @@
++#include "PopupPlacement.h"
++#include <Screen.h>
++#include <algorithm>
++
++namespace BPrivate {
++// air/OS exposes physical monitor bounds separately from BScreen's combined
++// desktop. A weak reference keeps the same binary usable on standard Haiku.
++status_t get_display_frame(BRect frame, bool forZoom, BRect& displayFrame)
++    __attribute__((weak));
++}
++
++namespace clipper {
++BRect PopupScreenFrame(BPoint cursor) {
++    BRect frame;
++    if (BPrivate::get_display_frame != nullptr
++        && BPrivate::get_display_frame(BRect(cursor, cursor), false, frame) == B_OK
++        && frame.IsValid()) return frame;
++
++    BScreen screen;
++    frame = screen.Frame();
++    if (screen.IsValid()) do {
++        if (screen.Frame().Contains(cursor)) return screen.Frame();
++    } while (screen.SetToNext() == B_OK);
++    return frame;
++}
++
++BRect PopupFrame(BPoint cursor, BSize size, BRect screen) {
++    // Leave room for the thin window border, and flip above/left of the cursor
++    // at a monitor edge. Clamp against this monitor, including negative origins.
++    BRect available = screen.InsetByCopy(8, 8);
++    if (!available.IsValid()) available = screen;
++    float width = std::min(size.Width(), available.Width());
++    float height = std::min(size.Height(), available.Height());
++    float x = cursor.x + 8, y = cursor.y + 8;
++    if (x + width > available.right) x = cursor.x - width - 8;
++    if (y + height > available.bottom) y = cursor.y - height - 8;
++    x = std::max(available.left, std::min(x, available.right - width));
++    y = std::max(available.top, std::min(y, available.bottom - height));
++    return BRect(x, y, x + width, y + height);
++}
++}
+diff --git a/src/apps/clipper/PopupPlacement.h b/src/apps/clipper/PopupPlacement.h
+new file mode 100644
+index 00000000..8bc39611
+--- /dev/null
++++ b/src/apps/clipper/PopupPlacement.h
+@@ -0,0 +1,8 @@
++#pragma once
++#include <Rect.h>
++#include <Size.h>
++
++namespace clipper {
++BRect PopupScreenFrame(BPoint cursor);
++BRect PopupFrame(BPoint cursor, BSize size, BRect screen);
++}
+diff --git a/src/apps/clipper/Protocol.h b/src/apps/clipper/Protocol.h
+new file mode 100644
+index 00000000..8b89d41d
+--- /dev/null
++++ b/src/apps/clipper/Protocol.h
+@@ -0,0 +1,13 @@
++#pragma once
++#include <SupportDefs.h>
++namespace clipper {
++constexpr const char* kSignature = "application/x-vnd.airOS-Clipper";
++constexpr const char* kDevice = "Clipper paste bridge";
++constexpr uint32 kShow = 'clSH', kChanged = 'clCH', kChoose = 'clPS', kPin = 'clPN',
++    kDelete = 'clDL', kClear = 'clCL', kPause = 'clPA', kSettings = 'clST',
++    kSave = 'clSV', kPaste = 'clIN', kHide = 'clHD', kSearch = 'clSE', kSelected = 'clSL',
++    kForcePaste = 'clFP', kCopyOnly = 'clCO', kSaveSettings = 'clSS', kPasteReady = 'clPR',
++    kShowPopup = 'clSP';
++constexpr ssize_t kMaxEntryBytes = 32 * 1024 * 1024;
++constexpr ssize_t kMaxHistoryBytes = 128 * 1024 * 1024;
++}
+diff --git a/src/apps/clipper/Startup.cpp b/src/apps/clipper/Startup.cpp
+new file mode 100644
+index 00000000..35bf57ff
+--- /dev/null
++++ b/src/apps/clipper/Startup.cpp
+@@ -0,0 +1,64 @@
++#include "Startup.h"
++#include <Directory.h>
++#include <FindDirectory.h>
++#include <Path.h>
++#include <String.h>
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace clipper {
++static status_t LaunchPath(BPath& path, const char* directory) {
++    if (directory) return path.SetTo(directory);
++    status_t result = find_directory(B_USER_SETTINGS_DIRECTORY, &path);
++    return result == B_OK ? path.Append("boot/launch") : result;
++}
++
++bool StartupEnabled(const char* launchDirectory) {
++    BPath path;
++    if (LaunchPath(path, launchDirectory) != B_OK || path.Append("Clipper") != B_OK)
++        return false;
++    struct stat info;
++    return lstat(path.Path(), &info) == 0 && S_ISLNK(info.st_mode);
++}
++
++status_t SetStartupEnabled(bool enabled, const char* executable, const char* launchDirectory) {
++    BPath directory;
++    status_t result = LaunchPath(directory, launchDirectory);
++    if (result != B_OK) return result;
++    BPath link(directory.Path(), "Clipper");
++    if (link.InitCheck() != B_OK) return link.InitCheck();
++    struct stat info;
++    bool exists = lstat(link.Path(), &info) == 0;
++    if (!exists && errno != ENOENT) return errno;
++    // Never overwrite or delete a user's regular file or directory.
++    if (exists && !S_ISLNK(info.st_mode)) return B_FILE_EXISTS;
++    if (!enabled) return !exists || unlink(link.Path()) == 0 ? B_OK : errno;
++    if (!executable || executable[0] != '/') return B_BAD_VALUE;
++    if (access(executable, X_OK) != 0) return errno;
++    if (exists) {
++        char target[B_PATH_NAME_LENGTH];
++        ssize_t size = readlink(link.Path(), target, sizeof(target) - 1);
++        if (size < 0) return errno;
++        target[size] = '\0';
++        if (BString(target) == executable) return B_OK;
++    }
++    result = create_directory(directory.Path(), 0755);
++    if (result != B_OK) return result;
++    // Stage beside launch/, so startup never sees a partially written entry.
++    BPath parent;
++    if ((result = directory.GetParent(&parent)) != B_OK) return result;
++    BString temporary(parent.Path()); temporary << "/.clipper-startup-XXXXXX";
++    char* tempDirectory = mkdtemp(temporary.LockBuffer(temporary.Length()));
++    temporary.UnlockBuffer();
++    if (!tempDirectory) return errno;
++    BPath staged(temporary.String(), "Clipper");
++    if (symlink(executable, staged.Path()) != 0) result = errno;
++    else if (rename(staged.Path(), link.Path()) != 0) result = errno;
++    unlink(staged.Path());
++    rmdir(temporary.String());
++    return result;
++}
++}
+diff --git a/src/apps/clipper/Startup.h b/src/apps/clipper/Startup.h
+new file mode 100644
+index 00000000..f1d7b8a2
+--- /dev/null
++++ b/src/apps/clipper/Startup.h
+@@ -0,0 +1,10 @@
++#pragma once
++#include <SupportDefs.h>
++
++namespace clipper {
++// The login link is the preference, including links made by older installers.
++// A directory override lets tests exercise this without changing login startup.
++bool StartupEnabled(const char* launchDirectory = nullptr);
++status_t SetStartupEnabled(bool enabled, const char* executable,
++    const char* launchDirectory = nullptr);
++}
+diff --git a/src/apps/clipper/clipper.hvif b/src/apps/clipper/clipper.hvif
+new file mode 100644
+index 0000000000000000000000000000000000000000..2098688646a95f600a59bee9f6cd880fecdcb58f
+GIT binary patch
+literal 977
+zcmZ{fT}TvB6oBuYS=V(GDkCKy!ZN7TB{Lt2^=C_k+;tTnEH<Osq_PM@(ucqY4XkWg
+zkfbPFMH0atd{JiR-r3ndXUAD1kb04nU?1|Y3?dL&BBpz1m)>?b-}%nD_i(t=-Ffd$
+z9s}~(>PbMp0RTwh7y(W@=`Mu9NgV(Nn3?LEpr#lEivcN`CP7mIfZmyT-FCZ=Jydu&
+z!-ViPq2C&RpW$|EC!q_P%Jz@G$uOb+{iP??zp&jyFEUId|NPY7&CRoqU-{|8xd=EP
+z0XPCk(NqC0?FT^Df9q3ob8P>}%RJ6h*5-6ych|O=ExL}ad?V`Ok5I?j#X*W%B+j&A
+zYb)xaSsS7ecf{J`Q)*HC12wiT-ld?fMSFQHP_7QpEOgS~C+J?}5e|rc{yViYj9iph
+z3+i>@qzhNk9B-qsRG<tmJ&d(1y{1MU?JPy~Yk8&Wv(m+8n#I#Jg!{&O*YPeM!yA}b
+z84qk4YzB6n@>8c=L$lUngrtmXYs#j!O^w&pZG$m&wL*1NsG~GXH;gDS-n$`nAiva%
+zh!-Ygm%*0Yp_IrwgsGIZ9;L)UTA0w*7Pho)YP6wl8~D{#<WU`j(Uc_>c?|k3Ol9zG
+zeJxR>v%Zl?vDP}xCOzyETf#o!dDw>z+R&9y7!AuRIv&_N71$Fy0(<-?8}E}<{%R=9
+zhsk_sRy-P-6+RO8*+g%sL7WcS#U6P@P~;V{kht3>xPx|~F4Q1AqJJhWizg(vxQ{x*
+zqjpNP3_XZ?@#Ux&B~lL5MZE?>gb)0PmdOmYv@8V;+|o2oVi_l;%9O>=IB9Ur!c?8P
+zD1FQ400e-85CV>Ya6c@3a?HfBkfAM;ZcUH{Toz<WJ4kNL&_r8Py3K}J>A7rZ{$FLM
+cD+{#HRhD#{19Je!L5`kr>9bszODeMYAEVf>i~s-t
+
+literal 0
+HcmV?d00001
+

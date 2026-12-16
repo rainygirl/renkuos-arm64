@@ -105,11 +105,36 @@ jobs:
           E2E_DIR: ${{ runner.temp }}/e2e
           E2E_REQUIRE: "1"
         run: tests/desktop-e2e.sh out/renku-arm64-live.iso
-      - name: Under a SPICE client, as in UTM (vm_agent)
+      - name: Under a SPICE client, as in UTM (vm_agent), and an SMB share (smbfs)
         if: always()
         env:
           VM_AGENT_DIR: ${{ runner.temp }}/vm-agent
-        run: tests/vm-agent.sh out/renku-arm64-live.iso
+        run: |
+          # a Samba server on 127.0.0.1:4450, the guest's 10.0.2.2:4450
+          sudo apt-get install -y -q samba >/dev/null
+          # (the package's own smbd holds the pid file this one would take)
+          sudo systemctl stop smbd nmbd 2>/dev/null || true
+          export SMB_PORT=4450 SMB_SHARE=renku SMB_USER=renkusmb SMB_PASS=renku-smb-test
+          export SMB_DIR="$RUNNER_TEMP/smb-share"
+          mkdir -p "$SMB_DIR"
+          sudo useradd -M -s /usr/sbin/nologin "$SMB_USER" 2>/dev/null || true
+          printf '%s\n%s\n' "$SMB_PASS" "$SMB_PASS" | sudo smbpasswd -s -a "$SMB_USER"
+          cat > "$RUNNER_TEMP/smb.conf" <<CONF
+          [global]
+            smb ports = $SMB_PORT
+            interfaces = lo
+            bind interfaces only = yes
+            server min protocol = SMB2_10
+            map to guest = never
+            disable netbios = yes
+          [$SMB_SHARE]
+            path = $SMB_DIR
+            read only = no
+            valid users = $SMB_USER
+            force user = $(id -un)
+          CONF
+          sudo smbd -D -s "$RUNNER_TEMP/smb.conf"
+          tests/vm-agent.sh out/renku-arm64-live.iso
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0086
+### Beyond audio: 0005-0089
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -150,6 +150,9 @@ in the image rather than worked around in it:
 | `0084-tracker-promised-files` | From air/OS (haiku#241, MIT): Tracker takes file promises (`B_PROMISED_FILES_PASTE`, PromisedFiles.h) -- files that exist only once asked for, as a SPICE client's drop gives them. |
 | `0085-vm-agent` | From air/OS (haiku#241, MIT): `vm_agent`, a system server speaking SPICE's agent protocol over `com.redhat.spice.0` (UTM, virt-manager, any SPICE client): the clipboard both ways (text, images, files), the screen size following the window, files dropped on the window put on the Desktop. With no such port (the launcher's own setup) it quits within seconds and renku_clipboard (0065) does the work. `vm_cliptool` is its test tool. |
 | `0086-shared-folder-over-webdav` | This port's own: vm_agent also bridges `org.spice-space.webdav.0` (UTM's "SPICE WebDAV" shared directory) to renku_macfs's line protocol on 127.0.0.1:2284 -- PROPFIND, ranged GET, whole-file PUT after a second idle, MKCOL, DELETE, MOVE, changes polled every 2 s -- and mounts it as /Mac (renku-mac-folder), so a shared directory is the same /Mac the launcher's share is. renku_macfs tries the bridge before 10.0.2.100. |
+| `0087-airos-kernel-fixes` | From air/OS (MIT): the arm64 timer tick installed with `B_NO_LOCK_VECTOR` (every CPU's tick took one spinlock; on QEMU/HVF a sound player started and stopped in a loop panicked with "Failed to acquire spinlock"), virtio_net's header size for VirtIO 1 devices (#257), and three packagefs fixes: `fstat()` of a file a package change replaced (#262, next to 0036), a removed or updated package's memory freed again (#263), `last_modified` queries (#261). |
+| `0088-network-shares-smbfs` | From air/OS (MIT; libsmb2 LGPL-2.1): SMB2/SMB3 shares. `smbfs` (a userlandfs add-on, in userland_fs.hpkg next to renku_macfs) on libsmb2 6.2, mount_server keeping shares and mounting them at boot, and a "Network shares" page in Tracker's preferences plus the Mount menu. Passwords go in the key store. |
+| `0089-clipper-clipboard-history` | Clipper from air/OS (MIT): clipboard history in the Deskbar -- text, styled text, pictures, files, searched, pinned, pasted back where it was opened from (hold Alt+V, or Shift+Alt+V). Its Alt+V filter is changed to act only while Clipper runs (checked once a second off the input thread), so until someone starts it paste is as before. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

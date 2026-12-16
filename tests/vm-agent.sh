@@ -121,3 +121,64 @@ if [ "$status" != 0 ]; then
 	echo "      vm_agent's syslog lines:"
 	guest 'grep -i "vm_agent" /var/log/syslog | tail -n 30' 2>&1 | sed 's/^/      /' || true
 fi
+
+# --- Clipper (0089): what is copied goes in its history -----------------------
+if ! guest 'test -x /system/apps/Clipper'; then
+	echo "skip  Clipper: not in this image (from before 0089)"
+else
+	guest 'test -e /system/add-ons/input_server/filters/clipper_shortcuts && test -e /system/add-ons/input_server/devices/clipper_paste' \
+		&& pass "Clipper's input_server add-ons are there" || fail "Clipper's input_server add-ons are missing"
+	guest '(/system/apps/Clipper >/dev/null 2>&1 &) ; sleep 4' || true
+	mark="clipper-$(od -An -tx1 -N6 /dev/urandom | tr -d ' \n')"
+	guest "vm_cliptool set-text $mark" >/dev/null 2>&1 || true
+	seen=0
+	for _ in $(seq 1 10); do
+		sleep 1
+		guest "grep -aqs $mark ~/config/settings/Clipper/history" && { seen=1; break; }
+	done
+	[ "$seen" = 1 ] && pass "a copied text is in Clipper's saved history" \
+		|| fail "Clipper did not keep what was copied"
+	guest 'ps | grep -q /system/apps/Clipper' && pass "Clipper runs in the background" || fail "Clipper is not running"
+fi
+
+# --- an SMB share (0088), where the caller runs a server ----------------------
+# SMB_PORT, SMB_SHARE, SMB_USER, SMB_PASS, SMB_DIR: a Samba (or any SMB2/3)
+# server on this machine's 127.0.0.1:$SMB_PORT, the guest's 10.0.2.2, sharing
+# SMB_DIR (CI starts one, .github/workflows/build.yml).
+if [ -z "${SMB_PORT:-}" ]; then
+	echo "skip  SMB share (no SMB_PORT)"
+elif ! guest 'test -e /system/add-ons/userlandfs/smbfs'; then
+	echo "skip  SMB share: no smbfs in this image (from before 0088)"
+else
+	echo "from the Mac's side $(date)" > "$SMB_DIR/from-host.txt"
+	opts="smbfs server=10.0.2.2:$SMB_PORT share=$SMB_SHARE user=$SMB_USER password=$SMB_PASS name=TestShare"
+	if guest "mkdir -p /tmp/smb && mount -t userlandfs -p '$opts' /tmp/smb" 2>&1; then
+		pass "smbfs mounted //10.0.2.2:$SMB_PORT/$SMB_SHARE"
+		got="$(guest 'cat /tmp/smb/from-host.txt' 2>&1 || true)"
+		[ "$got" = "$(cat "$SMB_DIR/from-host.txt")" ] && pass "a file on the share read" \
+			|| fail "a file on the share read as: $got"
+		guest 'head -c 3000000 /dev/urandom > /tmp/smb-big && cp /tmp/smb-big /tmp/smb/big.bin && sync && md5sum /tmp/smb-big | cut -c1-32' \
+			> "$E2E_DIR/smb-md5" 2>&1 || true
+		sleep 2
+		want="$(cat "$E2E_DIR/smb-md5")"
+		have="$(md5sum "$SMB_DIR/big.bin" 2>/dev/null | cut -c1-32)"
+		[ -n "$want" ] && [ "$want" = "$have" ] && pass "3 MB written to the share, the same on the server" \
+			|| fail "a file written to the share: $want here, $have on the server"
+		guest 'mkdir /tmp/smb/folder && mv /tmp/smb/big.bin /tmp/smb/folder/ && ls /tmp/smb/folder' >/dev/null 2>&1 || true
+		[ -f "$SMB_DIR/folder/big.bin" ] && pass "a folder made and a file moved into it" \
+			|| fail "mkdir/mv on the share"
+		guest 'rm -r /tmp/smb/folder' >/dev/null 2>&1 || true
+		[ ! -e "$SMB_DIR/folder" ] && pass "removed from the share" || fail "rm -r on the share"
+		echo "changed on the server" > "$SMB_DIR/later.txt"
+		seen=0
+		for _ in $(seq 1 15); do
+			guest 'cat /tmp/smb/later.txt' 2>/dev/null | grep -q "changed on the server" && { seen=1; break; }
+			sleep 2
+		done
+		[ "$seen" = 1 ] && pass "a file added on the server shows up" || fail "a file added on the server never showed"
+		guest 'unmount /tmp/smb' && pass "unmounted" || fail "unmount /tmp/smb"
+	else
+		fail "mount -t userlandfs smbfs"
+		guest 'grep -i "smbfs\|userlandfs" /var/log/syslog | tail -n 20' 2>&1 | sed 's/^/      /' || true
+	fi
+fi

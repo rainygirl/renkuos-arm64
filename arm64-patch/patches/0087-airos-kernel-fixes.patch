@@ -1,0 +1,305 @@
+From: RENKU arm64
+Subject: [PATCH] Kernel fixes from air/OS: the arm64 timer tick, virtio_net, packagefs
+
+From air/OS (https://github.com/airos-works/haiku), MIT License,
+Copyright 2026 air/OS; each applied unchanged but the first, whose file
+differs here:
+
+- 3968416c85 "arm64: take each CPU's timer tick without the vector's
+  lock": the generic timer is a per-CPU interrupt, installed with no
+  flags, so every CPU's tick took the vector's one spinlock with
+  interrupts off and ran the scheduler's timer work under it; a slow
+  holder made the others spin until "Failed to acquire spinlock ... for a
+  long time" and the desktop froze. Seen by air/OS on the QEMU arm64 guest
+  under HVF (6 CPUs): a BSoundPlayer started and stopped in a loop
+  panicked within 50 rounds; with B_NO_LOCK_VECTOR, 2,000 rounds and no
+  panic. (Here arch_timer.cpp names the IRQ sTimerIrq.)
+- 25d0b572fa "virtio_net: Use the negotiated packet header size on both
+  queues" (#257): a VirtIO 1 device's header has num_buffers even without
+  mergeable buffers; legacy devices keep the 10-byte header.
+- 8d1ca6e9b5 "packagefs: fstat() of an open file works after a package
+  change replaced it" (#262): a file a package change replaced has no
+  parent; the hooks that lock the parent (0036's packagefs_read() among
+  them) failed with B_NO_INIT, and now read it without a lock, and look
+  again if the node loses its parent while they wait.
+- beae149fff "packagefs: a deactivated package's memory is freed again"
+  (#263): every package update or removal (pkgman, R AppMarket) kept the
+  old package, its nodes and its open file until the volume was unmounted.
+- 11316e58f9 "packagefs: last_modified queries find every entry again"
+  (#261): the index was declared int32 with 8-byte keys.
+---
+diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
+index d94667ed..c877c310 100644
+--- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
++++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
+@@ -221,7 +221,7 @@ virtio_net_rx_enqueue_buf(virtio_net_driver_info* info, BufInfo* buf)
+ 	entries[0] = buf->hdrEntry;
+ 	entries[1] = buf->entry;
+ 
+-	memset(buf->hdr, 0, sizeof(struct virtio_net_hdr));
++	memset(buf->hdr, 0, buf->hdrEntry.size);
+ 
+ 	// queue the rx buffer
+ 	status_t status = info->virtio->queue_request_v(info->rxQueues[0],
+@@ -319,11 +319,17 @@ virtio_net_init_device(void* _info, void** _cookie)
+ 		(void**)&info->virtio_device);
+ 	sDeviceManager->put_node(parent);
+ 
+-	info->virtio->negotiate_features(info->virtio_device,
++	status_t status = info->virtio->negotiate_features(info->virtio_device,
+ 		VIRTIO_NET_F_STATUS | VIRTIO_NET_F_MAC | VIRTIO_NET_F_MTU
+ 			| VIRTIO_NET_F_CTRL_VQ | VIRTIO_NET_F_CTRL_RX | VIRTIO_NET_F_GUEST_CSUM
+ 			/* | VIRTIO_NET_F_MQ */,
+ 		&info->features, &get_feature_name);
++	if (status != B_OK)
++		return status;
++
++	// The v1 header includes num_buffers even without mergeable buffers.
++	size_t headerSize = (info->features & VIRTIO_FEATURE_VERSION_1) != 0
++		? sizeof(virtio_net_hdr_v1) : sizeof(virtio_net_hdr);
+ 
+ 	if ((info->features & VIRTIO_NET_F_MQ) != 0
+ 			&& (info->features & VIRTIO_NET_F_CTRL_VQ) != 0
+@@ -345,7 +351,7 @@ virtio_net_init_device(void* _info, void** _cookie)
+ 	if ((info->features & VIRTIO_NET_F_CTRL_VQ) != 0)
+ 		queueCount++;
+ 	::virtio_queue virtioQueues[queueCount];
+-	status_t status = info->virtio->alloc_queues(info->virtio_device, queueCount,
++	status = info->virtio->alloc_queues(info->virtio_device, queueCount,
+ 		virtioQueues, NULL);
+ 	if (status != B_OK) {
+ 		ERROR("queue allocation failed (%s)\n", strerror(status));
+@@ -411,7 +417,7 @@ virtio_net_init_device(void* _info, void** _cookie)
+ 		if (status != B_OK)
+ 			goto err4;
+ 
+-		status = get_memory_map(buf->hdr, sizeof(struct virtio_net_hdr),
++		status = get_memory_map(buf->hdr, headerSize,
+ 			&buf->hdrEntry, 1);
+ 		if (status != B_OK)
+ 			goto err4;
+@@ -445,7 +451,7 @@ virtio_net_init_device(void* _info, void** _cookie)
+ 		if (status != B_OK)
+ 			goto err6;
+ 
+-		status = get_memory_map(buf->hdr, sizeof(struct virtio_net_hdr),
++		status = get_memory_map(buf->hdr, headerSize,
+ 			&buf->hdrEntry, 1);
+ 		if (status != B_OK)
+ 			goto err6;
+@@ -695,9 +701,10 @@ virtio_net_receive(void* cookie, net_buffer** _buffer)
+ 				break;
+ 			}
+ 
+-			if (usedLength > sizeof(virtio_net_hdr))
+-				buf->rxUsedLength = usedLength - sizeof(virtio_net_hdr);
+-			else
++			if (usedLength > buf->hdrEntry.size
++					&& usedLength - buf->hdrEntry.size <= buf->entry.size) {
++				buf->rxUsedLength = usedLength - buf->hdrEntry.size;
++			} else
+ 				buf->rxUsedLength = 0;
+ 			info->rxFullList.Add(buf);
+ 		}
+@@ -810,11 +817,10 @@ virtio_net_send(void* cookie, net_buffer* buffer)
+ 		mutex_unlock(&info->txLock);
+ 		return B_BAD_DATA;
+ 	}
+-	memset(buf->hdr, 0, sizeof(virtio_net_hdr));
++	memset(buf->hdr, 0, buf->hdrEntry.size);
+ 
+ 	physical_entry entries[2];
+ 	entries[0] = buf->hdrEntry;
+-	entries[0].size = sizeof(virtio_net_hdr);
+ 	entries[1] = buf->entry;
+ 	entries[1].size = size;
+ 
+diff --git a/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp b/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
+index 9cd64486..b3bbc660 100644
+--- a/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
++++ b/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
+@@ -22,9 +22,15 @@
+ // #pragma mark - LastModifiedIndexPrimaryKey
+ 
+ 
++/*!	The keys are 64 bit seconds on every architecture, as in BFS: the query
++	code converts a query's value to the index type and positions the index
++	with KeyLength() bytes of it, and it reads the time of a node that is not
++	in the index as a B_INT64_TYPE. With 32 bit keys, or with 64 bit keys
++	declared as B_INT32_TYPE, a query would start at a random place.
++*/
+ class LastModifiedIndexPrimaryKey {
+ public:
+-	LastModifiedIndexPrimaryKey(Node* node, time_t modified)
++	LastModifiedIndexPrimaryKey(Node* node, int64 modified)
+ 		:
+ 		node(node),
+ 		modified(modified)
+@@ -38,7 +44,7 @@ public:
+ 	{
+ 	}
+ 
+-	LastModifiedIndexPrimaryKey(time_t modified)
++	LastModifiedIndexPrimaryKey(int64 modified)
+ 		:
+ 		node(NULL),
+ 		modified(modified)
+@@ -46,7 +52,7 @@ public:
+ 	}
+ 
+ 	Node*	node;
+-	time_t	modified;
++	int64	modified;
+ };
+ 
+ 
+@@ -106,7 +112,7 @@ class LastModifiedIndex::IteratorList : public SinglyLinkedList<Iterator> {};
+ 
+ struct LastModifiedIndex::IteratorPolicy {
+ 	typedef LastModifiedIndex								Index;
+-	typedef time_t											Value;
++	typedef int64											Value;
+ 	typedef LastModifiedIndex::NodeTree						NodeTree;
+ 	typedef GenericIndexIteratorTreePolicy<IteratorPolicy>	TreePolicy;
+ 
+@@ -117,8 +123,8 @@ struct LastModifiedIndex::IteratorPolicy {
+ 
+ 	static void GetNodeValue(Node* node, void* buffer, size_t* _keyLength)
+ 	{
+-		*(time_t*)buffer = node->ModifiedTime().tv_sec;
+-		*_keyLength = sizeof(time_t);
++		*(int64*)buffer = node->ModifiedTime().tv_sec;
++		*_keyLength = sizeof(int64);
+ 	}
+ };
+ 
+@@ -158,8 +164,8 @@ LastModifiedIndex::~LastModifiedIndex()
+ status_t
+ LastModifiedIndex::Init(Volume* volume)
+ {
+-	status_t error = Index::Init(volume, "last_modified", B_INT32_TYPE, true,
+-		sizeof(time_t));
++	status_t error = Index::Init(volume, "last_modified", B_INT64_TYPE, true,
++		sizeof(int64));
+ 	if (error != B_OK)
+ 		return error;
+ 
+@@ -202,8 +208,8 @@ LastModifiedIndex::NodeChanged(Node* node, uint32 statFields,
+ 	IteratorList iterators;
+ 	iterators.TakeFrom(fIteratorsToUpdate);
+ 
+-	time_t oldLastModified = oldAttributes.ModifiedTime().tv_sec;
+-	time_t newLastModified = node->ModifiedTime().tv_sec;
++	int64 oldLastModified = oldAttributes.ModifiedTime().tv_sec;
++	int64 newLastModified = node->ModifiedTime().tv_sec;
+ 	if (newLastModified == oldLastModified)
+ 		return;
+ 
+@@ -260,11 +266,11 @@ LastModifiedIndex::InternalGetIterator()
+ AbstractIndexIterator*
+ LastModifiedIndex::InternalFind(const void* key, size_t length)
+ {
+-	if (length != sizeof(time_t))
++	if (length != sizeof(int64))
+ 		return NULL;
+ 	Iterator* iterator = new(std::nothrow) Iterator;
+ 	if (iterator != NULL) {
+-		if (!iterator->SetTo(this, *(const time_t*)key)) {
++		if (!iterator->SetTo(this, *(const int64*)key)) {
+ 			delete iterator;
+ 			iterator = NULL;
+ 		}
+diff --git a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
+index b8ab3442..2fced07a 100644
+--- a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
++++ b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
+@@ -41,18 +41,35 @@ static const uint32 kOptimalIOSize = 64 * 1024;
+ // #pragma mark - helper functions
+ 
+ 
++/*!	Read-locks what protects \a node: the node itself, if it is a directory,
++	otherwise its parent directory.
++	A file or symlink that a package change replaced or removed has no parent
++	anymore, but the VFS may still have it open. Nothing changes such a node
++	from then on (an UnpackingLeafNode keeps its final package node, a package
++	link isn't updated anymore), so it is read without a lock, like an
++	unlinked file on another file system.
++*/
+ static bool
+ lock_directory_for_node(Volume* volume, Node* node, DirectoryReadLocker& locker)
+ {
+ 	if (Directory* directory = dynamic_cast<Directory*>(node)) {
+ 		locker.SetTo(directory, false, true);
+ 		return locker.IsLocked();
+-	} else {
++	}
++
++	while (true) {
+ 		BReference<Directory> parentRef = node->GetParent();
+ 		if (!parentRef.IsSet())
+-			return false;
++			return true;
++
+ 		locker.SetTo(parentRef.Get(), false, true);
+-		return locker.IsLocked() && node->GetParentUnchecked() == locker.Get();
++		if (!locker.IsLocked())
++			return false;
++		if (node->GetParentUnchecked() == locker.Get())
++			return true;
++
++		// The node was removed while we were waiting for the lock.
++		locker.Unlock();
+ 	}
+ }
+ 
+diff --git a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp b/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
+index 45281692..259d83d7 100644
+--- a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
++++ b/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
+@@ -182,6 +182,13 @@ UnpackingDirectory::WillBeFirstPackageNode(PackageNode* packageNode) const
+ void
+ UnpackingDirectory::PrepareForRemoval()
+ {
++	// VFSUninit() won't find the package directory anymore: give back now
++	// what VFSInit() took for it, a reference to its package and an open of
++	// the package file. Otherwise the package, with all its nodes, would
++	// stay as long as the volume is mounted.
++	if (IsKnownToVFS())
++		NodeUninitVFS(fPackageDirectories.Head(), fFlags);
++
+ 	fPackageDirectories.MakeEmpty();
+ }
+ 
+diff --git a/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp b/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
+index ac0f0279..5cb540ed 100644
+--- a/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
++++ b/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
+@@ -1462,9 +1462,9 @@ Volume::_RemoveNodeAndVNode(Node* node)
+ 		parent = node->GetParentUnchecked();
+ 
+ 	// Remove the node from its parent and the volume. This makes the node
+-	// inaccessible via the get_vnode() and lookup() hooks, and (if this
+-	// is not a directory) prevents any future accesses, since regular Nodes
+-	// do not have a lock of their own.
++	// inaccessible via the get_vnode() and lookup() hooks. If this is not a
++	// directory, a vnode the VFS still has reads it without a lock from now
++	// on (lock_directory_for_node()): its package node is final.
+ 	_RemoveNode(node);
+ 
+ 	const bool isKnownToVFS = node->IsKnownToVFS();
+diff --git a/src/system/kernel/arch/arm64/arch_timer.cpp b/src/system/kernel/arch/arm64/arch_timer.cpp
+index 48f24be9..61685215 100644
+--- a/src/system/kernel/arch/arm64/arch_timer.cpp
++++ b/src/system/kernel/arch/arm64/arch_timer.cpp
+@@ -68,7 +68,10 @@ arch_init_timer(kernel_args *args)
+ 	dprintf("arm64 timer: virtual timer interrupt %" B_PRId32 "\n", sTimerIrq);
+ 
+ 	WRITE_SPECIALREG(CNTV_CTL_EL0, TIMER_DISABLED);
+-	install_io_interrupt_handler(sTimerIrq, &arch_timer_interrupt, NULL, 0);
++	// A per-CPU interrupt: without B_NO_LOCK_VECTOR every CPU's tick
++	// takes the vector's one spinlock (from air/OS, 3968416c85).
++	install_io_interrupt_handler(sTimerIrq, &arch_timer_interrupt, NULL,
++		B_NO_LOCK_VECTOR);
+ 
+ 	return B_OK;
+ }

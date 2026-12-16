@@ -117,10 +117,10 @@ index 5296ef00..ce0dc64b 100644
  
 diff --git a/src/servers/vm_agent/SharedFolder.cpp b/src/servers/vm_agent/SharedFolder.cpp
 new file mode 100644
-index 00000000..082b51ef
+index 00000000..26343dbc
 --- /dev/null
 +++ b/src/servers/vm_agent/SharedFolder.cpp
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,924 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -345,16 +345,6 @@ index 00000000..082b51ef
 +		default:
 +			return B_IO_ERROR;
 +	}
-+}
-+
-+
-+static BString
-+parent_of(const char* path)
-+{
-+	BString parent(path);
-+	int32 slash = parent.FindLast('/');
-+	parent.Truncate(slash > 0 ? slash : 1);
-+	return parent;
 +}
 +
 +
@@ -988,7 +978,7 @@ index 00000000..082b51ef
 +	bigtime_t scanned = system_time();
 +	while (!fQuit) {
 +		int wait = (int)((scanned + kEventInterval - system_time()) / 1000);
-+		bool closed;
++		bool closed = false;
 +		if (wait > 0 && connection.HasLine(wait, closed)) {
 +			BString line;
 +			while (connection.HasLine(0, closed) && connection.ReadLine(line)) {
