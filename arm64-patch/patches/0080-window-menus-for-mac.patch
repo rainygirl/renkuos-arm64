@@ -1,0 +1,242 @@
+From: RENKU arm64
+Subject: [PATCH] renku_windows: a window's menus, for the Mac's menu bar
+
+In seamless mode (0067) the Mac's menu bar showed QEMU's menus whatever
+RenkuOS window was in front. renku_windows now reads the menu bar of a
+window for the Mac, and chooses an item of it when the Mac's is chosen:
+
+	menus <token>		"menus <token> <n>" and n lines
+				"<path>\t<flags>\t<label>": a path the item's index
+				in each menu down to it, joined by dots, two
+				submenu levels at most; flags "e" enabled, "m"
+				marked, "s" it has a submenu, "-" a separator
+	menu <token> <path>	that item invoked
+
+through the window's own scripting (BWindow's "MenuBar", BMenu's "Menu" and
+"MenuItem" with "Label", "Enabled", "Mark", and B_EXECUTE_PROPERTY, which
+invokes an enabled item as a click would). The window is reached with a
+BMessenger to its looper, from the client port and token app_server gives
+for it. The launcher's dylib puts the menus in the Mac's menu bar.
+
+---
+diff --git a/src/bin/renku_windows/Jamfile b/src/bin/renku_windows/Jamfile
+index 6d252476..cc40712a 100644
+--- a/src/bin/renku_windows/Jamfile
++++ b/src/bin/renku_windows/Jamfile
+@@ -1,6 +1,6 @@
+ SubDir HAIKU_TOP src bin renku_windows ;
+ 
+-UsePrivateHeaders interface ;
++UsePrivateHeaders app interface ;
+ 
+ Application renku_windows :
+ 	renku_windows.cpp
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index 71cb73a4..e54d7ce4 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -29,6 +29,15 @@
+  *	icon <signature>	"icon <signature> <length>\n" and that many bytes:
+  *				the application's icon, a 128x128 PNG (length 0: none)
+  *	front <token>		that window to the front (a minimized one shown)
++ *	menus <token>		(0080) the window's menu bar, for the Mac's own:
++ *				"menus <token> <n>\n" and n lines
++ *				"<path>\t<flags>\t<label>\n", a path the item's
++ *				index in each menu down to it, joined by dots
++ *				("2.0": the first item of the third menu, its
++ *				submenu's items "2.0.x", two levels at most);
++ *				flags: "e" enabled, "m" marked, "s" it has a
++ *				submenu, "-" a separator. n 0: no menu bar.
++ *	menu <token> <path>	(0080) that item chosen, as a click would
+  *
+  * Clicks and keys reach RenkuOS as any other.
+  */
+@@ -40,6 +49,7 @@
+ #include <BitmapStream.h>
+ #include <DataIO.h>
+ #include <Entry.h>
++#include <MessengerPrivate.h>
+ #include <File.h>
+ #include <NodeInfo.h>
+ #include <Region.h>
+@@ -62,6 +72,7 @@
+ #include <unistd.h>
+ 
+ #include <map>
++#include <vector>
+ #include <string>
+ 
+ 
+@@ -195,6 +206,155 @@ describe_windows()
+ }
+ 
+ 
++// #pragma mark - menus
++
++
++/*!	The window with \a token itself, for scripting. */
++static BMessenger
++window_messenger(int32 token)
++{
++	BMessenger messenger;
++	client_window_info* info = get_window_info(token);
++	if (info != NULL) {
++		BMessenger::Private(messenger).SetTo(info->team, info->client_port,
++			info->client_token);
++		free(info);
++	}
++	return messenger;
++}
++
++
++/*!	A scripting request on the item at \a path of the window's menu bar:
++	\a property of it (NULL: of the menu bar's items, for a count, or the
++	item itself, for an execute). */
++static bool
++menu_request(const BMessenger& window, uint32 what, const char* property,
++	const std::vector<int32>& path, BMessage& reply)
++{
++	BMessage request(what);
++	if (property != NULL)
++		request.AddSpecifier(property);
++	if (what == B_COUNT_PROPERTIES)
++		request.AddSpecifier("MenuItem");
++	else if (!path.empty())
++		request.AddSpecifier("MenuItem", path.back());
++	// the menus down to it, innermost first
++	size_t menus = what == B_COUNT_PROPERTIES ? path.size() : path.size() - 1;
++	for (size_t i = menus; i-- > 0;)
++		request.AddSpecifier("Menu", path[i]);
++	request.AddSpecifier("MenuBar");
++	if (window.SendMessage(&request, &reply, 500000, 500000) != B_OK)
++		return false;
++	int32 error;
++	return reply.what != B_MESSAGE_NOT_UNDERSTOOD
++		&& (reply.FindInt32("error", &error) != B_OK || error == B_OK);
++}
++
++
++static std::string
++path_text(const std::vector<int32>& path)
++{
++	std::string text;
++	for (size_t i = 0; i < path.size(); i++) {
++		char number[16];
++		snprintf(number, sizeof(number), "%s%" B_PRId32, i > 0 ? "." : "",
++			path[i]);
++		text += number;
++	}
++	return text;
++}
++
++
++/*!	Lists the items of the menu at \a path (empty: the menu bar), and of
++	their submenus while \a depth lasts. */
++static void
++list_menu(const BMessenger& window, std::vector<int32>& path, int depth,
++	std::string& lines, int& count)
++{
++	BMessage reply;
++	int32 items;
++	if (!menu_request(window, B_COUNT_PROPERTIES, NULL, path, reply)
++		|| reply.FindInt32("result", &items) != B_OK)
++		return;
++	for (int32 i = 0; i < items && count < 400; i++) {
++		path.push_back(i);
++		BMessage labelReply;
++		const char* label = NULL;
++		bool separator = !menu_request(window, B_GET_PROPERTY, "Label", path,
++				labelReply)
++			|| labelReply.FindString("result", &label) != B_OK
++			|| label == NULL || label[0] == '\0';
++		std::string flags;
++		BMessage subReply;
++		int32 subItems = 0;
++		bool submenu = !separator && menu_request(window, B_COUNT_PROPERTIES,
++				NULL, path, subReply)
++			&& subReply.FindInt32("result", &subItems) == B_OK;
++		if (separator)
++			flags = "-";
++		else {
++			BMessage stateReply;
++			bool state;
++			if (menu_request(window, B_GET_PROPERTY, "Enabled", path,
++					stateReply)
++				&& stateReply.FindBool("result", &state) == B_OK && state)
++				flags += "e";
++			stateReply.MakeEmpty();
++			if (menu_request(window, B_GET_PROPERTY, "Mark", path, stateReply)
++				&& stateReply.FindBool("result", &state) == B_OK && state)
++				flags += "m";
++			if (submenu)
++				flags += "s";
++		}
++		lines += path_text(path) + "\t" + flags + "\t"
++			+ field(separator ? "" : label) + "\n";
++		count++;
++		if (submenu && depth > 0)
++			list_menu(window, path, depth - 1, lines, count);
++		path.pop_back();
++	}
++}
++
++
++static std::string
++describe_menus(int32 token)
++{
++	BMessenger window = window_messenger(token);
++	std::string lines;
++	int count = 0;
++	if (window.IsValid()) {
++		std::vector<int32> path;
++		list_menu(window, path, 2, lines, count);
++	}
++	char header[64];
++	snprintf(header, sizeof(header), "menus %" B_PRId32 " %d\n", token,
++		count);
++	return header + lines;
++}
++
++
++static void
++choose_menu_item(int32 token, const char* text)
++{
++	std::vector<int32> path;
++	while (*text != '\0') {
++		char* end;
++		long index = strtol(text, &end, 10);
++		if (end == text || index < 0)
++			return;
++		path.push_back((int32)index);
++		text = *end == '.' ? end + 1 : end;
++		if (*end != '.' && *end != '\0')
++			return;
++	}
++	if (path.empty())
++		return;
++	BMessage reply;
++	menu_request(window_messenger(token), B_EXECUTE_PROPERTY, NULL, path,
++		reply);
++}
++
++
+ /*!	The icon of the application with \a signature, as a 128x128 PNG; empty
+ 	when there is none.
+ */
+@@ -388,6 +548,16 @@ private:
+ 			pthread_mutex_unlock(&fLock);
+ 		} else if (sscanf(line, "front %" B_SCNd32, &token) == 1)
+ 			do_window_action(token, B_BRING_TO_FRONT, BRect(), false);
++		else if (sscanf(line, "menus %" B_SCNd32, &token) == 1) {
++			std::string menus = describe_menus(token);
++			pthread_mutex_lock(&fLock);
++			send_all(socket, menus);
++			pthread_mutex_unlock(&fLock);
++		} else if (strncmp(line, "menu ", 5) == 0) {
++			char path[64];
++			if (sscanf(line, "menu %" B_SCNd32 " %63s", &token, path) == 2)
++				choose_menu_item(token, path);
++		}
+ 	}
+ 
+ 	static status_t _Watch(void* data)

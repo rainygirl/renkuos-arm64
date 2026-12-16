@@ -1926,6 +1926,117 @@ static void SeamIconArrived(NSString* signature, NSData* png) {
         SeamShowIdentity();
 }
 
+// --- the Mac's menu bar (arm64-patch 0080) -----------------------------------
+// In seamless mode the menu bar shows the menus of the RenkuOS window that has
+// the focus: QEMU's own menus but its application menu and View (Seamless is
+// there) are hidden, and the window's menu bar, as renku_windows reads it
+// ("menus <token>"), goes between them; choosing an item chooses it in
+// RenkuOS ("menu <token> <path>"). Asked again when the focus moves to
+// another window, and after an item is chosen (what is enabled or marked may
+// have changed). QEMU_SEAMLESS_MENUS=0 leaves QEMU's menus alone.
+static int32_t gSeamMenuToken;             // main thread: the focus whose menus are asked for
+static NSMutableArray<NSMenuItem*>* gSeamMenuItems;   // main thread: the guest's, in the menu bar
+static NSMutableArray<NSMenuItem*>* gSeamMenuHidden;  // main thread: QEMU's own, hidden
+static BOOL gSeamMenusOff;
+
+@interface QNSeamMenuChooser : NSObject
+@end
+@implementation QNSeamMenuChooser
+- (void)choose:(NSMenuItem*)item {
+    NSArray* where = item.representedObject;
+    SeamSendLine([NSString stringWithFormat:@"menu %@ %@\n", where[0], where[1]]);
+    // what is enabled or marked now
+    int32_t token = [where[0] intValue];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 3), dispatch_get_main_queue(), ^{
+        if (gSeamMenuToken == token)
+            SeamSendLine([NSString stringWithFormat:@"menus %d\n", token]);
+    });
+}
+- (BOOL)validateMenuItem:(NSMenuItem*)item { return [item.representedObject[2] boolValue]; }
+@end
+static QNSeamMenuChooser* gSeamMenuChooser;
+
+static void SeamMenusRestore(void) {
+    NSMenu* bar = NSApp.mainMenu;
+    for (NSMenuItem* item in gSeamMenuItems)
+        if (item.menu == bar)
+            [bar removeItem:item];
+    [gSeamMenuItems removeAllObjects];
+    for (NSMenuItem* item in gSeamMenuHidden)
+        item.hidden = NO;
+    [gSeamMenuHidden removeAllObjects];
+}
+
+// lines "<path>\t<flags>\t<label>", parents before their items
+static void SeamMenusArrived(int32_t token, NSArray<NSString*>* lines) {
+    if (!gSeamOn || gSeamMenusOff || token != gSeamMenuToken)
+        return;
+    NSMenu* bar = NSApp.mainMenu;
+    if (bar == nil)
+        return;
+    SeamMenusRestore();
+    if (lines.count == 0)
+        return;                             // no menu bar: QEMU's stay
+    if (gSeamMenuItems == nil) {
+        gSeamMenuItems = [NSMutableArray array];
+        gSeamMenuHidden = [NSMutableArray array];
+        gSeamMenuChooser = [QNSeamMenuChooser new];
+    }
+    for (NSInteger i = 1; i < bar.numberOfItems; i++) {
+        NSMenuItem* item = [bar itemAtIndex:i];
+        if (!item.hidden && ![item.title isEqual:@"View"]) {
+            item.hidden = YES;
+            [gSeamMenuHidden addObject:item];
+        }
+    }
+    NSMutableDictionary<NSString*, NSMenu*>* menus = [NSMutableDictionary dictionary];
+    NSInteger at = 1;
+    for (NSString* line in lines) {
+        NSArray<NSString*>* fields = [line componentsSeparatedByString:@"\t"];
+        if (fields.count < 3)
+            continue;
+        NSString* path = fields[0], *flags = fields[1], *label = fields[2];
+        NSRange dot = [path rangeOfString:@"." options:NSBackwardsSearch];
+        NSMenu* parent = dot.location == NSNotFound ? nil : menus[[path substringToIndex:dot.location]];
+        if (dot.location != NSNotFound && parent == nil)
+            continue;
+        if ([flags isEqual:@"-"]) {
+            [parent addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
+        BOOL enabled = [flags containsString:@"e"];
+        NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:@""];
+        if ([flags containsString:@"s"] || parent == nil) {
+            NSMenu* submenu = [[NSMenu alloc] initWithTitle:label];
+            submenu.autoenablesItems = YES;
+            item.submenu = submenu;
+            menus[path] = submenu;
+        } else {
+            item.action = @selector(choose:);
+            item.target = gSeamMenuChooser;
+            item.representedObject = @[ @(token), path, @(enabled) ];
+        }
+        item.state = [flags containsString:@"m"] ? NSControlStateValueOn : NSControlStateValueOff;
+        if (parent != nil)
+            [parent addItem:item];
+        else {
+            [bar insertItem:item atIndex:at++];
+            [gSeamMenuItems addObject:item];
+        }
+    }
+}
+
+// the focus moved (SeamApply): its window's menus
+static void SeamMenusFollow(int32_t token) {
+    if (gSeamMenusOff || token == gSeamMenuToken)
+        return;
+    gSeamMenuToken = token;
+    if (token == 0)
+        SeamMenusRestore();
+    else
+        SeamSendLine([NSString stringWithFormat:@"menus %d\n", token]);
+}
+
 @interface QNSeamDockTarget : NSObject
 @end
 @implementation QNSeamDockTarget
@@ -2091,6 +2202,11 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
         [focus makeKeyWindow];
     if (frontApp != nil)
         SeamFrontApp(frontApp);
+    int32_t focusToken = 0;
+    for (NSArray* entry in windows)
+        if ([entry[1] boolValue] && ![entry[7] boolValue])
+            focusToken = [entry[0] intValue];
+    SeamMenusFollow(focusToken);
     SeamInvalidate(CGRectInfinite);
 }
 
@@ -2111,6 +2227,18 @@ static void SeamRead(int fd) {             // a thread of its own
             continue;
         }
         int count, screenW, screenH;
+        int menuToken, menuCount;
+        if (sscanf(line, "menus %d %d", &menuToken, &menuCount) == 2) {
+            NSMutableArray<NSString*>* lines = [NSMutableArray array];
+            for (int i = 0; i < menuCount && i < 400 && getline(&line, &capacity, in) > 0; i++) {
+                NSString* text = [[NSString stringWithUTF8String:line]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                if (text != nil)
+                    [lines addObject:text];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ SeamMenusArrived(menuToken, lines); });
+            continue;
+        }
         if (sscanf(line, "windows %d %d %d", &count, &screenW, &screenH) != 3)
             continue;
         NSMutableArray* windows = [NSMutableArray array];
@@ -2247,6 +2375,8 @@ static void SeamLeave(void) {
     Refresh(gSeamView);
     gSeamFrontApp = nil;
     SeamShowIdentity();
+    gSeamMenuToken = 0;
+    SeamMenusRestore();
     fprintf(stderr, "qemu-notch: seamless left\n");
 }
 
@@ -2290,6 +2420,8 @@ static void SetUpSeamless(void) {
     InstallSizing();
 
     gSeamPort = atoi(port);
+    const char* menus = getenv("QEMU_SEAMLESS_MENUS");
+    gSeamMenusOff = menus != NULL && strcmp(menus, "0") == 0;
     gSeamQMPPath = getenv("QEMU_SEAMLESS_QMP");
     const char* swap = getenv("QEMU_SEAMLESS_SWAP_CMD");
     gSeamSwap = swap != NULL && strcmp(swap, "1") == 0;
@@ -2353,6 +2485,9 @@ static void SetUpSeamless(void) {
 //   cpu                      "ok <user s> <system s>" QEMU has used
 //   inputsource <id> [<mode>] the Mac's input source changed to that one:
 //                            "ok <what RenkuOS is told, ; between lines>"
+//   menubar                  "ok <n>", then the menu bar's titles a line
+//                            each, RenkuOS's marked "* " (0080)
+//   choose <menu>/<item>     that item of RenkuOS's menu chosen, by titles
 static NSString* TestCommand(NSString* line) {
     NSArray<NSString*>* words = [line componentsSeparatedByString:@" "];
     NSString* command = words.firstObject;
@@ -2368,6 +2503,34 @@ static NSString* TestCommand(NSString* line) {
             componentsJoinedByString:@" "];
         DropFiles(@[[NSURL fileURLWithPath:path]], words[1].doubleValue, words[2].doubleValue);
         return @"ok";
+    }
+    if ([command isEqual:@"menubar"]) {
+        NSMenu* bar = NSApp.mainMenu;
+        NSMutableString* out = [NSMutableString string];
+        NSInteger n = 0;
+        for (NSMenuItem* item in bar.itemArray) {
+            if (item.hidden)
+                continue;
+            [out appendFormat:@"\n%@%@", [gSeamMenuItems containsObject:item] ? @"* " : @"", item.title];
+            n++;
+        }
+        return [NSString stringWithFormat:@"ok %ld%@", (long)n, out];
+    }
+    if ([command isEqual:@"choose"] && words.count >= 2) {
+        NSArray<NSString*>* titles = [[[words subarrayWithRange:NSMakeRange(1, words.count - 1)]
+            componentsJoinedByString:@" "] componentsSeparatedByString:@"/"];
+        if (titles.count != 2)
+            return @"no";
+        for (NSMenuItem* top in gSeamMenuItems) {
+            if (![top.title isEqual:titles[0]])
+                continue;
+            NSMenuItem* item = [top.submenu itemWithTitle:titles[1]];
+            if (item == nil || item.action == nil)
+                return @"no such item";
+            [gSeamMenuChooser choose:item];
+            return @"ok";
+        }
+        return @"no such menu";
     }
     if ([command isEqual:@"seamless"] && words.count >= 2) {
         if ([words[1] isEqual:@"on"])

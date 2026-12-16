@@ -14,8 +14,9 @@
 #     folder window among them; each shows what the guest's screen shows
 #     there (compared with a QMP screendump); a new RenkuOS window gets a
 #     Mac window; a click on a window behind another gives it the focus,
-#     and the Mac's key window follows; leaving seamless puts QEMU's window
-#     back;
+#     and the Mac's key window follows; the Mac's menu bar shows the
+#     front window's menus, and an item chosen there is chosen in RenkuOS
+#     (0080); leaving seamless puts QEMU's window back;
 #   - closing the window saves the session, and the next start picks it up;
 #     the power button then shuts the guest down.
 #
@@ -477,6 +478,27 @@ if [ -n "$home_token" ]; then
 	else
 		fail "the minimized window is not marked in the Dock menu ($(notch dock | tr '\n' '|'))"
 	fi
+fi
+# the Mac's menu bar shows the menus of the RenkuOS window in front, and an
+# item chosen there is chosen in RenkuOS (0080): the folder window's
+# Window > Close closes it
+if [ -n "$home_token" ] && guest 'grep -q "menus %" /bin/renku_windows' 2>/dev/null; then
+	guest "hey Tracker set Minimize of Window '$home_title' to false" >/dev/null 2>&1 || true
+	menus_shown() { notch menubar | grep -qx '\* Window'; }
+	if wait_for 60 menus_shown; then
+		bar="$(notch menubar | tail -n +2 | tr '\n' '|')"
+		notch choose "Window/Close" >/dev/null
+		closed() { ! guest_windows | awk -v t="$home_token" '$1 == t {found = 1} END {exit !found}'; }
+		if wait_for 30 closed; then
+			pass "the Mac's menu bar shows RenkuOS's menus ($bar), and Window > Close closed the folder"
+		else
+			fail "Window > Close chosen on the Mac left the folder window open ($bar)"
+		fi
+	else
+		fail "the Mac's menu bar does not show RenkuOS's menus: $(notch menubar | tr '\n' '|')"
+	fi
+else
+	echo "skip  the Mac's menu bar (0080) -- an image from before it"
 fi
 if [ "$(notch seamless off)" = ok ] && [ "$(notch windows | head -1 | cut -d' ' -f2)" = 0 ]; then
 	pass "leaving seamless puts QEMU's window back"
