@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0076
+### 오디오 너머: 0005-0077
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -137,6 +137,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0074-renku-mac` | 맥과 RenkuOS가 홈 폴더의 `~/config/cache/renku-mac/`으로 주고받는 것을 맡는 사용자 작업 `renku_mac`을 넣었습니다. 이 폴더는 실행기만 만들므로 다른 곳에서는 아무것도 하지 않습니다. `locale`: 맥의 언어, 형식, 시간대입니다. 홈 폴더마다 한 번, 아직 아무도 고르지 않은 것만 받고(Locale이나 Time 설정 파일이 있으면 그쪽이 우선), Locale과 Time 설정처럼 `MutableLocaleRoster`로 적용하며 시간대는 커널에도 알립니다. 맥이 한국어면 RenkuOS도 한국어(koreanime가 따라감, 0055)와 서울 시간으로 시작합니다. `open/<이름>`: 서명(또는 경로)으로 실행하거나 앞으로 가져올 앱입니다. `apps/list`와 `apps/<n>.rgba`: 앱 목록(시스템, 설정, non-packaged, 백그라운드 앱 제외)과 128x128 아이콘으로, 바뀌면 다시 씁니다. 맥의 바로가기(`--mac-apps`, `tools/mac-apps.pl`)가 이것으로 만들어집니다. |
 | `0075-crash-reports-to-mac` | 앱이 죽어도 버그 보고서를 쓰는 맥에는 아무것도 남지 않았습니다. `~/config/cache/renku-mac-crashes`가 있으면(실행기가 만듦) 죽어서 종료되는(또는 코어 파일을 쓰는) 팀의 debug_server 보고서(멈춘 스레드와 스레드마다의 스택, 불러온 이미지)도 그곳에 씁니다. 먼저 `.writing`에 쓰고 다 쓰면 옮깁니다. 실행기는 이를 `reports/crashes`에 보관하고, 어떤 앱이 종료됐는지 맥에 알리며, `--report`에 최근 다섯 개를 넣습니다. Debugger로 넘긴 팀이나 사용자가 보고서를 저장한 팀은 그쪽에 맡깁니다. |
 | `0076-usb-disk-unmap` | 라이브 세션의 시스템은 QEMU의 USB 디스크에 붙은 qcow2 overlay인데, `usb_disk`가 discard를 받지 않아 커지기만 했습니다. 이제 `B_TRIM_DEVICE`를 SCSI UNMAP으로 처리합니다(명령마다 블록 범위 하나, 최대 1 GB, QEMU의 기본 `max_unmap_size`). 실제 USB 브리지 상당수가 UNMAP에 제대로 답하지 않으므로 QEMU의 디스크(INQUIRY 제조사 "QEMU")에만 씁니다. 실행기는 overlay를 `discard=unmap`으로 붙입니다. `/boot`는 저절로 trim하지 않고 `fstrim /boot`를 요청할 때만 합니다. 부팅 2분 뒤 trim하게 했더니 TCG 게스트가 세 번 중 한 번 응답하지 않게 되어 뺐습니다. |
+| `0077-macfs-join-event-thread` | renku_macfs(0064, 0066)는 맥 폴더의 변경을 detach한 스레드에서 들었습니다. 언마운트(종료할 때마다)는 그 소켓만 닫고 진행했고, 스레드가 아직 쉬거나 연결하는 중에 add-on 코드가 내려가 userlandfs_server가 죽었습니다. 그 충돌 대화상자가 클릭을 기다리느라 종료와 QEMU가 멈췄습니다. 이제 `macfs_destroy()`가 스레드를 join합니다. 스레드는 언마운트가 알리는 조건에서 쉬고, 기다리기 전에 소켓을 알려 두므로 길어야 연결 시도 한 번(3초)입니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

@@ -1,0 +1,145 @@
+From: RENKU arm64
+Subject: [PATCH] renku_macfs: an unmount waits for the thread that hears the Mac
+
+renku_macfs (0064, 0066) hears what changes in the Mac folder on a thread
+of its own, which it detached. An unmount -- every shutdown -- asked it to
+stop by shutting its socket down, and went on: the volume and the add-on's
+code went away while the thread was still asleep between two attempts or
+connecting (up to 3 s), and it crashed userlandfs_server ("Segment
+violation", its PC in no image). debug_server's dialog for it then kept
+the shutdown waiting for a click, and QEMU from quitting.
+
+The thread is joined in macfs_destroy(). It rests on a condition the
+unmount signals instead of sleep(2), and publishes its socket before it
+first waits on it, so an unmount always wakes it: at most a connection
+attempt's 3 s.
+
+---
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+index 1be41048..f5582c67 100644
+--- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -555,6 +555,27 @@ static pthread_mutex_t sEventLock = PTHREAD_MUTEX_INITIALIZER;
+ static int sEventSocket = -1;
+ static std::list<string> sWatched;		// newest last, 64 at most
+ static volatile bool sQuitting = false;
++static pthread_cond_t sQuit = PTHREAD_COND_INITIALIZER;
++static pthread_t sEventThread;
++static bool sEventThreadStarted = false;
++
++
++/*!	Waits \a seconds, or less once the volume is being unmounted. Returns
++	whether it is. */
++static bool
++rest_or_quit(int seconds)
++{
++	pthread_mutex_lock(&sEventLock);
++	if (!sQuitting) {
++		timespec until;
++		clock_gettime(CLOCK_REALTIME, &until);
++		until.tv_sec += seconds;
++		pthread_cond_timedwait(&sQuit, &sEventLock, &until);
++	}
++	bool quitting = sQuitting;
++	pthread_mutex_unlock(&sEventLock);
++	return quitting;
++}
+ 
+ 
+ /*!	A folder that was just listed: the Mac says what changes in it. */
+@@ -577,24 +598,43 @@ watch_folder(const string& path)
+ static void*
+ hear_changes(void*)
+ {
++	// (macfs_destroy() waits for this thread: the add-on's code goes away
++	// with the volume, and a thread still running it then crashed
++	// userlandfs_server at every shutdown that found it asleep or connecting)
+ 	while (!sQuitting) {
+ 		int fd = open_connection(true);
++		if (fd < 0) {
++			if (rest_or_quit(2))
++				break;
++			continue;
++		}
++		// the socket is known before anything waits on it, so that an
++		// unmount can always wake it
++		pthread_mutex_lock(&sEventLock);
++		if (sQuitting) {
++			pthread_mutex_unlock(&sEventLock);
++			close(fd);
++			break;
++		}
++		sEventSocket = fd;
++		pthread_mutex_unlock(&sEventLock);
++
+ 		string buffered, line;
+-		if (fd >= 0 && (!send_all(fd, "EVENTS\n", 7)
+-				|| !receive_line(fd, buffered, line) || line != "OK")) {
+-			// (a Mac side from before EVENTS answers ERR: nothing to hear)
++		if (!send_all(fd, "EVENTS\n", 7)
++				|| !receive_line(fd, buffered, line) || line != "OK") {
++			pthread_mutex_lock(&sEventLock);
++			sEventSocket = -1;
++			pthread_mutex_unlock(&sEventLock);
+ 			close(fd);
+-			fd = -1;
++			// (a Mac side from before EVENTS answers ERR: nothing to hear)
+ 			if (line.compare(0, 3, "ERR") == 0)
+-				return NULL;
+-		}
+-		if (fd < 0) {
+-			sleep(2);
++				break;
++			if (rest_or_quit(2))
++				break;
+ 			continue;
+ 		}
+ 
+ 		pthread_mutex_lock(&sEventLock);
+-		sEventSocket = fd;
+ 		string requests;
+ 		for (std::list<string>::iterator i = sWatched.begin();
+ 				i != sWatched.end(); i++)
+@@ -625,8 +665,8 @@ hear_changes(void*)
+ 		sEventSocket = -1;
+ 		pthread_mutex_unlock(&sEventLock);
+ 		close(fd);
+-		if (!sQuitting)
+-			sleep(2);
++		if (rest_or_quit(2))
++			break;
+ 	}
+ 	return NULL;
+ }
+@@ -925,9 +965,8 @@ macfs_init(struct fuse_conn_info* connection)
+ 	// for the volume's name (FUSE_HAIKU_GET_DRIVE_INFO)
+ 	connection->want |= FUSE_CAP_HAIKU_FUSE_EXTENSIONS;
+ 
+-	pthread_t thread;
+-	if (pthread_create(&thread, NULL, hear_changes, NULL) == 0)
+-		pthread_detach(thread);
++	if (pthread_create(&sEventThread, NULL, hear_changes, NULL) == 0)
++		sEventThreadStarted = true;
+ 	return NULL;
+ }
+ 
+@@ -935,11 +974,18 @@ macfs_init(struct fuse_conn_info* connection)
+ static void
+ macfs_destroy(void* data)
+ {
+-	sQuitting = true;
+ 	pthread_mutex_lock(&sEventLock);
++	sQuitting = true;
+ 	if (sEventSocket >= 0)
+ 		shutdown(sEventSocket, SHUT_RDWR);
++	pthread_cond_broadcast(&sQuit);
+ 	pthread_mutex_unlock(&sEventLock);
++
++	// (at most a connection attempt's 3 s)
++	if (sEventThreadStarted) {
++		pthread_join(sEventThread, NULL);
++		sEventThreadStarted = false;
++	}
+ }
+ 
+ 

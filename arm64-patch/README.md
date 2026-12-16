@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0076
+### Beyond audio: 0005-0077
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -140,6 +140,7 @@ in the image rather than worked around in it:
 | `0074-renku-mac` | A new user job, `renku_mac`, for what the Mac and RenkuOS tell each other through the home folder, in `~/config/cache/renku-mac/` -- a folder only the launcher makes, so it does nothing elsewhere. `locale`: the Mac's languages, formats and time zone, taken once for a home folder and only where nobody chose yet (a Locale or Time settings file wins), through `MutableLocaleRoster` as Locale and Time preferences do, the time zone also to the kernel; a Korean Mac starts RenkuOS in Korean (koreanime follows, 0055) in Seoul's time. `open/<name>`: an application to start by signature (or path), or bring to the front. `apps/list` and `apps/<n>.rgba`: the applications (system, preferences, non-packaged; not background ones) and their 128x128 icons, written again when that changes -- the Mac's shortcuts (`--mac-apps`, `tools/mac-apps.pl`). |
 | `0075-crash-reports-to-mac` | A crash left nothing on the Mac, where a bug report is written. When `~/config/cache/renku-mac-crashes` exists (the launcher makes it), a team that crashed and is killed (or has a core file written) also gets debug_server's plain report -- the stopped thread and each thread's stack, the loaded images -- written there, under `.writing` first and moved in when whole. The launcher keeps it in `reports/crashes`, tells the Mac which application quit, and `--report` includes the last five. A team handed to the Debugger, or whose report the user saves, is left to that. |
 | `0076-usb-disk-unmap` | The live session's system is a qcow2 overlay on QEMU's USB disk, and it only grew: `usb_disk` took no discards. It now serves `B_TRIM_DEVICE` with SCSI UNMAP (one block range a command, at most 1 GB, QEMU's default `max_unmap_size`) -- only for QEMU's own disk (INQUIRY vendor "QEMU"), as many real USB bridges answer UNMAP badly. The launcher attaches the overlay with `discard=unmap`. Nothing trims `/boot` by itself, `fstrim /boot` does it when asked: a trim two minutes after the boot was tried, and a guest under TCG stopped answering for good in one of three boots with it. |
+| `0077-macfs-join-event-thread` | renku_macfs (0064, 0066) heard the Mac folder's changes on a thread it detached. An unmount -- every shutdown -- shut its socket and went on, and the add-on's code went away while the thread still slept or connected: userlandfs_server crashed, and debug_server's dialog for it kept the shutdown (and QEMU) waiting for a click. `macfs_destroy()` now joins the thread, which rests on a condition the unmount signals and publishes its socket before it waits on it: at most a connection attempt's 3 s. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
