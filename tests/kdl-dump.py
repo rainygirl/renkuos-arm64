@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""What a guest that stopped answering is waiting for, from its kernel
+debugger: Alt-SysRq-D on QEMU's USB keyboard (QMP send-key) enters KDL,
+whose output goes to the serial console, and the same keyboard types its
+commands (the usb_keyboard debugger add-on reads it). "threads" lists every
+thread with what it waits on; the threads waiting on a lock, and those of
+the services a test talks to, get a stack trace ("bt").
+
+If KDL does not come up, the keyboard's interrupt never got through either:
+a guest that takes no interrupts at all, not one with its threads stuck.
+
+  kdl-dump.py QMP_SOCKET SERIAL_LOG  -> prints a summary; the rest is in
+                                        the serial log
+Leaves the guest in KDL: a test that runs this is done with it.
+"""
+import json, os, re, socket, sys, time
+
+qmp_path, serial = sys.argv[1], sys.argv[2]
+
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+s.connect(qmp_path)
+f = s.makefile("rw")
+f.readline()
+
+
+def send(obj):
+    f.write(json.dumps(obj) + "\n")
+    f.flush()
+    while True:
+        reply = json.loads(f.readline())
+        if "return" in reply or "error" in reply:
+            return reply
+
+
+send({"execute": "qmp_capabilities"})
+
+
+def keys(*qcodes, hold=150):
+    send({"execute": "send-key", "arguments": {
+        "keys": [{"type": "qcode", "data": q} for q in qcodes],
+        "hold-time": hold}})
+    time.sleep(0.25)
+
+
+NAMES = {" ": "spc", "-": "minus", ".": "dot"}
+
+
+def type_line(text):
+    for ch in text:
+        if ch.isalnum():
+            keys(ch.lower())
+        elif ch in NAMES:
+            keys(NAMES[ch])
+    keys("ret")
+
+
+def serial_size():
+    try:
+        return os.path.getsize(serial)
+    except OSError:
+        return 0
+
+
+def serial_from(offset):
+    with open(serial, "rb") as fh:
+        fh.seek(offset)
+        return fh.read().decode("utf-8", "replace")
+
+
+def wait_for(offset, pattern, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        text = serial_from(offset)
+        if re.search(pattern, text):
+            return text
+        time.sleep(1)
+    return None
+
+
+start = serial_size()
+keys("alt", "sysrq", "d", hold=400)
+if wait_for(start, r"kdebug>|Kernel Debugging Land|Keyboard Requested Halt", 60) is None:
+    print("KDL: did not come up within 60s -- the keyboard's interrupt did not get "
+          "through either (no interrupts taken), or the USB stack is stuck")
+    sys.exit(1)
+print("KDL: up")
+
+type_line("paging 0")
+time.sleep(3)
+mark = serial_size()
+type_line("threads")
+text = wait_for(mark, r"kdebug>\s*$", 240) or serial_from(mark)
+
+# thread lines: "<address>  <id>  <state> ..." -- the id, the state and
+# what it waits on, and the name at the end
+waiting, named, cvars = [], [], []
+interesting = re.compile(r"balloon|page daemon|page writer|page scrubber|xhci|usb|"
+                         r"net|sshd|webdavd|app_server|Deskbar|launch_daemon|"
+                         r"package_daemon|registrar|block notifier|undertaker|"
+                         r"low resource", re.I)
+for line in text.splitlines():
+    m = re.match(r"\s*0x[0-9a-f]+\s+(\d+)\s+(\S+)\s*(.*)$", line)
+    if not m:
+        continue
+    tid, state, rest = m.groups()
+    if state == "waiting" and re.search(r"\b(mutex|rwlock)\b", rest):
+        waiting.append(tid)
+    elif interesting.search(rest):
+        named.append(tid)
+    elif state == "waiting" and rest.startswith("cvar"):
+        cvars.append(tid)
+print(f"KDL: threads listed; {len(waiting)} wait on a lock, {len(named)} named ones")
+
+for tid in (waiting + named + cvars)[:100]:
+    mark = serial_size()
+    type_line(f"bt {tid}")
+    wait_for(mark, r"kdebug>\s*$", 60)
+
+type_line("cpu")
+time.sleep(5)
+print("KDL: done; threads and stack traces are on the serial console")

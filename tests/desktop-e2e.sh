@@ -422,7 +422,13 @@ SSH_TIMEOUT="${SSH_TIMEOUT:-$STEP_TIMEOUT}"
 ssh_diagnose_more() {
 	echo "      QEMU: $(qmp_json query-status 2>&1 | head -c 200)"
 	screenshot ssh-failed >/dev/null 2>&1 || true
-	ssh_banner || cpu_samples "$E2E_DIR/ssh-failed-cpus.txt"
+	if ! ssh_banner; then
+		cpu_samples "$E2E_DIR/ssh-failed-cpus.txt"
+		# what its threads wait on, from its kernel debugger (the guest
+		# stays in it: this boot is over anyway)
+		[ "${E2E_KDL:-1}" = 1 ] && [ -S "${RENKU_QMP:-}" ] \
+			&& python3 -I "$DIR/tests/kdl-dump.py" "$RENKU_QMP" "$RENKU_SERIAL" 2>&1 | sed 's/^/      /'
+	fi
 }
 # shellcheck source=tests/ssh-login.sh
 . "$DIR/tests/ssh-login.sh"
