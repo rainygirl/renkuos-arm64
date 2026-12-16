@@ -1185,12 +1185,14 @@ if [ "$GROW_TESTED" = 1 ]; then
 	else
 		fail "ssh: no login after the boot volume grew"
 	fi
-	qmp system_powerdown || fail "QMP system_powerdown failed"
+	# shut down from inside (the power button is tested above; this boot is
+	# a short one, and it once came before the guest listened for it)
+	GUEST_NO_RETRY=1 guest 'shutdown' >/dev/null 2>&1 || true
 	if wait_for 180 launcher_gone; then
 		wait "$LAUNCHER" 2>/dev/null || true
 		LAUNCHER=""
 	else
-		fail "the guest did not power off within 180s of the power button"
+		fail "the guest did not power off within 180s of shutdown"
 		stop_guest
 	fi
 fi
