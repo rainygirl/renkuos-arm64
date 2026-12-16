@@ -554,7 +554,20 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # 맥에서 QEMU 창으로: 가만히 있는 데스크톱이 다시 그리는 양, 폴더 창에 놓은
     # 파일, 심리스(창마다의 그림, 새 창, 클릭으로 옮겨 가는 초점), 창을 닫으면
     # 저장되는 세션
+tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
+    # 빌드한 뒤: R SMB나 tools/fetch-devel-sdk.sh를 쓰는 빌드처럼 크로스 컴파일러로
+    # 링크한 C++ 프로그램; 자기만의 unwinder가 들어 있으면 실패;
+    # E2E_CXX_BIN=out/cxx-exceptions tests/desktop-e2e.sh가 게스트에서 실행
 ```
+
+크로스 컴파일러는 `--disable-shared`로 빌드되어서 `libgcc.a`에 unwinder가
+들어 있었고 드라이버는 `-lgcc`만 링크했습니다. 그래서 크로스 컴파일러로 링크한
+C++ 프로그램마다 숨겨진 unwinder 사본이 따로 들어가 자기 프레임을 거기에
+등록했고, libstdc++는 `libgcc_s.so.1`의 unwinder로 예외를 풀기 때문에 첫
+throw에서 abort했습니다. 이제 `build-renku-arm64-iso.sh`가 빌드할 때마다(캐시된
+툴체인이라도) RenkuOS의 gcc와 같게 링크하도록 고칩니다: unwinder는
+`libgcc_eh.a`로, 링크는 `-lgcc_s -lgcc`. 그 전에 링크한 프로그램은 다시
+링크해야 합니다(또는 `-lgcc` 앞에 `-lgcc_s`).
 
 데스크톱 테스트와 창 테스트는 공유로 넣은 자기 키로 SSH에 로그인합니다. 새
 overlay에서는 sshd가 먼저 호스트 키를 만드는데, TCG에서는 몇 초에서 몇 분이

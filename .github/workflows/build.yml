@@ -78,6 +78,15 @@ jobs:
           path: out/*.iso
           retention-days: 7
           compression-level: 0
+      # a C++ program linked by the cross-compiler as ports outside Haiku's
+      # build link one: no unwinder of its own; boot-smoke runs it in the guest
+      - name: C++ exceptions, cross-compiled
+        run: tests/cxx-exceptions.sh "$RENKU_WORK_DIR" "$GITHUB_WORKSPACE/out-tests/cxx-exceptions"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cxx-exceptions
+          path: out-tests/cxx-exceptions
+          retention-days: 7
 
   boot-smoke:
     needs: build
@@ -90,6 +99,10 @@ jobs:
         with:
           name: renku-arm64-iso
           path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: cxx-exceptions
+          path: out-tests
       - name: Install QEMU
         run: |
           sudo apt-get update -qq
@@ -104,6 +117,7 @@ jobs:
         env:
           E2E_DIR: ${{ runner.temp }}/e2e
           E2E_REQUIRE: "1"
+          E2E_CXX_BIN: out-tests/cxx-exceptions
         run: tests/desktop-e2e.sh out/renku-arm64-live.iso
       - name: Under a SPICE client, as in UTM (vm_agent), and an SMB share (smbfs)
         if: always()

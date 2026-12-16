@@ -15,6 +15,8 @@
 #     the guest's WebDAV share (the share key is this test's, through
 #     RENKU_SHARE_KEY);
 #   - the home folder is the "RenkuOS Home" volume (0048);
+#   - with E2E_CXX_BIN (tests/cxx-exceptions.sh's program, linked by the
+#     cross-compiler): C++ exceptions are caught;
 #   - the desktop: Tracker and Deskbar run, and QMP screendump shows a
 #     screen that is not blank (desktop.png in $E2E_DIR);
 #   - the network: curl -sI https://example.com answers (E2E_NET=0 skips);
@@ -420,6 +422,19 @@ if guest 'df' | plain | grep -A1 '^/boot/home ' | grep -q bfs \
 	pass "the home folder is the RenkuOS Home volume"
 else
 	fail "the home folder is not on a volume of its own"
+fi
+
+# C++ exceptions in a program the cross-compiler linked as ports outside
+# Haiku's build do (tests/cxx-exceptions.sh): one with an unwinder of its
+# own aborted on its first throw. timeout: an abort waits for debug_server.
+if [ -n "${E2E_CXX_BIN:-}" ] && [ -f "$E2E_CXX_BIN" ]; then
+	curl -fs -m 30 -T "$E2E_CXX_BIN" "$SHARE/cxx-exceptions" >/dev/null || true
+	cxx="$(guest 'chmod +x ~/cxx-exceptions && timeout -s KILL 60 ~/cxx-exceptions 2>&1' 2>&1 || true)"
+	if [ "$cxx" = "cxx-exceptions: ok" ]; then
+		pass "C++ exceptions are caught in a program the cross-compiler linked"
+	else
+		fail "C++ exceptions in a program the cross-compiler linked: $(printf '%s' "$cxx" | tr '\n' ' ' | head -c 300)"
+	fi
 fi
 
 if wait_for "$STEP_TIMEOUT" desktop_up; then

@@ -606,7 +606,20 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # on a Mac, in QEMU's window: what an idle desktop repaints, a file dropped
     # on a folder window, seamless (each window's picture, a new window, a
     # click moving the focus), closing the window saving the session
+tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
+    # after a build: a C++ program the cross-compiler links as R SMB and
+    # tools/fetch-devel-sdk.sh users do; fails if it has an unwinder of its own;
+    # E2E_CXX_BIN=out/cxx-exceptions tests/desktop-e2e.sh runs it in the guest
 ```
+
+The cross-compiler is built `--disable-shared`, so its `libgcc.a` used to
+carry the unwinder and its driver linked plain `-lgcc`: every C++ program it
+linked got a hidden copy of the unwinder, registered its frames there, and
+aborted on its first throw, because libstdc++ unwinds with
+`libgcc_s.so.1`'s. `build-renku-arm64-iso.sh` now makes it link like the gcc
+on RenkuOS does -- the unwinder in `libgcc_eh.a`, `-lgcc_s -lgcc` -- on every
+build, cached toolchain or not. A program linked before that has to be
+linked again (or with `-lgcc_s` before `-lgcc`).
 
 The desktop and window tests log in over SSH with a key of their own, put
 in through the share. A new overlay makes sshd's host keys first, which
