@@ -1,0 +1,138 @@
+From: RENKU arm64
+Subject: [PATCH] usb_disk: discard (SCSI UNMAP) on QEMU's disk; trim /boot at boot
+
+The live session's system is a qcow2 overlay attached as QEMU's USB disk.
+It only ever grew: what was installed and removed, caches and logs gone,
+all stayed in the file on the Mac until a new release replaced it, as
+usb_disk took no discards (B_TRIM_DEVICE answered B_DEV_INVALID_IOCTL).
+
+usb_disk now serves B_TRIM_DEVICE with SCSI UNMAP, one block range a
+command, at most 1 GB each (QEMU's default max_unmap_size), rounded inwards
+to whole blocks -- only for QEMU's own disk (INQUIRY vendor "QEMU"): a real
+USB disk is left alone, as many USB bridges answer UNMAP badly. The
+launcher attaches the overlay with discard=unmap, so QEMU gives the space
+back (with a backing file, a discarded cluster reads as zeros).
+
+data/launch/system trims /boot once a boot as well, next to /boot/home
+(0054), after a sync: a block freed in a transaction not yet written would
+otherwise be trimmed while the disk still names it.
+
+---
+diff --git a/data/launch/system b/data/launch/system
+index 4a66d115..b920a636 100644
+--- a/data/launch/system
++++ b/data/launch/system
+@@ -84,6 +84,17 @@ job x-vnd.Renku-fstrim {
+ 	on initial_volumes_mounted
+ }
+ 
++job x-vnd.Renku-fstrim-boot {
++	# The same for the boot volume: the live session's system overlay is
++	# QEMU's USB disk, which takes discards (usb_disk's UNMAP, only for
++	# QEMU's disk) -- what was installed and removed, caches and logs gone,
++	# goes back to the Mac. sync first: a block freed in a transaction not
++	# yet written would otherwise be trimmed while the disk still names it.
++	launch /bin/sh -c "sync; exec /bin/fstrim -f /boot"
++	no_safemode
++	on initial_volumes_mounted
++}
++
+ job x-vnd.Haiku-cddb_lookup {
+ 	launch /system/bin/cddb_lookup
+ 	no_safemode
+diff --git a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
+index f1e18d44..6b4b7ddf 100644
+--- a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
++++ b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
+@@ -1229,6 +1229,73 @@ usb_disk_synchronize(device_lun *lun, bool force)
+ }
+ 
+ 
++// B_TRIM_DEVICE: SCSI UNMAP of the given byte ranges, rounded inwards to
++// whole blocks, one range a command, at most 1 GB (QEMU's default
++// max_unmap_size). Only for QEMU's own disk (vendor "QEMU"): it is what the
++// live session's system overlay is attached as, and QEMU with
++// discard=unmap gives the space back to the Mac; a real USB disk is left
++// to itself, as many bridges answer UNMAP badly.
++static status_t
++usb_disk_trim(device_lun *lun, fs_trim_data* trimData)
++{
++	trimData->trimmed_size = 0;
++	if (lun->device->is_ufi || lun->write_protected
++		|| strncmp(lun->vendor_name, "QEMU", 4) != 0)
++		return B_UNSUPPORTED;
++	if (!lun->media_present)
++		return B_DEV_NO_MEDIA;
++
++	const uint64 blockSize = lun->block_size;
++	const uint64 deviceSize = blockSize * lun->block_count;
++	const uint64 maxBlocks = (1024ULL * 1024 * 1024) / blockSize;
++
++	uint64 trimmed = 0;
++	for (uint32 i = 0; i < trimData->range_count; i++) {
++		uint64 offset = trimData->ranges[i].offset;
++		uint64 size = trimData->ranges[i].size;
++		if (offset >= deviceSize)
++			return B_BAD_VALUE;
++		if (size > deviceSize - offset)
++			size = deviceSize - offset;
++
++		uint64 block = ROUNDUP(offset, blockSize) / blockSize;
++		uint64 end = ROUNDDOWN(offset + size, blockSize) / blockSize;
++		while (block < end) {
++			uint64 count = end - block;
++			if (count > maxBlocks)
++				count = maxBlocks;
++
++			// the parameter list: an 8-byte header, one 16-byte descriptor
++			uint8 parameters[24];
++			memset(parameters, 0, sizeof(parameters));
++			parameters[1] = 22;		// data length, less these 2 bytes
++			parameters[3] = 16;		// block descriptor data length
++			for (int b = 0; b < 8; b++)
++				parameters[8 + b] = block >> (56 - 8 * b);
++			for (int b = 0; b < 4; b++)
++				parameters[16 + b] = count >> (24 - 8 * b);
++
++			uint8 commandBlock[12];
++			memset(commandBlock, 0, sizeof(commandBlock));
++			commandBlock[0] = 0x42;	// UNMAP
++			commandBlock[8] = sizeof(parameters);
++			size_t length = sizeof(parameters);
++			status_t result = usb_disk_operation(lun, commandBlock, 10,
++				parameters, &length, false);
++			if (result != B_OK) {
++				trimData->trimmed_size = trimmed;
++				return result == B_DEV_INVALID_IOCTL ? B_UNSUPPORTED : result;
++			}
++			trimmed += count * blockSize;
++			block += count;
++		}
++	}
++
++	trimData->trimmed_size = trimmed;
++	return B_OK;
++}
++
++
+ //
+ //#pragma mark - Device Attach/Detach Notifications and Callback
+ //
+@@ -2154,6 +2221,17 @@ usb_disk_ioctl(void *cookie, uint32 op, void *buffer, size_t length)
+ 			return usb_disk_synchronize(lun, true);
+ 		}
+ 
++		case B_TRIM_DEVICE:
++		{
++			// devfs has copied the ranges into the kernel
++			if (!IS_KERNEL_ADDRESS(buffer))
++				return B_BAD_ADDRESS;
++			status_t result = acquire_io_lock(lun->device, locker, ioLocker);
++			if (result != B_OK)
++				return result;
++			return usb_disk_trim(lun, (fs_trim_data*)buffer);
++		}
++
+ 		case B_EJECT_DEVICE:
+ 		case B_SCSI_EJECT:
+ 		{

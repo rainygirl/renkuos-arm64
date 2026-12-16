@@ -1,0 +1,109 @@
+From: RENKU arm64
+Subject: [PATCH] debug_server: a crash's report to the Mac
+
+An application that crashed in RenkuOS showed its alert in RenkuOS and
+left nothing behind once killed: the Mac, where a bug report is written,
+never heard of it. When ~/config/cache/renku-mac-crashes exists -- only
+the launcher makes it, through renku_webdavd -- a team that crashed and is
+killed (or has a core file written) also gets debug_server's plain report
+(the one written when the Debugger is missing: the stopped thread and the
+stack of each, the loaded images) written there, first under .writing and
+moved in when whole. The launcher keeps it with its reports, shows which
+application quit in the Mac's Notification Center, and --report includes
+it. A team handed to the Debugger, or whose report the user saves, is left
+to that.
+
+---
+diff --git a/src/servers/debug/DebugServer.cpp b/src/servers/debug/DebugServer.cpp
+index c80b8db3..b4a09fcc 100644
+--- a/src/servers/debug/DebugServer.cpp
++++ b/src/servers/debug/DebugServer.cpp
+@@ -23,6 +23,7 @@
+ #include <AutoDeleter.h>
+ #include <Autolock.h>
+ #include <debug_support.h>
++#include <Directory.h>
+ #include <Entry.h>
+ #include <FindDirectory.h>
+ #include <Invoker.h>
+@@ -229,7 +230,8 @@ private:
+ 	status_t _SetupGDBArguments(BStringList &arguments, bool usingConsoled);
+ 	status_t _WriteCoreFile();
+ 	bool _IsDebuggerAvailable() const;
+-	status_t _SaveReport();
++	status_t _SaveReport(const char* directory = NULL);
++	void _SaveReportForMac();
+ 	void _KillTeam();
+ 
+ 	int32 _HandleMessage(DebugMessage *message);
+@@ -834,15 +836,16 @@ TeamDebugHandler::_IsDebuggerAvailable() const
+ }
+ 
+ 
+-/*!	Writes a plain text report of the team to the desktop, for when the
+-	Debugger, which normally writes it, is not available (it does not exist
+-	for every architecture).
++/*!	Writes a plain text report of the team to the desktop (or \a directory),
++	for when the Debugger, which normally writes it, is not available (it
++	does not exist for every architecture).
+ */
+ status_t
+-TeamDebugHandler::_SaveReport()
++TeamDebugHandler::_SaveReport(const char* directory)
+ {
+ 	BPath directoryPath;
+-	status_t error = find_directory(B_DESKTOP_DIRECTORY, &directoryPath);
++	status_t error = directory != NULL ? directoryPath.SetTo(directory)
++		: find_directory(B_DESKTOP_DIRECTORY, &directoryPath);
+ 	if (error != B_OK) {
+ 		debug_printf("debug_server: Couldn't get desktop directory: %s\n",
+ 			strerror(error));
+@@ -934,6 +937,35 @@ TeamDebugHandler::_SaveReport()
+ }
+ 
+ 
++/*!	A team that crashed and is to be killed: its report also goes to the
++	Mac, into ~/config/cache/renku-mac-crashes -- a folder only the launcher
++	makes (run-qemu-renku-arm64.sh, through renku_webdavd) -- written under
++	a name starting with a dot and renamed when whole. The launcher keeps
++	it with its reports and tells which application quit.
++*/
++void
++TeamDebugHandler::_SaveReportForMac()
++{
++	BPath folder;
++	if (find_directory(B_USER_CACHE_DIRECTORY, &folder) != B_OK
++		|| folder.Append("renku-mac-crashes") != B_OK
++		|| !BEntry(folder.Path()).IsDirectory())
++		return;
++	BPath partial(folder);
++	if (partial.Append(".writing") != B_OK)
++		return;
++	create_directory(partial.Path(), 0700);
++	if (_SaveReport(partial.Path()) != B_OK)
++		return;
++	BDirectory dir(partial.Path());
++	BEntry entry;
++	while (dir.GetNextEntry(&entry) == B_OK) {
++		BDirectory target(folder.Path());
++		entry.MoveTo(&target);
++	}
++}
++
++
+ int32
+ TeamDebugHandler::_HandleMessage(DebugMessage *message)
+ {
+@@ -1223,6 +1255,12 @@ TeamDebugHandler::_HandlerThread()
+ 			"initial message: %s", strerror(error));
+ 	}
+ 
++	// a crash the user does not debug: its report to the Mac too
++	if (error == B_OK && (debugAction == kActionKillTeam
++			|| debugAction == kActionWriteCoreFile)) {
++		_SaveReportForMac();
++	}
++
+ 	// kill the team or hand it over to the debugger
+ 	thread_id debuggerThread = -1;
+ 	if (debugAction == kActionKillTeam) {

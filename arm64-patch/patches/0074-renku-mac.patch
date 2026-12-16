@@ -1,0 +1,512 @@
+From: RENKU arm64
+Subject: [PATCH] renku_mac: the Mac's languages and time zone; its shortcuts to RenkuOS's applications
+
+A new user job, /bin/renku_mac, for what the Mac and RenkuOS tell each
+other through the home folder, in ~/config/cache/renku-mac/ -- a folder
+only the launcher makes (through renku_webdavd), so it does nothing
+elsewhere:
+
+- locale, written by the Mac (its languages, formats and time zone):
+  taken once for a home folder, and only where nobody chose yet -- a
+  Locale settings file keeps the languages and formats, a Time settings
+  file the time zone -- through MutableLocaleRoster as Locale and Time
+  preferences do (the time zone also to the kernel, _kern_set_timezone).
+  A Korean Mac so starts RenkuOS in Korean, with koreanime selected (0055
+  follows the language), in Seoul's time.
+- open/<name>, written by the Mac: an application to start, by signature
+  (or path), or bring to the front when it runs.
+- apps/list and apps/<n>.rgba, written here: the applications in
+  /boot/system/apps, preferences and the non-packaged folders (not the
+  background ones), with their 128x128 icons, written again when that
+  changes; the Mac makes its shortcuts from them.
+
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index bb80658f..b3ebbc78 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	renice
+ 	renku_clipboard
+ 	renku_drop
++	renku_mac
+ 	renku_windows
+ 	renku_grow_boot
+ 	renku_resize
+diff --git a/data/launch/user b/data/launch/user
+index 01821b4b..2e6bfffe 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -38,6 +38,13 @@ target desktop {
+ 		no_safemode
+ 	}
+ 
++	# The Mac's languages and time zone, its shortcuts to RenkuOS's
++	# applications (see src/bin/renku_mac.cpp)
++	job x-vnd.Renku-mac {
++		launch /bin/renku_mac
++		no_safemode
++	}
++
+ 	job x-vnd.Renku-resize {
+ 		launch /bin/renku_resize
+ 		no_safemode
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index 0cf0a572..a729e13d 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -22,6 +22,7 @@ AddResources mountvolume : mountvolume.rdef ;
+ AddResources renku_apps : renku_apps.rdef ;
+ AddResources renku_resize : renku_resize.rdef ;
+ AddResources renku_drop : renku_drop.rdef ;
++AddResources renku_mac : renku_mac.rdef ;
+ AddResources notify : notify.rdef ;
+ AddResources setmime : setmime.rdef ;
+ AddResources urlwrapper : urlwrapper.rdef ;
+@@ -190,6 +191,14 @@ StdBinCommands
+ 	renku_drop.cpp
+ 	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
+ 
++# the Mac's languages and time zone, its shortcuts to RenkuOS's applications
++# (MutableLocaleRoster: private locale headers)
++ObjectHdrs [ FGristFiles renku_mac$(SUFOBJ) ]
++	: [ FDirName $(HAIKU_TOP) headers private locale ] ;
++StdBinCommands
++	renku_mac.cpp
++	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++
+ # puts back the apps installed before a new live image (needs the home volume)
+ # and tells about updates to them
+ StdBinCommands
+diff --git a/src/bin/renku_mac.cpp b/src/bin/renku_mac.cpp
+new file mode 100644
+index 00000000..d65a781d
+--- /dev/null
++++ b/src/bin/renku_mac.cpp
+@@ -0,0 +1,417 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * renku_mac: what the Mac and RenkuOS tell each other through the home
++ * folder, in ~/config/cache/renku-mac/. The Mac side (run-qemu-renku-arm64.sh,
++ * through renku_webdavd) makes that folder; without it this does nothing.
++ *
++ *   locale		written by the Mac: its languages, formats and time zone,
++ *			one "key=value" a line:
++ *				languages=ko,en
++ *				conventions=ko_KR
++ *				timezone=Asia/Seoul
++ *			taken once for a home folder, and only where nobody chose
++ *			yet: a Locale settings file that is there keeps the
++ *			languages and formats, a Time settings file the time zone.
++ *			~/config/settings/renku/mac-locale marks it done.
++ *   open/<name>	written by the Mac: an application to start, its
++ *			signature on the first line, its path on the second (used
++ *			when the signature is not known); taken, started, removed.
++ *   apps/list	written here: the applications, one a line,
++ *			"<n>\t<signature>\t<path>\t<name>", with apps/<n>.rgba,
++ *			its icon: 128x128, 32 bits a pixel, B_RGBA32's byte order
++ *			(blue, green, red, alpha). The Mac makes its shortcuts from
++ *			them (renkuos --mac-apps). Written again when what is
++ *			installed changes.
++ */
++
++
++#include <AppFileInfo.h>
++#include <Application.h>
++#include <Bitmap.h>
++#include <Directory.h>
++#include <Entry.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <FormattingConventions.h>
++#include <MessageRunner.h>
++#include <NodeInfo.h>
++#include <Path.h>
++#include <Roster.h>
++#include <String.h>
++#include <TimeZone.h>
++
++#include <MutableLocaleRoster.h>
++#include <syscalls.h>
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <string>
++#include <vector>
++
++
++using BPrivate::MutableLocaleRoster;
++
++
++static const char* kSignature = "application/x-vnd.Renku-mac";
++static const uint32 kMsgPoll = 'poll';
++static const bigtime_t kPollInterval = 2000000;
++static const int kAppsEvery = 15;	// polls: the apps looked at every 30 s
++static const int kIconSize = 128;
++
++static const char* kAppFolders[] = {
++	"/boot/system/apps",
++	"/boot/system/preferences",
++	"/boot/system/non-packaged/apps",
++	"/boot/home/config/non-packaged/apps",
++	"/boot/home/config/apps",
++	NULL
++};
++
++
++struct AppEntry {
++	std::string	name;
++	std::string	signature;
++	std::string	path;
++	entry_ref	ref;
++
++	bool operator<(const AppEntry& other) const
++	{
++		return strcasecmp(name.c_str(), other.name.c_str()) < 0;
++	}
++};
++
++
++class MacApp : public BApplication {
++public:
++								MacApp();
++
++	virtual	void				ReadyToRun();
++	virtual	void				MessageReceived(BMessage* message);
++
++private:
++			void				_Poll();
++			void				_TakeLocale();
++			void				_TakeOpenRequests();
++			void				_WriteApps();
++			void				_FindApps(const char* folder, int depth,
++									std::vector<AppEntry>& apps);
++
++			BPath				fFolder;
++			int					fPolls;
++			std::string			fLastList;
++};
++
++
++static bool
++exists(const char* path)
++{
++	struct stat st;
++	return stat(path, &st) == 0;
++}
++
++
++static std::string
++trimmed(const char* text)
++{
++	std::string s(text);
++	while (!s.empty() && (s[s.size() - 1] == '\n' || s[s.size() - 1] == '\r'
++			|| s[s.size() - 1] == ' '))
++		s.erase(s.size() - 1);
++	return s;
++}
++
++
++MacApp::MacApp()
++	:
++	BApplication(kSignature),
++	fPolls(0)
++{
++}
++
++
++void
++MacApp::ReadyToRun()
++{
++	if (find_directory(B_USER_CACHE_DIRECTORY, &fFolder, true) != B_OK
++		|| fFolder.Append("renku-mac") != B_OK) {
++		Quit();
++		return;
++	}
++	BMessage poll(kMsgPoll);
++	new BMessageRunner(be_app_messenger, &poll, kPollInterval);
++	_Poll();
++}
++
++
++void
++MacApp::MessageReceived(BMessage* message)
++{
++	if (message->what == kMsgPoll)
++		_Poll();
++	else
++		BApplication::MessageReceived(message);
++}
++
++
++void
++MacApp::_Poll()
++{
++	if (!exists(fFolder.Path())) {
++		fLastList.clear();
++		return;
++	}
++	_TakeLocale();
++	_TakeOpenRequests();
++	if (fPolls++ % kAppsEvery == 0)
++		_WriteApps();
++}
++
++
++void
++MacApp::_TakeLocale()
++{
++	BPath file(fFolder);
++	file.Append("locale");
++	BPath settings;
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &settings) != B_OK)
++		return;
++	BPath marker(settings);
++	marker.Append("renku/mac-locale");
++	if (exists(marker.Path()))
++		return;
++
++	FILE* in = fopen(file.Path(), "r");
++	if (in == NULL)
++		return;
++	std::string languages, conventions, timezone;
++	char line[512];
++	bool ended = false;
++	while (fgets(line, sizeof(line), in) != NULL) {
++		std::string s = trimmed(line);
++		if (s == "end")
++			ended = true;
++		else if (s.compare(0, 10, "languages=") == 0)
++			languages = s.substr(10);
++		else if (s.compare(0, 12, "conventions=") == 0)
++			conventions = s.substr(12);
++		else if (s.compare(0, 9, "timezone=") == 0)
++			timezone = s.substr(9);
++	}
++	fclose(in);
++	if (!ended)
++		return;	// not written whole yet
++
++	MutableLocaleRoster* roster = MutableLocaleRoster::Default();
++	BPath localeSettings(settings);
++	localeSettings.Append("Locale settings");
++	if (!exists(localeSettings.Path())) {
++		if (!languages.empty()) {
++			BMessage preferred;
++			size_t start = 0;
++			while (start <= languages.size()) {
++				size_t end = languages.find(',', start);
++				if (end == std::string::npos)
++					end = languages.size();
++				std::string language = languages.substr(start, end - start);
++				if (!language.empty())
++					preferred.AddString("language", language.c_str());
++				start = end + 1;
++			}
++			status_t status = roster->SetPreferredLanguages(&preferred);
++			syslog(LOG_INFO, "renku_mac: the Mac's languages, %s: %s",
++				languages.c_str(), strerror(status));
++		}
++		if (!conventions.empty()) {
++			BFormattingConventions formatting(conventions.c_str());
++			status_t status = roster->SetDefaultFormattingConventions(
++				formatting);
++			syslog(LOG_INFO, "renku_mac: the Mac's formats, %s: %s",
++				conventions.c_str(), strerror(status));
++		}
++	}
++
++	BPath timeSettings(settings);
++	timeSettings.Append("Time settings");
++	if (!timezone.empty() && !exists(timeSettings.Path())) {
++		BTimeZone zone(timezone.c_str());
++		if (zone.InitCheck() == B_OK && zone.ID() == timezone.c_str()) {
++			status_t status = roster->SetDefaultTimeZone(zone);
++			_kern_set_timezone(zone.OffsetFromGMT(), zone.ID().String(),
++				zone.ID().Length());
++			syslog(LOG_INFO, "renku_mac: the Mac's time zone, %s: %s",
++				timezone.c_str(), strerror(status));
++		} else {
++			syslog(LOG_INFO, "renku_mac: no time zone %s here",
++				timezone.c_str());
++		}
++	}
++
++	BPath markerFolder;
++	marker.GetParent(&markerFolder);
++	create_directory(markerFolder.Path(), 0755);
++	BFile(marker.Path(), B_CREATE_FILE | B_WRITE_ONLY);
++}
++
++
++void
++MacApp::_TakeOpenRequests()
++{
++	BPath folder(fFolder);
++	folder.Append("open");
++	BDirectory dir(folder.Path());
++	if (dir.InitCheck() != B_OK)
++		return;
++	BEntry entry;
++	while (dir.GetNextEntry(&entry) == B_OK) {
++		BPath path;
++		entry.GetPath(&path);
++		if (path.Leaf()[0] == '.')
++			continue;	// still being written
++		FILE* in = fopen(path.Path(), "r");
++		char signature[B_MIME_TYPE_LENGTH + 2] = "";
++		char appPath[B_PATH_NAME_LENGTH + 2] = "";
++		if (in != NULL) {
++			if (fgets(signature, sizeof(signature), in) != NULL)
++				fgets(appPath, sizeof(appPath), in);
++			fclose(in);
++		}
++		unlink(path.Path());
++		std::string sig = trimmed(signature), where = trimmed(appPath);
++
++		status_t status = B_ENTRY_NOT_FOUND;
++		team_id team = -1;
++		if (!sig.empty()) {
++			status = be_roster->Launch(sig.c_str(), (BMessage*)NULL, &team);
++			if (status == B_ALREADY_RUNNING) {
++				// in front, as a click in the Dock would
++				be_roster->ActivateApp(team);
++				status = B_OK;
++			}
++		}
++		if (status != B_OK && !where.empty()) {
++			entry_ref ref;
++			if (get_ref_for_path(where.c_str(), &ref) == B_OK) {
++				status = be_roster->Launch(&ref, (BMessage*)NULL, &team);
++				if (status == B_ALREADY_RUNNING) {
++					be_roster->ActivateApp(team);
++					status = B_OK;
++				}
++			}
++		}
++		syslog(LOG_INFO, "renku_mac: the Mac opens %s: %s",
++			sig.empty() ? where.c_str() : sig.c_str(), strerror(status));
++	}
++}
++
++
++void
++MacApp::_FindApps(const char* folder, int depth, std::vector<AppEntry>& apps)
++{
++	BDirectory dir(folder);
++	if (dir.InitCheck() != B_OK)
++		return;
++	BEntry entry;
++	while (dir.GetNextEntry(&entry, true) == B_OK) {
++		BPath path;
++		if (entry.GetPath(&path) != B_OK || path.Leaf()[0] == '.')
++			continue;
++		if (entry.IsDirectory()) {
++			if (depth > 0)
++				_FindApps(path.Path(), depth - 1, apps);
++			continue;
++		}
++		BFile file(&entry, B_READ_ONLY);
++		BAppFileInfo info(&file);
++		char signature[B_MIME_TYPE_LENGTH];
++		uint32 flags = 0;
++		if (info.InitCheck() != B_OK || info.GetSignature(signature) != B_OK
++			|| info.GetAppFlags(&flags) != B_OK
++			|| (flags & B_BACKGROUND_APP) != 0
++			|| access(path.Path(), X_OK) != 0)
++			continue;
++		AppEntry app;
++		app.name = path.Leaf();
++		app.signature = signature;
++		app.path = path.Path();
++		entry.GetRef(&app.ref);
++		bool seen = false;
++		for (size_t i = 0; i < apps.size(); i++) {
++			if (strcasecmp(apps[i].signature.c_str(), signature) == 0)
++				seen = true;
++		}
++		if (!seen)
++			apps.push_back(app);
++	}
++}
++
++
++void
++MacApp::_WriteApps()
++{
++	std::vector<AppEntry> apps;
++	for (int i = 0; kAppFolders[i] != NULL; i++)
++		_FindApps(kAppFolders[i], 1, apps);
++	std::sort(apps.begin(), apps.end());
++
++	std::string list;
++	for (size_t i = 0; i < apps.size(); i++) {
++		char number[16];
++		snprintf(number, sizeof(number), "%d", (int)i);
++		list += std::string(number) + "\t" + apps[i].signature + "\t"
++			+ apps[i].path + "\t" + apps[i].name + "\n";
++	}
++	BPath folder(fFolder);
++	folder.Append("apps");
++	BPath listPath(folder);
++	listPath.Append("list");
++	if (list == fLastList && exists(listPath.Path()))
++		return;
++
++	create_directory(folder.Path(), 0755);
++	BBitmap icon(BRect(0, 0, kIconSize - 1, kIconSize - 1), B_RGBA32);
++	for (size_t i = 0; i < apps.size(); i++) {
++		memset(icon.Bits(), 0, icon.BitsLength());
++		if (BNodeInfo::GetTrackerIcon(&apps[i].ref, &icon,
++				(icon_size)kIconSize) != B_OK)
++			continue;
++		char name[32];
++		snprintf(name, sizeof(name), "%d.rgba", (int)i);
++		BPath iconPath(folder);
++		iconPath.Append(name);
++		FILE* out = fopen(iconPath.Path(), "wb");
++		if (out == NULL)
++			continue;
++		const uint8* bits = (const uint8*)icon.Bits();
++		for (int row = 0; row < kIconSize; row++)
++			fwrite(bits + row * icon.BytesPerRow(), 4, kIconSize, out);
++		fclose(out);
++	}
++
++	// the list last, through a new name: the Mac never reads half of it
++	BPath partial(folder);
++	partial.Append(".list");
++	FILE* out = fopen(partial.Path(), "w");
++	if (out == NULL)
++		return;
++	fputs(list.c_str(), out);
++	fclose(out);
++	if (rename(partial.Path(), listPath.Path()) == 0)
++		fLastList = list;
++}
++
++
++int
++main()
++{
++	MacApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/bin/renku_mac.rdef b/src/bin/renku_mac.rdef
+new file mode 100644
+index 00000000..187f405f
+--- /dev/null
++++ b/src/bin/renku_mac.rdef
+@@ -0,0 +1,3 @@
++resource app_signature "application/x-vnd.Renku-mac";
++
++resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
