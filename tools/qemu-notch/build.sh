@@ -8,7 +8,7 @@
 set -e
 cd "$(dirname "$0")"
 build() {
-	clang ${1:+-isysroot "$1"} -dynamiclib -fobjc-arc -O2 -framework Cocoa -framework Carbon -framework Hypervisor -framework QuartzCore \
+	clang ${1:+-isysroot "$1"} -dynamiclib -fobjc-arc -O2 -framework Cocoa -framework Carbon -framework Hypervisor -framework QuartzCore -framework UniformTypeIdentifiers \
 		-o libqemu-notch.dylib qemu-notch.m 2>/dev/null || return 1
 	# optional: a copy of this folder fetched without it still has the dylib
 	if [ -f mic-status.m ]; then

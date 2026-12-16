@@ -16,7 +16,8 @@
 #     Mac window; a click on a window behind another gives it the focus,
 #     and the Mac's key window follows; the Mac's menu bar shows the
 #     front window's menus, and an item chosen there is chosen in RenkuOS
-#     (0080); with two displays RenkuOS's screen spans both; leaving
+#     (0080); files dragged out of one are fetched for the Finder (0081);
+#     with two displays RenkuOS's screen spans both; leaving
 #     seamless puts QEMU's window back;
 #   - closing the window saves the session, and the next start picks it up;
 #     the power button then shuts the guest down.
@@ -500,6 +501,33 @@ if [ -n "$home_token" ] && guest 'grep -q "menus %" /bin/renku_windows' 2>/dev/n
 	fi
 else
 	echo "skip  the Mac's menu bar (0080) -- an image from before it"
+fi
+# files dragged out of a seamless window, as if to the Finder (0081):
+# renku_windows --drag-test drags a folder as Tracker would, and what the
+# Mac's drag would drop is fetched from RenkuOS and unpacked
+if guest 'grep -q "drag-test" /bin/renku_windows' 2>/dev/null; then
+	guest 'mkdir -p /boot/home/drag-out && echo "renku drag out" > /boot/home/drag-out/note.txt' || true
+	guest 'renku_windows --drag-test /boot/home/drag-out >/dev/null 2>&1 &' || true
+	drag_token() { notch windows | tail -n +2 | awk -F'\t' '$2 == "renku drag test" {split($1, f, " "); print f[1]; exit}'; }
+	has_drag_window() { [ -n "$(drag_token)" ]; }
+	if wait_for 60 has_drag_window; then
+		rm -rf "$E2E_DIR/dragged" && mkdir -p "$E2E_DIR/dragged"
+		started="$(notch dragout "$(drag_token)" "$E2E_DIR/dragged")"
+		drag_done() { [ "$(notch dragresult)" != wait ]; }
+		wait_for 120 drag_done || true
+		result="$(notch dragresult)"
+		if [ "$started" = ok ] && [ "${result%% *}" = ok ] \
+			&& [ "$(cat "$E2E_DIR/dragged/drag-out/note.txt" 2>/dev/null)" = "renku drag out" ]; then
+			pass "a folder dragged out of a seamless window arrives on the Mac (${result#ok })"
+		else
+			fail "dragging out: $started, $result; on the Mac: $(ls -R "$E2E_DIR/dragged" 2>&1 | tr '\n' ' ')"
+		fi
+	else
+		fail "the drag test window did not come up: $(notch windows | tail -n +2 | cut -f2 | tr '\n' '|')"
+	fi
+	guest 'hey application/x-vnd.Renku-windows-drag-test quit' >/dev/null 2>&1 || true
+else
+	echo "skip  dragging out (0081) -- an image from before it"
 fi
 # two displays side by side, the second a Retina one: RenkuOS's screen spans
 # both, in the second's pixels (800+800 points wide, 600 high, at 2x)

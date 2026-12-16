@@ -74,6 +74,7 @@
 //
 // Loaded with DYLD_INSERT_LIBRARIES.
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -1043,13 +1044,9 @@ static NSURL* ClipFolder(void) {
     return [caches URLByAppendingPathComponent:@"RenkuOS/Clipboard" isDirectory:YES];
 }
 
-static NSArray<NSURL*>* ClipUntar(NSData* tar) {
+// a tar archive unpacked into folder (made), with what it holds; nil if not
+static NSArray<NSURL*>* UntarInto(NSData* tar, NSURL* folder) {
     NSFileManager* files = NSFileManager.defaultManager;
-    NSURL* top = ClipFolder();
-    [files removeItemAtURL:top error:nil];
-    NSURL* folder = [top URLByAppendingPathComponent:
-                         [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000]
-                                         isDirectory:YES];
     if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil])
         return nil;
     NSTask* task = [NSTask new];
@@ -1069,6 +1066,13 @@ static NSArray<NSURL*>* ClipUntar(NSData* tar) {
     NSArray<NSURL*>* placed = [files contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil
                                                       options:0 error:nil];
     return placed.count > 0 ? placed : nil;
+}
+
+static NSArray<NSURL*>* ClipUntar(NSData* tar) {
+    NSURL* top = ClipFolder();
+    [NSFileManager.defaultManager removeItemAtURL:top error:nil];
+    return UntarInto(tar, [top URLByAppendingPathComponent:
+        [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000] isDirectory:YES]);
 }
 
 static BOOL ClipSendAll(int fd, const void* data, size_t length) {
@@ -1650,6 +1654,10 @@ static void SeamKey(unsigned short key, BOOL down) {
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 
+static void SeamDragDown(void);
+static void SeamDragMoved(NSView* view, NSEvent* event);
+static void SeamDragUp(void);
+
 @interface QNSeamView : NSView
 @end
 @implementation QNSeamView {
@@ -1674,11 +1682,20 @@ static void SeamKey(unsigned short key, BOOL down) {
     SeamSendEvents(events);
 }
 - (void)mouseMoved:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
-- (void)mouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseDragged:(NSEvent*)event {
+    [self pointer:event button:NULL down:NO];
+    SeamDragMoved(self, event);
+}
 - (void)rightMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
 - (void)otherMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
-- (void)mouseDown:(NSEvent*)event { [self pointer:event button:"left" down:YES]; }
-- (void)mouseUp:(NSEvent*)event { [self pointer:event button:"left" down:NO]; }
+- (void)mouseDown:(NSEvent*)event {
+    SeamDragDown();
+    [self pointer:event button:"left" down:YES];
+}
+- (void)mouseUp:(NSEvent*)event {
+    [self pointer:event button:"left" down:NO];
+    SeamDragUp();
+}
 - (void)rightMouseDown:(NSEvent*)event { [self pointer:event button:"right" down:YES]; }
 - (void)rightMouseUp:(NSEvent*)event { [self pointer:event button:"right" down:NO]; }
 - (void)otherMouseDown:(NSEvent*)event { [self pointer:event button:"middle" down:YES]; }
@@ -1931,6 +1948,254 @@ static void SeamIconArrived(NSString* signature, NSData* png) {
     gSeamIcons[signature] = image ?: [NSNull null];
     if ([signature isEqual:gSeamFrontApp])
         SeamShowIdentity();
+}
+
+// --- dragging files out (arm64-patch 0081) ----------------------------------
+// A press in a seamless window that then leaves every one of them: "drag
+// <x> <y>" puts renku_windows' unseen catcher under the pointer in RenkuOS;
+// when what RenkuOS drags comes over it (Tracker's files), "dragged" says
+// which, and a Mac drag of file promises starts in their place -- the guest's
+// button let go -- so the Finder (or any app taking files) can take them.
+// Dropped, each is fetched ("fetch <id> <path>", a tar archive) and unpacked
+// where it was dropped.
+static BOOL gSeamDragDown;                 // main thread: the left button, pressed in one
+static BOOL gSeamDragOut;                  // main thread: "drag" sent for this press
+static BOOL gSeamDragStarted;              // main thread: the Mac's drag began
+static NSEvent* gSeamDragEvent;            // main thread: the last mouseDragged
+static __weak NSView* gSeamDragView;
+static CFAbsoluteTime gSeamDragSent;
+static NSString* gSeamDragTestDir;         // a test's: the promises kept there, no session
+static NSString* gSeamDragTestResult;
+static NSCondition* gSeamFetchLock;
+static NSMutableDictionary<NSNumber*, NSData*>* gSeamFetched;
+static int gSeamFetchNext;
+static NSOperationQueue* gSeamPromiseQueue;
+
+// a file or folder of RenkuOS's as a tar archive (not on the main thread)
+static NSData* SeamFetch(NSString* path) {
+    if (gSeamFetchLock == nil)
+        return nil;
+    [gSeamFetchLock lock];
+    int fetch = ++gSeamFetchNext;
+    [gSeamFetchLock unlock];
+    SeamSendLine([NSString stringWithFormat:@"fetch %d %@\n", fetch, path]);
+    NSDate* until = [NSDate dateWithTimeIntervalSinceNow:600];
+    NSData* tar = nil;
+    [gSeamFetchLock lock];
+    while ((tar = gSeamFetched[@(fetch)]) == nil && [gSeamFetchLock waitUntilDate:until])
+        ;
+    [gSeamFetched removeObjectForKey:@(fetch)];
+    [gSeamFetchLock unlock];
+    return tar.length > 0 ? tar : nil;
+}
+
+static void SeamFetchArrived(int fetch, NSData* tar) {     // SeamRead's thread
+    [gSeamFetchLock lock];
+    gSeamFetched[@(fetch)] = tar ?: [NSData data];
+    [gSeamFetchLock broadcast];
+    [gSeamFetchLock unlock];
+}
+
+// RenkuOS's path, fetched and put at destination; nil, or what went wrong
+static NSError* SeamFetchInto(NSString* path, NSURL* destination) {
+    NSData* tar = SeamFetch(path);
+    NSURL* folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"renkuos-drag-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+    NSArray<NSURL*>* placed = tar != nil ? UntarInto(tar, folder) : nil;
+    NSError* error = nil;
+    if (placed.count != 1)
+        error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError
+            userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:
+                @"%@ could not be fetched from RenkuOS", path.lastPathComponent]}];
+    else
+        [NSFileManager.defaultManager moveItemAtURL:placed[0] toURL:destination error:&error];
+    [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
+    return error;
+}
+
+@interface QNSeamPromises : NSObject <NSFilePromiseProviderDelegate, NSDraggingSource>
+@end
+@implementation QNSeamPromises
+- (NSString*)filePromiseProvider:(NSFilePromiseProvider*)provider fileNameForType:(NSString*)type {
+    return [provider.userInfo lastPathComponent];
+}
+- (void)filePromiseProvider:(NSFilePromiseProvider*)provider writePromiseToURL:(NSURL*)url
+          completionHandler:(void (^)(NSError*))done {
+    done(SeamFetchInto(provider.userInfo, url));
+}
+- (NSOperationQueue*)operationQueueForFilePromiseProvider:(NSFilePromiseProvider*)provider {
+    return gSeamPromiseQueue;
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationNone;
+}
+@end
+static QNSeamPromises* gSeamPromises;
+
+static void SeamDragReset(void) {
+    if (gSeamDragOut)
+        SeamSendLine(@"dragend\n");
+    gSeamDragDown = gSeamDragOut = gSeamDragStarted = NO;
+    gSeamDragEvent = nil;
+}
+
+static void SeamDragDown(void) {
+    SeamDragReset();
+    gSeamDragDown = YES;
+}
+
+static void SeamDragUp(void) {
+    if (!gSeamDragStarted)
+        SeamDragReset();
+}
+
+static void SeamDragMoved(NSView* view, NSEvent* event) {
+    if (!gSeamDragDown || gSeamDragStarted || gSeamScreenW <= 0)
+        return;
+    gSeamDragEvent = event;
+    gSeamDragView = view;
+    NSPoint screen = [view.window convertPointToScreen:event.locationInWindow];
+    for (NSWindow* window in gSeamWindows.allValues) {
+        if (window.isVisible && NSPointInRect(screen, window.frame)) {
+            // back over RenkuOS's windows: the catcher out of the way
+            if (gSeamDragOut)
+                SeamSendLine(@"dragend\n");
+            gSeamDragOut = NO;
+            return;
+        }
+    }
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (gSeamDragOut && now - gSeamDragSent < 0.05)
+        return;
+    gSeamDragSent = now;
+    NSPoint guest = SeamToGuest(screen);
+    guest.x = MAX(0, MIN(gSeamScreenW - 1, guest.x));
+    guest.y = MAX(0, MIN(gSeamScreenH - 1, guest.y));
+    SeamSendLine([NSString stringWithFormat:@"drag %.0f %.0f\n", guest.x, guest.y]);
+    gSeamDragOut = YES;
+}
+
+// "dragged": entries "d <path>" or "f <path>" (main thread)
+static void SeamDragged(NSArray<NSString*>* entries) {
+    if (!gSeamDragOut || gSeamDragStarted || !gSeamDragDown || entries.count == 0)
+        return;
+    gSeamDragStarted = YES;
+    if (gSeamPromises == nil) {
+        gSeamPromises = [QNSeamPromises new];
+        gSeamPromiseQueue = [NSOperationQueue new];
+        gSeamPromiseQueue.maxConcurrentOperationCount = 2;
+    }
+    NSView* view = gSeamDragView;
+    NSEvent* event = gSeamDragEvent;
+    NSString* testDir = gSeamDragTestDir;
+    // RenkuOS's drag ends on the catcher, which does nothing with it
+    SeamSendEvents(@"{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
+    SeamSendLine(@"dragend\n");
+    gSeamDragOut = NO;
+    gSeamDragDown = NO;
+    if (testDir != nil) {
+        gSeamDragTestDir = nil;
+        [gSeamPromiseQueue addOperationWithBlock:^{
+            NSMutableArray* names = [NSMutableArray array];
+            NSString* result = nil;
+            for (NSString* entry in entries) {
+                NSString* path = [entry substringFromIndex:2];
+                NSError* error = SeamFetchInto(path, [NSURL fileURLWithPath:
+                    [testDir stringByAppendingPathComponent:path.lastPathComponent]]);
+                if (error != nil) {
+                    result = [NSString stringWithFormat:@"no %@", error.localizedDescription];
+                    break;
+                }
+                [names addObject:entry];
+            }
+            result = result ?: [@"ok " stringByAppendingString:[names componentsJoinedByString:@"|"]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gSeamDragTestResult = result;
+                gSeamDragStarted = NO;
+            });
+        }];
+        return;
+    }
+    if (view == nil || event == nil) {
+        gSeamDragStarted = NO;
+        return;
+    }
+    NSPoint at = [view convertPoint:event.locationInWindow fromView:nil];
+    NSMutableArray<NSDraggingItem*>* items = [NSMutableArray array];
+    for (NSString* entry in entries) {
+        BOOL folder = [entry hasPrefix:@"d "];
+        NSString* path = [entry substringFromIndex:2];
+        UTType* type = folder ? UTTypeFolder
+            : ([UTType typeWithFilenameExtension:path.pathExtension] ?: UTTypeData);
+        NSFilePromiseProvider* provider = [[NSFilePromiseProvider alloc]
+            initWithFileType:type.identifier delegate:gSeamPromises];
+        provider.userInfo = path;
+        NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:provider];
+        CGFloat shift = 6 * items.count;
+        [item setDraggingFrame:NSMakeRect(at.x - 24 + shift, at.y - 24 - shift, 48, 48)
+                      contents:[NSWorkspace.sharedWorkspace iconForContentType:type]];
+        [items addObject:item];
+    }
+    NSDraggingSession* session = [view beginDraggingSessionWithItems:items event:event
+                                                              source:gSeamPromises];
+    session.animatesToStartingPositionsOnCancelOrFail = YES;
+    gSeamDragStarted = NO;
+}
+
+// the test's "dragout": a press in the middle of a seamless window, then the
+// pointer off to a place no seamless window covers, a step at a time
+static NSString* SeamDragOutTest(int32_t token, NSString* dir) {
+    QNSeamWindow* window = (QNSeamWindow*)gSeamWindows[@(token)];
+    NSView* view = window.contentView;
+    if (window == nil || view == nil)
+        return @"no such window";
+    NSPoint from = NSMakePoint(NSMidX(window.frame), NSMidY(window.frame));
+    NSPoint to = NSZeroPoint;
+    BOOL found = NO;
+    for (int i = 1; i < 10 && !found; i++) {
+        for (int j = 1; j < 10 && !found; j++) {
+            NSPoint p = NSMakePoint(gSeamVisible.origin.x + gSeamVisible.size.width * i / 10,
+                gSeamVisible.origin.y + gSeamVisible.size.height * j / 10);
+            BOOL covered = NO;
+            for (NSWindow* other in gSeamWindows.allValues)
+                covered |= other.isVisible && NSPointInRect(p, NSInsetRect(other.frame, -40, -40));
+            if (!covered) {
+                to = p;
+                found = YES;
+            }
+        }
+    }
+    if (!found)
+        return @"no free place";
+    gSeamDragTestDir = dir;
+    gSeamDragTestResult = nil;
+    NSEvent* (^event)(NSEventType, NSPoint) = ^(NSEventType type, NSPoint screen) {
+        return [NSEvent mouseEventWithType:type location:[window convertPointFromScreen:screen]
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    };
+    [view mouseDown:event(NSEventTypeLeftMouseDown, from)];
+    for (int step = 1; step <= 60; step++) {
+        // ten steps there, then a little to and fro while RenkuOS answers
+        double f = MIN(step, 10) / 10.0;
+        NSPoint p = NSMakePoint(from.x + (to.x - from.x) * f + (step > 10 ? (step % 2) * 3 : 0),
+            from.y + (to.y - from.y) * f);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * 0.15 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                if (gSeamDragDown && !gSeamDragStarted)
+                    [view mouseDragged:event(NSEventTypeLeftMouseDragged, p)];
+            });
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9.5 * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            if (gSeamDragDown && !gSeamDragStarted) {
+                [view mouseUp:event(NSEventTypeLeftMouseUp, to)];
+                if (gSeamDragTestResult == nil)
+                    gSeamDragTestResult = @"no RenkuOS said nothing was dragged";
+            }
+        });
+    return @"ok";
 }
 
 // --- the Mac's menu bar (arm64-patch 0080) -----------------------------------
@@ -2234,6 +2499,29 @@ static void SeamRead(int fd) {             // a thread of its own
             continue;
         }
         int count, screenW, screenH;
+        int fetch, dragCount;
+        size_t fetchLength;
+        if (sscanf(line, "file %d %zu", &fetch, &fetchLength) == 2) {
+            NSMutableData* tar = [NSMutableData dataWithLength:fetchLength <= (256u << 20) ? fetchLength : 0];
+            if (fetchLength > (256u << 20) || (fetchLength > 0
+                    && fread(tar.mutableBytes, 1, fetchLength, in) != fetchLength)) {
+                SeamFetchArrived(fetch, nil);
+                break;
+            }
+            SeamFetchArrived(fetch, tar);
+            continue;
+        }
+        if (sscanf(line, "dragged %d", &dragCount) == 1) {
+            NSMutableArray<NSString*>* entries = [NSMutableArray array];
+            for (int i = 0; i < dragCount && i < 256 && getline(&line, &capacity, in) > 0; i++) {
+                NSString* text = [[NSString stringWithUTF8String:line]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                if (text.length > 2 && ([text hasPrefix:@"d "] || [text hasPrefix:@"f "]))
+                    [entries addObject:text];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ SeamDragged(entries); });
+            continue;
+        }
         int menuToken, menuCount;
         if (sscanf(line, "menus %d %d", &menuToken, &menuCount) == 2) {
             NSMutableArray<NSString*>* lines = [NSMutableArray array];
@@ -2464,6 +2752,8 @@ static void SetUpSeamless(void) {
     InstallSizing();
 
     gSeamPort = atoi(port);
+    gSeamFetchLock = [NSCondition new];
+    gSeamFetched = [NSMutableDictionary dictionary];
     const char* menus = getenv("QEMU_SEAMLESS_MENUS");
     gSeamMenusOff = menus != NULL && strcmp(menus, "0") == 0;
     gSeamQMPPath = getenv("QEMU_SEAMLESS_QMP");
@@ -2532,6 +2822,10 @@ static void SetUpSeamless(void) {
 //   screens [<x>,<y>,<w>,<h>,<scale> ...]  seamless (again) as if these were
 //                            the displays (points, the host's first; none:
 //                            the real ones): "ok <guest w>x<guest h>"
+//   dragout <token> <dir>    a press in that seamless window and the pointer
+//                            off it, as if to the Finder: what RenkuOS
+//                            drags is fetched into dir (0081)
+//   dragresult               "ok <d|f path>|...", "no <why>", or "wait"
 //   menubar                  "ok <n>", then the menu bar's titles a line
 //                            each, RenkuOS's marked "* " (0080)
 //   choose <menu>/<item>     that item of RenkuOS's menu chosen, by titles
@@ -2567,6 +2861,11 @@ static NSString* TestCommand(NSString* line) {
         return gSeamOn ? [NSString stringWithFormat:@"ok %.0fx%.0f", gSeamSize.width, gSeamSize.height]
             : @"no";
     }
+    if ([command isEqual:@"dragout"] && words.count >= 3)
+        return SeamDragOutTest(words[1].intValue, [[words subarrayWithRange:
+            NSMakeRange(2, words.count - 2)] componentsJoinedByString:@" "]);
+    if ([command isEqual:@"dragresult"])
+        return gSeamDragTestResult ?: @"wait";
     if ([command isEqual:@"menubar"]) {
         NSMenu* bar = NSApp.mainMenu;
         NSMutableString* out = [NSMutableString string];

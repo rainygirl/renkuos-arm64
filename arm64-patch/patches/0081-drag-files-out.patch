@@ -1,0 +1,340 @@
+From: RENKU arm64
+Subject: [PATCH] renku_windows: files dragged out of RenkuOS, for the Mac
+
+In seamless mode (0067) a file dragged in a Tracker window stopped at the
+edge of RenkuOS's windows: past them the Mac's pointer was over the Mac's
+own windows, and RenkuOS's drag had nowhere to go. renku_windows now helps
+the Mac take it:
+
+	drag <x> <y>		the Mac's pointer, its button down, left RenkuOS's
+				windows there: an unseen window (its own, never
+				listed) is put under it, and when what RenkuOS
+				drags comes over it -- a message with "refs", as
+				Tracker's -- "dragged <n>" and n lines
+				"<d|f> <path>" go back, once a drag
+	dragend			the button is up: the unseen window goes
+	fetch <id> <path>	"file <id> <length>" and the file or folder as a
+				tar archive, 256 MB at most (0: it could not be)
+
+The Mac then starts a drag of file promises in RenkuOS's place, lets go of
+RenkuOS's button (its drag ends on the unseen window, which does nothing
+with it), and fetches each item once the Finder takes it.
+
+renku_windows --drag-test <path> opens a window that drags that path when
+pressed, as Tracker would, for tests/window-e2e.sh.
+
+---
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index e54d7ce4..fb589702 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -38,6 +38,18 @@
+  *				flags: "e" enabled, "m" marked, "s" it has a
+  *				submenu, "-" a separator. n 0: no menu bar.
+  *	menu <token> <path>	(0080) that item chosen, as a click would
++ *	drag <x> <y>		(0081) the Mac's pointer, its button down, left
++ *				RenkuOS's windows there: an unseen window is put
++ *				under it, and when what RenkuOS drags (Tracker's
++ *				files) comes over it, "dragged <n>\n" and n lines
++ *				"<d|f> <path>" are sent back, once a drag
++ *	dragend			the button is up: the unseen window goes
++ *	fetch <id> <path>	"file <id> <length>\n" and that many bytes: the
++ *				file or folder as a tar archive, 256 MB at most
++ *				(length 0: it could not be made)
++ *
++ * (renku_windows --drag-test <path>: a window that, pressed, drags that
++ * file, as Tracker would; for tests/window-e2e.sh.)
+  *
+  * Clicks and keys reach RenkuOS as any other.
+  */
+@@ -46,6 +58,9 @@
+ #include <AppFileInfo.h>
+ #include <Application.h>
+ #include <Bitmap.h>
++#include <Path.h>
++#include <View.h>
++#include <Window.h>
+ #include <BitmapStream.h>
+ #include <DataIO.h>
+ #include <Entry.h>
+@@ -68,6 +83,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
+ #include <sys/time.h>
+ #include <unistd.h>
+ 
+@@ -79,6 +96,8 @@
+ static const int kPort = 2286;
+ static const bigtime_t kInterval = 50000;
+ static const int kListeners = 4;
++static const off_t kMaxFetch = 256LL << 20;
++static const float kCatcherSize = 240;
+ 
+ 
+ static bool
+@@ -181,6 +200,11 @@ describe_windows()
+ 			|| !frame.IsValid())
+ 			continue;
+ 		client_window_info* info = get_window_info(tokens[i]);
++		if (info != NULL && info->team == getpid()) {
++			// the drag catcher's: not one to show
++			free(info);
++			continue;
++		}
+ 		uint32 flags = 0;
+ 		if ((shape & BPrivate::WINDOW_SHAPE_VISIBLE) == 0) {
+ 			// a minimized window, for the Mac's Dock menu; nothing else that
+@@ -382,6 +406,126 @@ application_icon(const char* signature)
+ }
+ 
+ 
++// #pragma mark - dragging out (0081)
++
++
++/*!	\a path as a tar archive in \a tar; false when it could not be made. */
++static bool
++path_to_tar(const char* path, std::string& tar)
++{
++	tar.clear();
++	BPath entry(path);
++	BPath parent;
++	if (entry.InitCheck() != B_OK || entry.GetParent(&parent) != B_OK)
++		return false;
++	char file[64];
++	snprintf(file, sizeof(file), "/tmp/renku-windows-%" B_PRId64 ".tar",
++		(int64)system_time());
++	pid_t child = fork();
++	if (child == 0) {
++		execl("/bin/tar", "tar", "-cf", file, "-C", parent.Path(),
++			entry.Leaf(), (char*)NULL);
++		_exit(127);
++	}
++	int status = -1;
++	if (child < 0 || waitpid(child, &status, 0) != child
++		|| !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++		unlink(file);
++		return false;
++	}
++	struct stat info;
++	bool made = false;
++	FILE* in = fopen(file, "rb");
++	if (in != NULL && fstat(fileno(in), &info) == 0 && info.st_size > 0
++		&& info.st_size <= kMaxFetch) {
++		tar.resize(info.st_size);
++		made = fread(&tar[0], 1, tar.size(), in) == tar.size();
++	}
++	if (in != NULL)
++		fclose(in);
++	unlink(file);
++	if (!made)
++		tar.clear();
++	return made;
++}
++
++
++/*!	What a drag carries, as it is sent ("" when it is no files). */
++static std::string
++dragged_files(const BMessage* drag)
++{
++	std::string lines;
++	int count = 0;
++	entry_ref ref;
++	for (int32 i = 0; drag != NULL && drag->FindRef("refs", i, &ref) == B_OK
++			&& count < 256; i++) {
++		BEntry entry(&ref);
++		BPath path;
++		if (entry.GetPath(&path) != B_OK || strchr(path.Path(), '\n') != NULL)
++			continue;
++		lines += std::string(entry.IsDirectory() ? "d " : "f ") + path.Path()
++			+ "\n";
++		count++;
++	}
++	if (count == 0)
++		return "";
++	char header[32];
++	snprintf(header, sizeof(header), "dragged %d\n", count);
++	return header + lines;
++}
++
++
++/*!	Unseen, under the Mac's pointer once it has left RenkuOS's windows: what
++	RenkuOS drags comes over it. */
++class CatcherView : public BView {
++public:
++	CatcherView(BRect frame)
++		:
++		BView(frame, "catcher", B_FOLLOW_ALL, B_WILL_DRAW)
++	{
++		SetViewColor(B_TRANSPARENT_COLOR);
++	}
++
++	virtual void MouseMoved(BPoint where, uint32 transit,
++		const BMessage* drag);
++	virtual void MessageReceived(BMessage* message)
++	{
++		if (message->WasDropped()) {
++			// the Mac has it: nothing to do here
++			Window()->Hide();
++			return;
++		}
++		BView::MessageReceived(message);
++	}
++};
++
++
++class DragTestView : public BView {
++public:
++	DragTestView(BRect frame, const char* path)
++		:
++		BView(frame, "drag test", B_FOLLOW_ALL, B_WILL_DRAW),
++		fPath(path)
++	{
++		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++	}
++
++	virtual void MouseDown(BPoint where)
++	{
++		BMessage drag(B_SIMPLE_DATA);
++		entry_ref ref;
++		if (get_ref_for_path(fPath.c_str(), &ref) != B_OK)
++			return;
++		drag.AddRef("refs", &ref);
++		DragMessage(&drag, BRect(where.x - 16, where.y - 16, where.x + 16,
++			where.y + 16));
++	}
++
++private:
++	std::string fPath;
++};
++
++
+ class WindowsApp : public BApplication {
+ public:
+ 	WindowsApp()
+@@ -395,6 +539,15 @@ public:
+ 
+ 	virtual void ReadyToRun()
+ 	{
++		fCatcher = new BWindow(BRect(0, 0, kCatcherSize - 1,
++				kCatcherSize - 1), "renku drag catcher",
++			B_NO_BORDER_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL,
++			B_NOT_MOVABLE | B_NOT_RESIZABLE | B_AVOID_FOCUS
++				| B_NOT_ANCHORED_ON_ACTIVATE, B_ALL_WORKSPACES);
++		fCatcher->AddChild(new CatcherView(fCatcher->Bounds()));
++		fCatcher->Hide();
++		fCatcher->Show();
++			// running, still hidden
+ 		resume_thread(spawn_thread(_Listen, "renku windows listener",
+ 			B_NORMAL_PRIORITY, this));
+ 		resume_thread(spawn_thread(_Watch, "renku windows watcher",
+@@ -548,7 +701,30 @@ private:
+ 			pthread_mutex_unlock(&fLock);
+ 		} else if (sscanf(line, "front %" B_SCNd32, &token) == 1)
+ 			do_window_action(token, B_BRING_TO_FRONT, BRect(), false);
+-		else if (sscanf(line, "menus %" B_SCNd32, &token) == 1) {
++		else if (strncmp(line, "drag ", 5) == 0) {
++			float x, y;
++			if (sscanf(line, "drag %f %f", &x, &y) == 2)
++				_Catch(socket, x, y);
++		} else if (strcmp(line, "dragend") == 0) {
++			if (fCatcher->Lock()) {
++				if (!fCatcher->IsHidden())
++					fCatcher->Hide();
++				fCatcher->Unlock();
++			}
++		} else if (strncmp(line, "fetch ", 6) == 0) {
++			int id, at = 0;
++			if (sscanf(line, "fetch %d %n", &id, &at) >= 1 && at > 0) {
++				std::string tar;
++				path_to_tar(line + at, tar);
++				char header[64];
++				snprintf(header, sizeof(header), "file %d %zu\n", id,
++					tar.size());
++				pthread_mutex_lock(&fLock);
++				if (send_all(socket, header, strlen(header)))
++					send_all(socket, tar);
++				pthread_mutex_unlock(&fLock);
++			}
++		} else if (sscanf(line, "menus %" B_SCNd32, &token) == 1) {
+ 			std::string menus = describe_menus(token);
+ 			pthread_mutex_lock(&fLock);
+ 			send_all(socket, menus);
+@@ -591,6 +767,46 @@ private:
+ 		return B_OK;
+ 	}
+ 
++public:
++	/*!	A drag came over the catcher: the Mac that asked hears what it is,
++		once a drag. */
++	void Dragged(const BMessage* drag)
++	{
++		pthread_mutex_lock(&fLock);
++		int socket = fDragSocket;
++		bool told = fDragTold;
++		pthread_mutex_unlock(&fLock);
++		if (socket < 0 || told)
++			return;
++		std::string files = dragged_files(drag);
++		if (files.empty())
++			return;
++		pthread_mutex_lock(&fLock);
++		fDragTold = true;
++		send_all(socket, files);
++		pthread_mutex_unlock(&fLock);
++	}
++
++private:
++	void _Catch(int socket, float x, float y)
++	{
++		if (!fCatcher->Lock())
++			return;
++		bool fresh = fCatcher->IsHidden();
++		fCatcher->MoveTo(x - kCatcherSize / 2, y - kCatcherSize / 2);
++		if (fresh)
++			fCatcher->Show();
++		fCatcher->Unlock();
++		pthread_mutex_lock(&fLock);
++		if (fresh || fDragSocket != socket)
++			fDragTold = false;
++		fDragSocket = socket;
++		pthread_mutex_unlock(&fLock);
++	}
++
++	BWindow*			fCatcher = NULL;
++	int					fDragSocket = -1;
++	bool				fDragTold = false;
+ 	pthread_mutex_t		fLock;
+ 	int					fSockets[kListeners];
+ 	bigtime_t			fSince[kListeners];
+@@ -600,9 +816,27 @@ private:
+ };
+ 
+ 
++void
++CatcherView::MouseMoved(BPoint where, uint32 transit, const BMessage* drag)
++{
++	if (drag != NULL)
++		((WindowsApp*)be_app)->Dragged(drag);
++}
++
++
+ int
+-main()
++main(int argc, char** argv)
+ {
++	if (argc == 3 && strcmp(argv[1], "--drag-test") == 0) {
++		BApplication app("application/x-vnd.Renku-windows-drag-test");
++		BWindow* window = new BWindow(BRect(200, 200, 439, 379),
++			"renku drag test", B_TITLED_WINDOW, B_NOT_RESIZABLE
++				| B_QUIT_ON_WINDOW_CLOSE);
++		window->AddChild(new DragTestView(window->Bounds(), argv[2]));
++		window->Show();
++		app.Run();
++		return 0;
++	}
+ 	WindowsApp app;
+ 	app.Run();
+ 	// The listener, reader and watcher threads still use the application's
