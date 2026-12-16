@@ -181,7 +181,9 @@ and View; choosing an item there chooses it in RenkuOS
 (`RENKU_SEAMLESS_MENUS=0` keeps QEMU's menus). Files and folders dragged
 out of a Tracker window onto the Finder, the Desktop or any Mac app that
 takes files are copied there (`0081`, up to 256 MB an item). Control-Command-S again
-brings QEMU's window back.
+brings QEMU's window back. When RenkuOS restarts (the first start's
+restart too), QEMU's window shows the boot, and seamless mode comes back
+with the desktop.
 `RENKU_SEAMLESS=0` leaves it out.
 
 Each Mac window carries its RenkuOS window's title (Mission Control, the

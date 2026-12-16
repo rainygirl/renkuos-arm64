@@ -278,7 +278,7 @@ wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
 dark_mode() { [ "$(guest 'screenmode --dark-mode' 2>/dev/null)" = on ]; }
-wait_for 60 dark_mode && pass "RenkuOS turned dark with the Mac (0090, 0096)" \
+wait_for 60 dark_mode && pass "RenkuOS turned dark with the Mac (0090, 0094)" \
 	|| fail "RenkuOS is not dark: screenmode says '$(guest 'screenmode --dark-mode' 2>&1 | head -c 200)'"
 sleep 20
 
@@ -439,6 +439,55 @@ else
 	fail "$matched of ${count:-0} windows show what RenkuOS's screen has there"
 fi
 
+# what changes inside a window, the list of windows the same, shows too:
+# Deskbar's clock at the next minute (QEMU marks its view's bounds, the
+# guest's pixels: read as the view's points, a Retina Mac painted twice as
+# far, and typing showed only once something else repainted)
+deskbar="$(notch windows | awk -F'\t' '$2 == "Deskbar" {split($1, f, " "); print f[1], f[7], f[8]; exit}')"
+if [ -n "$deskbar" ]; then
+	read -r dtoken dx dy <<<"$deskbar"
+	minute="$(guest 'date +%H%M' 2>/dev/null)"
+	next_minute() { [ "$(guest 'date +%H%M' 2>/dev/null)" != "$minute" ]; }
+	wait_for 75 next_minute || true
+	sleep 3
+	qmp screendump "$E2E_DIR/clock-screen.ppm" || true
+	sleep 1
+	notch picture "$dtoken" "$E2E_DIR/clock-window.ppm" >/dev/null
+	stale="$(python3 -I - "$E2E_DIR/clock-screen.ppm" "$E2E_DIR/clock-window.ppm" "$dx" "$dy" <<'PY'
+import sys
+def ppm(path):
+    data = open(path, "rb").read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos+1].isspace(): pos += 1
+        end = pos
+        while not data[end:end+1].isspace(): end += 1
+        fields.append(int(data[pos:end]) if fields else data[pos:end]); pos = end
+    return fields[1], fields[2], data[pos+1:]
+sw, sh, screen = ppm(sys.argv[1])
+ww, wh, window = ppm(sys.argv[2])
+gx, gy = int(float(sys.argv[3])), int(float(sys.argv[4]))
+off = total = 0
+for y in range(wh):
+    for x in range(ww):
+        if not (0 <= gx + x < sw and 0 <= gy + y < sh): continue
+        a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
+        b = screen[((gy + y) * sw + gx + x) * 3:((gy + y) * sw + gx + x) * 3 + 3]
+        total += 1
+        off += sum(abs(p - q) for p, q in zip(a, b)) > 120
+print(off, total)
+PY
+)"
+	read -r off total <<<"$stale"
+	if [ -n "$total" ] && [ "$total" -gt 0 ] && [ "$off" -le $(( total / 500 )) ]; then
+		pass "a change inside a window shows on the Mac (Deskbar's clock: $off of $total pixels differ)"
+	else
+		fail "Deskbar's Mac window still shows what was there before its clock changed (${off:-?} of ${total:-?} pixels differ)"
+	fi
+else
+	fail "no Deskbar among the Mac's windows: $(notch windows | tail -n +2 | cut -f2 | tr '\n' '|')"
+fi
+
 # a new RenkuOS window gets a Mac window; a click on the one behind it
 # gives that one the focus, and the Mac's key window follows
 home_token="$(awk 'NR > 1 && $2 == 1 {print $1; exit}' < <(guest_windows))"
@@ -466,6 +515,23 @@ if [ -n "$home_token" ]; then
 	else
 		fail "after the click: RenkuOS's focus ${focused:-none}, the Mac's key window ${key:-none}, wanted $home_token"
 	fi
+fi
+section "a restart in seamless mode"
+# the guest restarting (as the first boot does, 0046) takes renku_windows'
+# connection away without a word: QEMU's window comes back for the boot,
+# and seamless mode once the desktop is up again
+seam_count() { notch windows | head -1 | cut -d' ' -f2; }
+seam_gone() { [ "$(seam_count)" = 0 ]; }
+seam_back() { [ "$(seam_count)" -ge 2 ] 2>/dev/null; }
+guest '(sleep 1; shutdown -r) </dev/null >/dev/null 2>&1 &' || true
+if wait_for 120 seam_gone; then
+	if wait_for 900 seam_back && wait_for 300 desktop_up; then
+		pass "after a restart RenkuOS's windows are the Mac's again ($(seam_count) of them)"
+	else
+		fail "seamless mode did not come back after a restart: $(notch windows | head -1)"
+	fi
+else
+	fail "a restart left the Mac's windows as they were: $(notch windows | head -1)"
 fi
 section "titles and the Dock"
 # who they are: titles, the Dock's icon, the Dock's menu

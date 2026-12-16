@@ -1523,6 +1523,7 @@ static const CFAbsoluteTime kSeamPixelsPatience = 10;   // for an answer
 
 static void SeamApply(NSArray* windows, int screenW, int screenH);
 static void SeamEnter(void);
+static BOOL SeamCanEnter(void);
 static void SeamLeave(void);
 
 // QMP: one connection of its own, commands fire and forget; its answers are
@@ -1530,30 +1531,56 @@ static void SeamLeave(void);
 static dispatch_queue_t gSeamQMPQueue;
 static int gSeamQMPFd = -1;                // on gSeamQMPQueue
 
+static void SeamGuestReset(void);
+
+// QEMU's monitor for seamless mode: input events go in, and its events are
+// read for one, RESET -- the guest restarting (the first boot's, 0046, for
+// one). The guest's end of renku_windows' connection is gone then without a
+// word, and slirp keeps the Mac's end open: nothing else would tell.
+static void SeamQMPConnect(void) {         // on gSeamQMPQueue
+    if (gSeamQMPPath == NULL || gSeamQMPFd >= 0)
+        return;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return;
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strlcpy(address.sun_path, gSeamQMPPath, sizeof(address.sun_path));
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    if (connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
+        close(fd);
+        return;
+    }
+    const char* hello = "{\"execute\":\"qmp_capabilities\"}\n";
+    send(fd, hello, strlen(hello), 0);
+    gSeamQMPFd = fd;
+    [NSThread detachNewThreadWithBlock:^{
+        FILE* in = fdopen(dup(fd), "r");
+        char* line = NULL;
+        size_t capacity = 0;
+        while (in != NULL && getline(&line, &capacity, in) > 0) {
+            if (strstr(line, "\"event\"") != NULL && strstr(line, "\"RESET\"") != NULL)
+                dispatch_async(dispatch_get_main_queue(), ^{ SeamGuestReset(); });
+        }
+        free(line);
+        if (in != NULL)
+            fclose(in);
+        dispatch_async(gSeamQMPQueue, ^{
+            if (gSeamQMPFd == fd) {
+                close(gSeamQMPFd);
+                gSeamQMPFd = -1;
+            }
+        });
+    }];
+}
+
 static void SeamQMPSend(NSString* command) {
     if (gSeamQMPPath == NULL)
         return;
     dispatch_async(gSeamQMPQueue, ^{
-        if (gSeamQMPFd < 0) {
-            int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-            struct sockaddr_un address = {.sun_family = AF_UNIX};
-            strlcpy(address.sun_path, gSeamQMPPath, sizeof(address.sun_path));
-            int one = 1;
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-            if (fd < 0 || connect(fd, (struct sockaddr*)&address, sizeof(address)) != 0) {
-                if (fd >= 0)
-                    close(fd);
-                return;
-            }
-            const char* hello = "{\"execute\":\"qmp_capabilities\"}\n";
-            send(fd, hello, strlen(hello), 0);
-            gSeamQMPFd = fd;
-            [NSThread detachNewThreadWithBlock:^{
-                char buffer[4096];
-                while (read(fd, buffer, sizeof(buffer)) > 0)
-                    ;
-            }];
-        }
+        SeamQMPConnect();
+        if (gSeamQMPFd < 0)
+            return;
         const char* text = command.UTF8String;
         size_t length = strlen(text);
         if (send(gSeamQMPFd, text, length, 0) != (ssize_t)length
@@ -1920,12 +1947,16 @@ static void SetNeedsDisplayInRect(NSView* self, SEL _cmd, NSRect rect) {
     gDamageArea += inside.size.width * inside.size.height;
     if (!gSeamOn || self != gSeamView)
         return;
-    NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, @selector(frame));
-    if (frame.size.width <= 0 || frame.size.height <= 0 || gSeamScreenW <= 0) {
+    // QEMU marks in its view's bounds, which it sizes to the guest's screen
+    // (-updateBounds: the guest's pixels, not the view's points -- on a
+    // Retina display the frame is half as big, and a change was painted
+    // where twice its coordinates are, so what was typed did not show)
+    NSRect bounds = self.bounds;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0 || gSeamScreenW <= 0) {
         SeamInvalidate(CGRectInfinite);
         return;
     }
-    double fx = gSeamScreenW / frame.size.width, fy = gSeamScreenH / frame.size.height;
+    double fx = gSeamScreenW / bounds.size.width, fy = gSeamScreenH / bounds.size.height;
     CGRect down = CGRectMake(rect.origin.x * fx, rect.origin.y * fy,
         rect.size.width * fx, rect.size.height * fy);
     CGRect up = down;
@@ -2661,10 +2692,12 @@ static void SetUpDockMenu(void) {
 static void SeamApply(NSArray* windows, int screenW, int screenH) {
     gSeamScreenW = screenW;
     gSeamScreenH = screenH;
-    if (gSeamWanted && !gSeamOn) {
-        gSeamWanted = NO;
+    // (wanted until it is entered: QEMU's window may not be there yet)
+    if (gSeamWanted && !gSeamOn && SeamCanEnter()) {
         gSeamLast = nil;
         SeamEnter();
+        if (gSeamOn)
+            gSeamWanted = NO;
     }
     gSeamLast = windows;
     if (!gSeamOn)
@@ -2901,9 +2934,9 @@ static void SeamRead(int fd) {             // a thread of its own
     });
 }
 
-// The Mac's light or dark appearance, for RenkuOS's (0096): told to
+// The Mac's light or dark appearance, for RenkuOS's (0094): told to
 // renku_windows on each connection and when the Mac switches, unless
-// QEMU_FOLLOW_APPEARANCE=0. A renku_windows from before 0096 ignores it.
+// QEMU_FOLLOW_APPEARANCE=0. A renku_windows from before 0094 ignores it.
 static BOOL gSeamAppearance = YES;
 
 static NSString* SeamAppearanceLine(void) {
@@ -2984,6 +3017,27 @@ static NSArray* SeamScreens(void) {
         [out addObject:@(screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1)];
     }
     return out;
+}
+
+static BOOL SeamCanEnter(void) {
+    NSWindow* host = SeamQemuWindow();
+    return !gSeamOn && gOverlay == nil && host != nil
+        && (host.styleMask & NSWindowStyleMaskFullScreen) == 0;
+}
+
+// The guest restarted: renku_windows' connection is dropped (its windows
+// gone with it), QEMU's window comes back for the boot, and seamless mode
+// again once renku_windows says where the windows are.
+static void SeamGuestReset(void) {         // main thread
+    dispatch_async(gSeamQueue, ^{
+        if (gSeamFd >= 0)
+            shutdown(gSeamFd, SHUT_RDWR);  // SeamRead ends, SeamConnect again
+    });
+    gSeamLast = nil;
+    if (gSeamOn) {
+        SeamLeave();
+        gSeamWanted = YES;
+    }
 }
 
 static void SeamEnter(void) {
@@ -3116,7 +3170,10 @@ static void SetUpSeamless(void) {
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gSeamQueue);
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
         2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
-    dispatch_source_set_event_handler(timer, ^{ SeamConnect(); });
+    dispatch_source_set_event_handler(timer, ^{
+        SeamConnect();
+        dispatch_async(gSeamQMPQueue, ^{ SeamQMPConnect(); });
+    });
     dispatch_resume(timer);
     const char* follow = getenv("QEMU_FOLLOW_APPEARANCE");
     gSeamAppearance = follow == NULL || strcmp(follow, "0") != 0;

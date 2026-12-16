@@ -1248,7 +1248,7 @@ if [ "${#ENV_ARGS[@]}" -gt 0 ] && [ -n "$SEAM_PORT" ]; then
 	[ "${RENKU_SEAMLESS_MENUS:-1}" = "1" ] || ENV_ARGS+=(QEMU_SEAMLESS_MENUS=0)
 	# (0095: a covered window's own pixels, asked of renku_windows)
 	[ "${RENKU_SEAMLESS_PIXELS:-1}" = "1" ] || ENV_ARGS+=(QEMU_SEAMLESS_PIXELS=0)
-	# RenkuOS turns light or dark with the Mac (arm64-patch 0096, through
+	# RenkuOS turns light or dark with the Mac (arm64-patch 0094, through
 	# renku_windows); RENKU_FOLLOW_MAC_APPEARANCE=0 leaves it to Screen.
 	[ "${RENKU_FOLLOW_MAC_APPEARANCE:-1}" = "1" ] || ENV_ARGS+=(QEMU_FOLLOW_APPEARANCE=0)
 fi

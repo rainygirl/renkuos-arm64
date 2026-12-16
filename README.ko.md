@@ -171,7 +171,8 @@ RenkuOS 창의 메뉴가 QEMU의 앱 메뉴와 View 사이에 나타나고(`0080
 고르면 RenkuOS에서 그 항목이 실행됩니다(`RENKU_SEAMLESS_MENUS=0`이면 QEMU의
 메뉴를 그대로 둡니다). Tracker 창에서 파일이나 폴더를 끌어 Finder, 맥 데스크탑,
 파일을 받는 맥 앱에 놓으면 그리로 복사됩니다(`0081`, 항목 하나에 256 MB까지). Control-Command-S를 한 번 더 누르면
-QEMU 창으로 돌아옵니다. `RENKU_SEAMLESS=0`이면 이 기능을 뺍니다.
+QEMU 창으로 돌아옵니다. RenkuOS가 다시 시작하면(처음 시작할 때의 재시작도) 부팅 동안은
+QEMU 창이 보이고, 데스크톱이 뜨면 다시 심리스가 됩니다. `RENKU_SEAMLESS=0`이면 이 기능을 뺍니다.
 
 맥 창마다 RenkuOS 창의 제목이 붙습니다(Mission Control, Window 메뉴). QEMU의
 Dock 아이콘은, 그리고 그와 함께 Cmd-Tab의 아이콘도, 앞에 있는 RenkuOS 앱의
