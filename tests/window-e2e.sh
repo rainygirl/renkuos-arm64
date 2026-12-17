@@ -665,7 +665,20 @@ if guest 'grep -q "pixels-test" /bin/renku_windows' 2>/dev/null; then
 		guest_windows 2>/dev/null | awk -F'\t' -v t="$1" \
 			'$4 == t {split($1, f, " "); print f[1], f[3], f[4], f[5], f[6], $5; exit}'
 	}
-	back_covered() { [ "$(pixels_line "renku pixels back" | cut -d' ' -f6)" = 1 ]; }
+	# which of the two RenkuOS has covered: the back one as a rule, but
+	# the application's activation can bring its first window up again
+	# (Build ISO run 49954664525) -- either way that one shows its own color
+	covered=""
+	one_covered() {
+		local t
+		for t in "renku pixels back" "renku pixels front"; do
+			if [ "$(pixels_line "$t" | cut -d' ' -f6)" = 1 ]; then
+				covered="$t"
+				return 0
+			fi
+		done
+		return 1
+	}
 	# the color at guest x y in what the back window's Mac window shows
 	back_color() {
 		local gx gy
@@ -685,17 +698,28 @@ if not (0 <= x < w and 0 <= y < h): sys.exit(1)
 print(*data[pos + 1 + (y * w + x) * 3:pos + 4 + (y * w + x) * 3])
 PY
 	}
-	own_red() { read -r r _ b <<<"$(back_color)" && [ "${r:-0}" -gt 150 ] && [ "${b:-255}" -lt 100 ]; }
-	if wait_for 60 back_covered; then
-		read -r back bl bt br bb _ <<<"$(pixels_line "renku pixels back")"
-		read -r _ fl ft fr fb _ <<<"$(pixels_line "renku pixels front")"
+	# red for the back window, blue for the front one
+	own_color() {
+		local r g b
+		read -r r g b <<<"$(back_color)"
+		if [ "$covered" = "renku pixels back" ]; then
+			[ "${r:-0}" -gt 150 ] && [ "${b:-255}" -lt 100 ]
+		else
+			[ "${b:-0}" -gt 150 ] && [ "${r:-255}" -lt 100 ]
+		fi
+	}
+	if wait_for 60 one_covered; then
+		other="renku pixels front"
+		[ "$covered" = "renku pixels back" ] || other="renku pixels back"
+		read -r back bl bt br bb _ <<<"$(pixels_line "$covered")"
+		read -r _ fl ft fr fb _ <<<"$(pixels_line "$other")"
 		# a point of the back window's contents under the front one's
 		x=$(( ( (bl > fl ? bl : fl) + (br < fr ? br : fr) ) / 2 ))
 		y=$(( ( (bt > ft ? bt : ft) + (bb < fb ? bb : fb) ) / 2 ))
-		if wait_for 60 own_red; then
-			pass "a window covered in RenkuOS shows its own pixels there on the Mac (at $x,$y)"
+		if wait_for 60 own_color; then
+			pass "a window covered in RenkuOS shows its own pixels there on the Mac (${covered#renku pixels }, at $x,$y)"
 		else
-			fail "the covered window shows $(back_color 2>&1 || echo nothing) at $x,$y, not its own red ($(notch pixels "$back"))"
+			fail "the covered window (${covered#renku pixels }) shows $(back_color 2>&1 || echo nothing) at $x,$y, not its own color ($(notch pixels "$back"))"
 		fi
 	else
 		fail "the pixels test windows: $(guest_windows 2>&1 | cut -f1,4,5 | tr '\n' '|')"
