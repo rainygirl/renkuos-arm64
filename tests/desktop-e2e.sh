@@ -85,6 +85,8 @@ export RENKU_ISO="$ISO"
 export RENKU_DISK="$E2E_DIR/vm.img"	# the live overlay and home disk go next to it
 export RENKU_QMP="$E2E_DIR/qmp.sock"
 export RENKU_SERIAL="$E2E_DIR/serial.log"
+# the kernel debugger's input, for a guest that stops answering (kdl-dump.py)
+export RENKU_SERIAL_INPUT="$E2E_DIR/serial.sock"
 export RENKU_SHARE=0 RENKU_SHARE_PORT="$SHARE_PORT" RENKU_SSH_PORT="$SSH_PORT"
 export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_VNC="127.0.0.1:$((VNC_PORT - 5900))"
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none

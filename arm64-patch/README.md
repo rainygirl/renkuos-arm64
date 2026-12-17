@@ -169,7 +169,7 @@ in the image rather than worked around in it:
 | `0104-airos-screen-saver-filter` | screen_saver from air/OS 0eea51b2b0: the input_server filter builds only the settings code, not all of libscreensaver with libgame and libmedia. |
 | `0105-airos-hidpi-polish` | Interface Kit from air/OS: menu shortcut modifiers drawn as keycaps in the menu font (db750a6187, 2e507884dc), not 11-pixel bitmaps, tiny at 2x. |
 | `0106-renku-scroll-stop` | `renku_scroll` (0060) waits in `poll()` for half a second at most, not in `accept()` or `read()`: a stop by `shutdown()` of the listener did not always wake it, and the old thread kept port 2283, refusing every connection, while the device's next start could not take it. |
-| `0107-renku-scroll-one-listener` | `renku_scroll` says in the syslog what keeps it from port 2283 (`socket`/`bind`/`listen` failing and why, "listening", `accept`/`poll` errors), each change once; its listener is non-blocking and `accept()` is tried after every `poll()`, so a connection `poll()` missed cannot sit in the backlog of two; `Start()`/`Stop()` hold a lock, and only the first "renku scroll" thread of an input_server binds the port. |
+| `0107-renku-scroll-one-listener` | `renku_scroll` connects to its own port from 127.0.0.1 every 10 s while no one is connected, and replaces a listener that takes nothing (one in place, "listening", while every connection failed at once); it notes in the syslog what became of the port, each change once; its listener is non-blocking with `accept()` tried after every `poll()`; `Start()`/`Stop()` hold a lock, and only the first "renku scroll" thread of an input_server binds the port. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

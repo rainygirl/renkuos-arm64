@@ -166,7 +166,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0104-airos-screen-saver-filter` | air/OS 0eea51b2b0의 screen_saver: input_server 필터가 libscreensaver 전체(libgame, libmedia 포함) 대신 설정 코드만 빌드합니다. |
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 | `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
-| `0107-renku-scroll-one-listener` | `renku_scroll`이 포트 2283을 잡지 못하게 하는 것을 syslog에 남깁니다. `socket`/`bind`/`listen` 실패와 그 이유, "listening", `accept`/`poll` 오류를 바뀔 때마다 한 번씩 적습니다. 리스너는 비차단이고 `poll()` 결과와 상관없이 매번 `accept()`를 시도하므로, `poll()`이 놓친 연결이 크기 2인 backlog에 머물 수 없습니다. `Start()`/`Stop()`은 잠금을 잡고, input_server의 "renku scroll" 스레드 가운데 첫 스레드만 포트에 bind합니다. |
+| `0107-renku-scroll-one-listener` | `renku_scroll`이 연결된 상대가 없을 때 10초마다 127.0.0.1에서 자기 포트로 연결해 보고, 아무것도 받지 못하는 리스너(“listening” 상태인데 연결이 곧바로 모두 실패하던 것)는 새로 만듭니다. 포트에 일어난 일은 바뀔 때마다 한 번씩 syslog에 남깁니다. 리스너는 비차단이고 `poll()` 뒤마다 `accept()`를 시도합니다. `Start()`/`Stop()`은 잠금을 잡고, input_server의 "renku scroll" 스레드 가운데 첫 스레드만 포트에 bind합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 

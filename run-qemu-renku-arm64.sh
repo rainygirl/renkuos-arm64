@@ -1158,9 +1158,19 @@ GPU=(-device virtio-gpu-pci,xres="${RES%x*}",yres="${RES#*x}")
 GUEST_SCALE="${RENKU_GUEST_SCALE:-1}"
 GUEST_FULL="$(( ${RES%x*} * GUEST_SCALE ))x$(( ${RES#*x} * GUEST_SCALE ))"
 
+# The serial console goes to $SERIAL. RENKU_SERIAL_INPUT, a socket path,
+# also takes what is written to it as the console's input -- the kernel
+# debugger's, which reads the serial port (tests/kdl-dump.py).
+SERIAL_ARGS=(-serial file:"$SERIAL")
+if [ -n "${RENKU_SERIAL_INPUT:-}" ]; then
+	rm -f "$RENKU_SERIAL_INPUT"
+	SERIAL_ARGS=(-chardev "socket,id=serial0,path=$RENKU_SERIAL_INPUT,server=on,wait=off,logfile=$SERIAL"
+		-serial chardev:serial0)
+fi
+
 ENV_ARGS=()
 if [ "$HEADLESS" = "1" ]; then
-	DISPLAY_ARGS=(-display none "${GPU[@]}" -serial file:"$SERIAL")
+	DISPLAY_ARGS=(-display none "${GPU[@]}" "${SERIAL_ARGS[@]}")
 	[ -n "${RENKU_VNC:-}" ] && DISPLAY_ARGS+=(-vnc "$RENKU_VNC")
 	# Memory the guest gives back (0061) leaves QEMU's footprint on macOS
 	# only through the dylib's madvise (see "virtio-balloon" below): loaded
@@ -1189,7 +1199,7 @@ else
 			| grep -q "swap-opt-cmd"; then
 		COCOA="$COCOA,swap-opt-cmd=on"
 	fi
-	DISPLAY_ARGS=(-display "$COCOA" "${GPU[@]}" -serial file:"$SERIAL")
+	DISPLAY_ARGS=(-display "$COCOA" "${GPU[@]}" "${SERIAL_ARGS[@]}")
 	# The dylib also turns quitting QEMU's window into a clean shutdown (see
 	# "Shutting down" above), so it is loaded with RENKU_NOTCH=0 too, its
 	# full-screen part then switched off.

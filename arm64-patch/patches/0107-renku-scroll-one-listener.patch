@@ -1,29 +1,30 @@
 From: RENKU arm64
-Subject: [PATCH] renku_scroll: says what keeps it from port 2283; accept() never waits
+Subject: [PATCH] renku_scroll: a listener that takes nothing is replaced; what became of the port goes to the syslog
 
 0106 was not enough: soaks of desktop-e2e (Build ISO runs 49925886110
-and later) still found nothing listening on 2283 now and then, a
-connection from 127.0.0.1 failing within milliseconds, with the
-device's one thread waiting. (The "two renku scroll threads" the test
-reported were its own grep counted along.) Nothing in the device said
-why, so:
+to 49950538843) still found port 2283 refusing now and then, a
+connection from 127.0.0.1 failing within milliseconds, while the device
+itself had noted "listening" and no error since -- a listener in place
+that takes nothing. (The "two renku scroll threads" the test reported
+earlier were its own grep, counted along.) So:
 
-- what keeps the port goes to the syslog, each change once: socket(),
-  bind() or listen() failing and why, "listening", accept() or poll()
-  errors, "stopped";
+- every 10 s, while no one is connected, the device connects to its own
+  port from 127.0.0.1; if that fails, the listener goes and a new one
+  takes the port;
+- what became of the port goes to the syslog, each change once:
+  socket(), bind() or listen() failing and why, "listening", a failed
+  self-check and why, accept() or poll() errors, "stopped";
 - the listener is non-blocking and accept() is tried after every
-  poll(), whatever poll() says: a connection poll() did not report
-  would otherwise wait in the backlog of two, and a blocking accept()
-  after one that went away again could wait for good;
+  poll(), whatever poll() says, so no connection waits in the backlog of
+  two for a wakeup, nor accept() for one that went away;
 - Start() and Stop() hold a lock (input_server may start a device from
   more than one thread), and of the "renku scroll" threads of an
-  input_server only the first binds the port -- two binding it in turn
-  can leave none listening: TCP lets an SO_REUSEADDR socket bind a port
-  once a closing local connection on it has been waited for, without
-  looking at the listener.
+  input_server only the first binds the port: TCP lets an SO_REUSEADDR
+  socket bind a port once a closing local connection on it has been
+  waited for, without looking at its listener.
 ---
 diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
-index 2b851324..4c0315b8 100644
+index 2b851324..c737ccae 100644
 --- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 +++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 @@ -26,8 +26,10 @@
@@ -47,11 +48,21 @@ index 2b851324..4c0315b8 100644
  #include <unistd.h>
  
  #include <new>
-@@ -63,20 +68,27 @@ private:
+@@ -44,6 +49,8 @@
+ 
+ static const uint16 kPort = 2283;
+ static const char* kDeviceName = "Host trackpad scrolling";
++// how often the listener is tried from here, while nobody is connected
++static const bigtime_t kSelfCheckInterval = 10000000;
+ 
+ 
+ class RenkuScrollDevice : public BInputServerDevice {
+@@ -63,20 +70,28 @@ private:
  			void				_Serve(int connection);
  			void				_Scroll(float dx, float dy);
  			void				_Shortcut(char key);
 +			void				_Note(const char* what, int error);
++			status_t			_SelfCheck(int listener);
  
  			input_device_ref	fRef;
 +			BLocker				fLock;
@@ -76,7 +87,7 @@ index 2b851324..4c0315b8 100644
  	fRef.name = (char*)kDeviceName;
  	fRef.type = B_UNDEFINED_DEVICE;
  	fRef.cookie = this;
-@@ -101,6 +113,9 @@ RenkuScrollDevice::InitCheck()
+@@ -101,6 +116,9 @@ RenkuScrollDevice::InitCheck()
  status_t
  RenkuScrollDevice::Start(const char* name, void* cookie)
  {
@@ -86,7 +97,7 @@ index 2b851324..4c0315b8 100644
  	if (fThread >= 0)
  		return B_OK;
  	fRunning = true;
-@@ -117,6 +132,7 @@ RenkuScrollDevice::Start(const char* name, void* cookie)
+@@ -117,6 +135,7 @@ RenkuScrollDevice::Start(const char* name, void* cookie)
  status_t
  RenkuScrollDevice::Stop(const char* name, void* cookie)
  {
@@ -94,7 +105,7 @@ index 2b851324..4c0315b8 100644
  	if (fThread < 0)
  		return B_OK;
  	// (the thread looks at fRunning at least twice a second: a shutdown()
-@@ -147,13 +163,44 @@ RenkuScrollDevice::_ThreadEntry(void* data)
+@@ -147,13 +166,44 @@ RenkuScrollDevice::_ThreadEntry(void* data)
  }
  
  
@@ -140,7 +151,7 @@ index 2b851324..4c0315b8 100644
  			snooze(2000000);
  			continue;
  		}
-@@ -165,30 +212,45 @@ RenkuScrollDevice::_Thread()
+@@ -165,30 +215,56 @@ RenkuScrollDevice::_Thread()
  		address.sin_family = AF_INET;
  		address.sin_port = htons(kPort);
  		address.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -163,7 +174,18 @@ index 2b851324..4c0315b8 100644
  		fListener = listener;
 +		_Note("listening", B_OK);
  
++		bigtime_t nextCheck = system_time() + kSelfCheckInterval;
  		while (fRunning) {
++			if (system_time() >= nextCheck) {
++				// a listener that takes nothing goes, and a new one comes
++				nextCheck = system_time() + kSelfCheckInterval;
++				status_t check = _SelfCheck(listener);
++				if (check != B_OK) {
++					_Note("self-check", check);
++					break;
++				}
++				_Note("listening", B_OK);
++			}
  			pollfd waiting = { listener, POLLIN, 0 };
  			int ready = poll(&waiting, 1, 500);
 -			if (ready < 0)
@@ -194,12 +216,59 @@ index 2b851324..4c0315b8 100644
  			// the host behind QEMU's user network only
  			if (peer.sin_addr.s_addr == inet_addr("10.0.2.2"))
  				_Serve(connection);
-@@ -196,6 +258,26 @@ RenkuScrollDevice::_Thread()
+@@ -196,6 +272,73 @@ RenkuScrollDevice::_Thread()
  		}
  		fListener = -1;
  		close(listener);
 +		_Note("stopped", B_OK);
 +	}
++}
++
++
++/*!	Whether \a listener takes a connection: one to it from 127.0.0.1,
++	which the thread then accepts and closes. A listener has been seen to be in place,
++	"listening", while every connection to its port failed at once (soaks
++	of desktop-e2e, Build ISO run 49950538843); a new one is the remedy, and
++	the syslog says when it was needed.
++*/
++status_t
++RenkuScrollDevice::_SelfCheck(int /*listener*/)
++{
++	int probe = socket(AF_INET, SOCK_STREAM, 0);
++	if (probe < 0)
++		return B_OK;
++		// (no socket to try with says nothing about the listener)
++	fcntl(probe, F_SETFL, fcntl(probe, F_GETFL) | O_NONBLOCK);
++	sockaddr_in address;
++	memset(&address, 0, sizeof(address));
++	address.sin_len = sizeof(address);
++	address.sin_family = AF_INET;
++	address.sin_port = htons(kPort);
++	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++	status_t result = B_OK;
++	if (connect(probe, (sockaddr*)&address, sizeof(address)) != 0
++		&& errno != EINPROGRESS && errno != B_WOULD_BLOCK)
++		result = errno;
++	if (result == B_OK) {
++		pollfd waiting = { probe, POLLOUT, 0 };
++		if (poll(&waiting, 1, 2000) <= 0)
++			result = B_TIMED_OUT;
++		else {
++			int error = 0;
++			socklen_t length = sizeof(error);
++			if (getsockopt(probe, SOL_SOCKET, SO_ERROR, &error, &length) != 0)
++				error = errno;
++			sockaddr_in peer;
++			length = sizeof(peer);
++			if (error == 0
++				&& getpeername(probe, (sockaddr*)&peer, &length) != 0)
++				error = errno != 0 ? errno : B_ERROR;
++			result = error;
++		}
++	}
++	// (the thread's own next accept() takes it off the backlog)
++	close(probe);
++	return result;
 +}
 +
 +

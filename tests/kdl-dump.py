@@ -12,6 +12,9 @@ a guest that takes no interrupts at all, not one with its threads stuck.
   kdl-dump.py QMP_SOCKET SERIAL_LOG OUT [--only REGEX] [--resume]
       -> prints a summary; the rest is in the serial log
 OUT: the debugger's session, as the serial console had it.
+Commands go to the serial port when RENKU_SERIAL_INPUT names the socket
+the launcher reads it from (KDL does not read the USB keyboard here);
+the keyboard only enters KDL.
 --only: a stack trace for the threads whose line in "threads" matches
 REGEX, and for no others. --resume: the guest goes on afterwards
 ("continue"); without it, it stays in KDL, a test that runs this being
@@ -54,7 +57,23 @@ def keys(*qcodes, hold=150):
 NAMES = {" ": "spc", "-": "minus", ".": "dot"}
 
 
+console = None
+if os.environ.get("RENKU_SERIAL_INPUT"):
+    try:
+        console = socket.socket(socket.AF_UNIX)
+        console.connect(os.environ["RENKU_SERIAL_INPUT"])
+    except OSError as error:
+        print(f"KDL: no serial input ({error}); typing on the keyboard")
+        console = None
+
+
 def type_line(text):
+    if console is not None:
+        for ch in text + "\r":
+            console.sendall(ch.encode())
+            time.sleep(0.02)
+        time.sleep(0.5)
+        return
     for ch in text:
         if ch.isalnum():
             keys(ch.lower())
