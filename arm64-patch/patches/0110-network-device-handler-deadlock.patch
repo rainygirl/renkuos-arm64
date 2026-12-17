@@ -1,0 +1,167 @@
+From: RENKU arm64
+Subject: [PATCH] network stack: registering a device handler no longer waits for the receiving thread
+
+Soaks of desktop-e2e (Build ISO runs 49925886110 to 49978109546) had a
+guest stop answering now and then -- SSH, the share, its clock -- with
+nothing on the serial console and every CPU idle. The kernel debugger
+(tests/kdl-dump.py) found two threads each holding the lock the other
+waited for:
+
+- "/dev/net/virtio/0 consumer" held its device interface's
+  receive_lock, which device_consumer_thread() holds while the handlers
+  it calls run, and in TCP's handler wanted the interface's lock to send
+  an ACK (Interface::DomainDatalink());
+- "BUrlProtocol.HTTP" held that interface lock, a socket's ioctl having
+  reached Interface::CreateDomainDatalinkIfNeeded(), and in
+  ipv6_datalink_init() -> register_device_handler() wanted receive_lock.
+
+Everything using the network then waited on the one or the other.
+register_device_handler() now takes receive_lock only if it is free;
+otherwise the handler goes on a list of its own, under a lock of its
+own, and the consumer thread adds it before its next packet (as do the
+next registration and unregistration, which still wait for receive_lock
+as before). A handler of a type already registered is dropped there,
+as it was refused here. RenkuOS/Source still has the same code.
+---
+diff --git a/src/add-ons/kernel/network/stack/device_interfaces.cpp b/src/add-ons/kernel/network/stack/device_interfaces.cpp
+index 90d2bf4d..fd812346 100644
+--- a/src/add-ons/kernel/network/stack/device_interfaces.cpp
++++ b/src/add-ons/kernel/network/stack/device_interfaces.cpp
+@@ -93,6 +93,37 @@ device_reader_thread(void* _interface)
+ }
+ 
+ 
++/*!	Adds the handlers registered while the interface's receive_lock was
++	busy to its receive_funcs, but not one of a type that has one already.
++	The caller holds receive_lock.
++*/
++static void
++merge_pending_handlers(net_device_interface* interface)
++{
++	if (atomic_get(&interface->pending_count) == 0)
++		return;
++
++	MutexLocker locker(interface->pending_lock);
++	while (net_device_handler* handler
++			= interface->pending_funcs.RemoveHead()) {
++		bool taken = false;
++		DeviceHandlerList::Iterator iterator
++			= interface->receive_funcs.GetIterator();
++		while (net_device_handler* other = iterator.Next()) {
++			if (other->type == handler->type) {
++				taken = true;
++				break;
++			}
++		}
++		if (taken)
++			delete handler;
++		else
++			interface->receive_funcs.Add(handler);
++	}
++	atomic_set(&interface->pending_count, 0);
++}
++
++
+ static status_t
+ device_consumer_thread(void* _interface)
+ {
+@@ -126,6 +157,7 @@ device_consumer_thread(void* _interface)
+ 			// Find handler for this packet
+ 
+ 			RecursiveLocker locker(interface->receive_lock);
++			merge_pending_handlers(interface);
+ 
+ 			DeviceHandlerList::Iterator iterator
+ 				= interface->receive_funcs.GetIterator();
+@@ -184,6 +216,8 @@ allocate_device_interface(net_device* device, net_device_module_info* module)
+ 		return NULL;
+ 
+ 	recursive_lock_init(&interface->receive_lock, "device interface receive");
++	mutex_init(&interface->pending_lock, "device interface pending handlers");
++	interface->pending_count = 0;
+ 	recursive_lock_init(&interface->monitor_lock, "device interface monitors");
+ 
+ 	char name[128];
+@@ -221,6 +255,7 @@ error2:
+ error1:
+ 	recursive_lock_destroy(&interface->receive_lock);
+ 	recursive_lock_destroy(&interface->monitor_lock);
++	mutex_destroy(&interface->pending_lock);
+ 	delete interface;
+ 
+ 	return NULL;
+@@ -411,6 +446,9 @@ put_device_interface(struct net_device_interface* interface)
+ 
+ 	recursive_lock_destroy(&interface->monitor_lock);
+ 	recursive_lock_destroy(&interface->receive_lock);
++	while (net_device_handler* handler = interface->pending_funcs.RemoveHead())
++		delete handler;
++	mutex_destroy(&interface->pending_lock);
+ 	delete interface;
+ }
+ 
+@@ -666,7 +704,39 @@ register_device_handler(struct net_device* device, int32 type,
+ 	if (interface == NULL)
+ 		return B_DEVICE_NOT_FOUND;
+ 
+-	RecursiveLocker _(interface->receive_lock);
++	// The consumer thread holds receive_lock while the handlers it calls
++	// run, and a handler can want the interface's lock: TCP sends an ACK
++	// for what it received. A domain's datalink protocols register their
++	// handlers here with the interface's lock held instead
++	// (Interface::CreateDomainDatalinkIfNeeded(), on a socket's first
++	// ioctl for the interface): waiting for receive_lock there deadlocked
++	// the network stack, and with it every program that used it (seen
++	// under QEMU, the consumer and an ipv6_datalink_init() each holding
++	// the other's lock). So a handler that cannot be added at once is
++	// left for the consumer thread, which adds it before the next packet.
++	if (recursive_lock_trylock(&interface->receive_lock) != B_OK) {
++		MutexLocker pendingLocker(interface->pending_lock);
++		DeviceHandlerList::Iterator pending
++			= interface->pending_funcs.GetIterator();
++		while (net_device_handler* handler = pending.Next()) {
++			if (handler->type == type)
++				return B_ERROR;
++		}
++
++		net_device_handler* handler = new(std::nothrow) net_device_handler;
++		if (handler == NULL)
++			return B_NO_MEMORY;
++
++		handler->func = receiveFunc;
++		handler->type = type;
++		handler->cookie = cookie;
++		interface->pending_funcs.Add(handler);
++		atomic_add(&interface->pending_count, 1);
++		return B_OK;
++	}
++
++	RecursiveLocker _(interface->receive_lock, true);
++	merge_pending_handlers(interface);
+ 
+ 	// see if such a handler already for this device
+ 
+@@ -703,6 +773,7 @@ unregister_device_handler(struct net_device* device, int32 type)
+ 		return B_DEVICE_NOT_FOUND;
+ 
+ 	RecursiveLocker _(interface->receive_lock);
++	merge_pending_handlers(interface);
+ 
+ 	// search for the handler
+ 
+diff --git a/src/add-ons/kernel/network/stack/device_interfaces.h b/src/add-ons/kernel/network/stack/device_interfaces.h
+index fef47f51..8b05cd88 100644
+--- a/src/add-ons/kernel/network/stack/device_interfaces.h
++++ b/src/add-ons/kernel/network/stack/device_interfaces.h
+@@ -43,6 +43,11 @@ struct net_device_interface : DoublyLinkedListLinkImpl<net_device_interface> {
+ 
+ 	DeviceHandlerList	receive_funcs;
+ 	recursive_lock		receive_lock;
++	// handlers registered while receive_lock was busy, for the consumer
++	// thread to add (see register_device_handler())
++	DeviceHandlerList	pending_funcs;
++	mutex				pending_lock;
++	int32				pending_count;
+ 
+ 	thread_id			consumer_thread;
+ 	net_fifo			receive_queue;

@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0109
+### Beyond audio: 0005-0110
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -209,6 +209,7 @@ look before deciding:**
 | `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 | `0057-print-to-mac` (`ServerFont.cpp` only) | `GetGlyphShapes()` turning quadratic outline segments into the wrong cubics -- app_server, any architecture. |
 | `0109-early-power-button` (registrar only) | A shutdown asked for before the first desktop exists deadlocks the registrar and the app server (`ShutdownProcess::Init()` connects to the app server from the registrar's looper), and an input_server launched during a shutdown cancels it (taken for a user application) -- any architecture. |
+| `0110-network-device-handler-deadlock` | The network stack could deadlock: the device consumer thread holds its interface's `receive_lock` while handlers run, and TCP's wants the interface's lock for an ACK, while a socket's first ioctl for the interface (`CreateDomainDatalinkIfNeeded()`) holds that lock and `ipv6_datalink_init()` registered a handler waiting for `receive_lock`. SSH, the share and everything else on the network then stopped (found with `tests/kdl-dump.py`). A handler that cannot take `receive_lock` at once is now left on a list of its own for the consumer thread to add before its next packet. |
 | `0061-virtio-balloon-free-page-reporting` | The virtio balloon driver that was never attached, and free page reporting -- any VM host. |
 | `0063-virtio-gpu-damage-updates` | Not a bug: `virtio_gpu` sending only what changed on the screen, with app_server passing its changes on -- any VM host. |
 

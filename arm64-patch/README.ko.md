@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0109
+### 오디오 너머: 0005-0110
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -210,6 +210,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
 | `0109-early-power-button` (registrar만) | 첫 데스크톱이 생기기 전에 요청된 종료가 registrar와 app server를 교착시키고(`ShutdownProcess::Init()`가 registrar의 루퍼에서 app server에 연결), 종료 중에 뜬 input_server가 사용자 애플리케이션으로 취급되어 종료를 취소합니다: 아키텍처 무관. |
+| `0110-network-device-handler-deadlock` | 네트워크 스택이 교착될 수 있었습니다. 장치 수신 스레드는 처리기가 도는 동안 인터페이스의 `receive_lock`을 쥐고, TCP 처리기는 ACK를 보내려고 인터페이스 잠금을 원합니다. 그사이 소켓이 그 인터페이스에 처음 ioctl을 하면(`CreateDomainDatalinkIfNeeded()`) 인터페이스 잠금을 쥔 채 `ipv6_datalink_init()`이 처리기를 등록하려고 `receive_lock`을 기다렸습니다. 그러면 SSH, 공유 폴더, 네트워크를 쓰는 모든 것이 멈췄습니다(`tests/kdl-dump.py`로 찾음). 이제 `receive_lock`을 바로 잡을 수 없는 처리기는 별도 목록에 두고, 수신 스레드가 다음 패킷 전에 추가합니다. |
 | `0061-virtio-balloon-free-page-reporting` | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting: 모든 VM 호스트. |
 | `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
 
