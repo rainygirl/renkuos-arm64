@@ -9,8 +9,9 @@ the services a test talks to, get a stack trace ("bt").
 If KDL does not come up, the keyboard's interrupt never got through either:
 a guest that takes no interrupts at all, not one with its threads stuck.
 
-  kdl-dump.py QMP_SOCKET SERIAL_LOG [--only REGEX] [--resume]
+  kdl-dump.py QMP_SOCKET SERIAL_LOG OUT [--only REGEX] [--resume]
       -> prints a summary; the rest is in the serial log
+OUT: the debugger's session, as the serial console had it.
 --only: a stack trace for the threads whose line in "threads" matches
 REGEX, and for no others. --resume: the guest goes on afterwards
 ("continue"); without it, it stays in KDL, a test that runs this being
@@ -18,7 +19,7 @@ done with it.
 """
 import json, os, re, socket, sys, time
 
-qmp_path, serial = sys.argv[1], sys.argv[2]
+qmp_path, serial, out = sys.argv[1], sys.argv[2], sys.argv[3]
 only = None
 resume = "--resume" in sys.argv[3:]
 if "--only" in sys.argv[3:]:
@@ -88,6 +89,8 @@ def wait_for(offset, pattern, seconds):
 start = serial_size()
 keys("alt", "sysrq", "d", hold=400)
 if wait_for(start, r"kdebug>|Kernel Debugging Land|Keyboard Requested Halt", 60) is None:
+    with open(out, "w") as fh:
+        fh.write(serial_from(start).replace("\r", ""))
     print("KDL: did not come up within 60s -- the keyboard's interrupt did not get "
           "through either (no interrupts taken), or the USB stack is stuck")
     sys.exit(1)
@@ -135,4 +138,6 @@ if resume:
 else:
     type_line("cpu")
     time.sleep(5)
-print("KDL: done; threads and stack traces are on the serial console")
+with open(out, "w") as fh:
+    fh.write(serial_from(start).replace("\r", ""))
+print(f"KDL: done; its session is in {os.path.basename(out)}")

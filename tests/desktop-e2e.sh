@@ -180,10 +180,21 @@ diagnose() {	# $1 = the check
 	} > "$out" 2>&1
 	[ -S "${RENKU_QMP:-}" ] && qmp screendump "$E2E_DIR/fail-$n.ppm" >/dev/null 2>&1 || true
 	echo "      (what the guest was doing: $(basename "$out"))"
-	# a guest that answers nothing: where its CPUs are
+	# (the launcher starts the serial log afresh each boot)
+	cp "$RENKU_SERIAL" "$E2E_DIR/fail-$n-serial.log" 2>/dev/null || true
+	# a guest that answers nothing: where its CPUs are, what its threads
+	# wait on -- and the end of this test: what comes after would only
+	# resume the stuck session the launcher saves
 	if grep -q '(no answer over SSH)' "$out" 2>/dev/null; then
-		cpu_samples "$E2E_DIR/fail-$n-cpus.txt"
+		guest_stuck "fail-$n"
+		exit 1
 	fi
+}
+guest_stuck() {	# $1 = file name prefix
+	cpu_samples "$E2E_DIR/$1-cpus.txt"
+	[ "${E2E_KDL:-1}" = 1 ] && [ -S "${RENKU_QMP:-}" ] || return 0
+	python3 -I "$DIR/tests/kdl-dump.py" "$RENKU_QMP" "$RENKU_SERIAL" \
+		"$E2E_DIR/$1-kdl.log" 2>&1 | sed 's/^/      /' || true
 }
 # Every vCPU's registers, a few times over: PCs that stay put in one place
 # are a spin, the idle loop on all of them a deadlock of sleeping threads
@@ -422,13 +433,8 @@ SSH_TIMEOUT="${SSH_TIMEOUT:-$STEP_TIMEOUT}"
 ssh_diagnose_more() {
 	echo "      QEMU: $(qmp_json query-status 2>&1 | head -c 200)"
 	screenshot ssh-failed >/dev/null 2>&1 || true
-	if ! ssh_banner; then
-		cpu_samples "$E2E_DIR/ssh-failed-cpus.txt"
-		# what its threads wait on, from its kernel debugger (the guest
-		# stays in it: this boot is over anyway)
-		[ "${E2E_KDL:-1}" = 1 ] && [ -S "${RENKU_QMP:-}" ] \
-			&& python3 -I "$DIR/tests/kdl-dump.py" "$RENKU_QMP" "$RENKU_SERIAL" 2>&1 | sed 's/^/      /'
-	fi
+	# (a guest that answers nothing: the failure's own diagnosis looks
+	# into it, see guest_stuck)
 }
 # shellcheck source=tests/ssh-login.sh
 . "$DIR/tests/ssh-login.sh"
@@ -832,16 +838,8 @@ if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"
-		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; echo "threads named renku scroll: $(ps -a | grep -ci "renku scroll")"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
+		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; echo "threads named renku scroll: $(ps -a | grep -ci "renku scroll")"; ps -a | grep -i -B1 -A1 "renku scroll"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
 			2>&1 | sed 's/^/      /' || true
-		# where its threads are, from the kernel debugger, and on
-		if [ "${E2E_KDL:-1}" = 1 ] && [ -S "${RENKU_QMP:-}" ]; then
-			kdl_from=$(wc -c < "$RENKU_SERIAL" 2>/dev/null || echo 0)
-			python3 -I "$DIR/tests/kdl-dump.py" "$RENKU_QMP" "$RENKU_SERIAL" \
-				--only 'renku scroll' --resume 2>&1 | sed 's/^/      /' || true
-			tail -c +"$((kdl_from + 1))" "$RENKU_SERIAL" 2>/dev/null | tr -d '\r' \
-				| grep -a -i -A25 'renku scroll\|^kdebug> bt' | head -n 120 | sed 's/^/      | /' || true
-		fi
 	fi
 else
 	skip_check "trackpad scrolling (0060)"
