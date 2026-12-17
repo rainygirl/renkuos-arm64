@@ -56,6 +56,9 @@
 # Then a boot of that same overlay, after the session saved and picked up:
 #   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
 #     has nothing more to do (and took its setting away).
+# And a last one: the power button pressed right after the ssh login (under
+# TCG before the desktop is up, the login's scripts running) powers the
+# guest off (0109).
 #
 # An image from before 0048-0050 is skipped (exit 0) unless E2E_REQUIRE=1;
 # the app checks are skipped for an image without 0052.
@@ -1259,19 +1262,54 @@ if [ "$GROW_TESTED" = 1 ]; then
 	else
 		fail "ssh: no login after the boot volume grew"
 	fi
-	# The power button once the login has settled, as in the boots above:
-	# pressed seconds after the login, while renku-mac-printers still waits
-	# in hey for print_server, a shutdown waits for good -- with or without
-	# a grown volume (Build ISO run 49926570239; the same under TCG on a Mac)
-	settled() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" \
-		&& grep -q /system/Deskbar <<<"$p" && ! grep -q renku-mac-printers <<<"$p"; }
-	wait_for "$STEP_TIMEOUT" settled || echo "      the login had not settled within ${STEP_TIMEOUT}s"
+	# the power button as soon as the checks are done, the login's scripts
+	# still running (Build ISO run 49926570239 waited for good here: 0109)
 	qmp system_powerdown || fail "QMP system_powerdown failed"
 	if wait_for 180 launcher_gone; then
 		wait "$LAUNCHER" 2>/dev/null || true
 		LAUNCHER=""
 	else
 		fail "the guest did not power off within 180s of the power button"
+		stop_guest
+	fi
+fi
+
+# --- one more boot: the power button right after the login -------------------
+# Pressed as soon as ssh logs in -- under TCG before the desktop is up, with
+# Tracker, Deskbar and the login's scripts (renku-mac-printers in hey)
+# starting -- the guest still powers off. A shutdown asked for before the
+# first desktop left the registrar and the app server waiting for each other
+# for good, the screen black (0109).
+if start_guest; then
+	if ssh_login "$SSH_TIMEOUT" "ssh before the early power button"; then
+		# what ran at the press, asked alongside it so as not to delay it
+		# (the desktop is up once app_server runs its thread, d:<uid>:<name>;
+		# hey_bounded is 0109's, for an image from before it)
+		( guest 'ps; ps -a app_server; grep -c hey_bounded /boot/system/boot/renku-mac-printers' \
+			> "$E2E_DIR/early-press-ps.txt" 2>&1 ) &
+		PS_PID=$!
+		PRESSED=$(date +%s)
+		qmp system_powerdown || fail "QMP system_powerdown failed"
+		if wait_for 180 launcher_gone; then
+			wait "$LAUNCHER" 2>/dev/null || true
+			LAUNCHER=""
+			wait "$PS_PID" 2>/dev/null || true
+			at_press="the desktop not up yet"
+			grep -q '^d:[0-9]*:' "$E2E_DIR/early-press-ps.txt" && at_press="the desktop up"
+			grep -q renku-mac-printers "$E2E_DIR/early-press-ps.txt" \
+				&& at_press="$at_press, renku-mac-printers running"
+			pass "the power button right after the login powered the guest off in $(( $(date +%s) - PRESSED ))s ($at_press)"
+		else
+			wait "$PS_PID" 2>/dev/null || true
+			if grep -qx '[1-9][0-9]*' "$E2E_DIR/early-press-ps.txt"; then
+				fail "the guest did not power off within 180s of the power button pressed right after the login"
+			else
+				skip_check "the power button right after the login: no power-off within 180s (0109)"
+			fi
+			stop_guest
+		fi
+	else
+		fail "ssh: no login before the early power button"
 		stop_guest
 	fi
 fi

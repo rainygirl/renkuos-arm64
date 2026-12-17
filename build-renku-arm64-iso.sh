@@ -617,14 +617,40 @@ log "Staging R Chromium for the live image (0042)"
 	external_package "$WORK_DIR/external/$RCHROMIUM_HPKG" "$RCHROMIUM_URL"
 	cp -f "$WORK_DIR/external/$RCHROMIUM_HPKG" "$WORK_DIR/$RCHROMIUM_HPKG.orig"
 
+	# The host `package` keeps file attributes in the build tree's attribute
+	# emulation, $GEN/attributes/<inode>/, which never forgets a deleted
+	# file's: an extracted file that gets a reused inode would come out with
+	# a stranger's attributes. So extract and create run with a private copy
+	# of its libraries whose emulation uses an empty directory of this step
+	# (the path built into libroot_build.so swapped for one of the same
+	# length), and the re-vendored package must have exactly the original's
+	# file attributes.
+	RVLIB="$(mktemp -d /tmp/rchromium-revendor.XXXXXX)"
+	mkdir "$RVLIB/lib" && cp "$(dirname "$PACKAGE_TOOL")"/../../../../lib/*.so "$RVLIB/lib/"
+	rv_old=$(grep -ao '/[[:alnum:]/._-]*/attributes' "$RVLIB/lib/libroot_build.so" | head -1)
+	rv_new="$RVLIB/a"; while [ ${#rv_new} -lt ${#rv_old} ]; do rv_new="${rv_new}a"; done
+	[ -n "$rv_old" ] && [ ${#rv_new} -eq ${#rv_old} ] || die "cannot redirect the attribute database $rv_old"
+	OLD_DB=$rv_old NEW_DB=$rv_new perl -0777 -pi -e 's/\Q$ENV{OLD_DB}\E\0/$ENV{NEW_DB}\0/' "$RVLIB/lib/libroot_build.so"
+	grep -q "$rv_new" "$RVLIB/lib/libroot_build.so" && mkdir "$rv_new"
+	rv_pkg() { LD_LIBRARY_PATH="$RVLIB/lib" "$PACKAGE_TOOL" "$@"; }
+	rv_attrs() {
+		rv_pkg list -a "$1" |
+			awk '/^ *</ { print e " " $0; next } { e = $0; sub(/ +[0-9].*/, "", e) }' | LC_ALL=C sort
+	}
+
 	RVDIR="$WORK_DIR/rchromium-revendor"
 	rm -rf "$RVDIR"
 	mkdir -p "$RVDIR"
-	"$PACKAGE_TOOL" extract -C "$RVDIR" "$WORK_DIR/$RCHROMIUM_HPKG.orig"
+	rv_pkg extract -C "$RVDIR" "$WORK_DIR/$RCHROMIUM_HPKG.orig"
 	[ -f "$RVDIR/.PackageInfo" ] || die "package extract did not produce a .PackageInfo -- the re-vendor approach needs revisiting, see arm64-patch/README.md's 0042 note"
 	sed -i -E 's/^vendor([[:space:]]+).*/vendor\1"Haiku Project"/' "$RVDIR/.PackageInfo"
-	"$PACKAGE_TOOL" create -C "$RVDIR" -i "$RVDIR/.PackageInfo" -q \
+	rv_pkg create -C "$RVDIR" -i "$RVDIR/.PackageInfo" -q \
 		"$GEN/download/$RCHROMIUM_HPKG"
+	# (`package list` takes only a name ending in .hpkg for a package)
+	ln -s "$WORK_DIR/$RCHROMIUM_HPKG.orig" "$RVLIB/orig.hpkg"
+	[ "$(rv_attrs "$RVLIB/orig.hpkg")" = "$(rv_attrs "$GEN/download/$RCHROMIUM_HPKG")" ] ||
+		die "re-vendored $RCHROMIUM_HPKG has other file attributes than the original"
+	rm -rf "$RVLIB"
 	log "Re-vendored and staged $RCHROMIUM_HPKG"
 fi
 
