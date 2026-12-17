@@ -59,8 +59,27 @@ ln -s sub "$ROOT/inside-link"
 SHARE_KEY="sharekey0123456789abcdef"
 CONTROL_KEY="controlkey0123456789abcdef"
 
+# A free port of this machine's, none this test took already: one picked
+# twice made the launcher refuse to start (soak run 49964285914, "Mac port
+# ... is already the SSH or share port"). take_port VAR sets VAR to one.
+PORTS_TAKEN=""
 free_port() {
-	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+	python3 -I -c '
+import socket, sys
+taken = set(sys.argv[1].split())
+while True:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = str(s.getsockname()[1])
+    if port not in taken:
+        print(port)
+        break' "$PORTS_TAKEN"
+}
+take_port() {	# $1 = variable
+	local port
+	port="$(free_port)" || return 1
+	PORTS_TAKEN="$PORTS_TAKEN $port"
+	printf -v "$1" '%s' "$port"
 }
 
 # What QEMU's guestfwd does in the real setup: answers each connection with
@@ -97,9 +116,9 @@ code() {	# curl args... -> HTTP status
 }
 
 # --- a launcher that offers keys -------------------------------------------
-KEY_PORT="$(free_port)"
+take_port KEY_PORT
 start_key_server "$KEY_PORT"
-PORT="$(free_port)"
+take_port PORT
 start_server "$PORT" "$KEY_PORT"
 BASE="http://127.0.0.1:$PORT"
 SHARE="$BASE/$SHARE_KEY/RenkuOS"
@@ -176,7 +195,7 @@ for _ in $(seq 1 30); do [ -e "$WORK/shutdown-ran" ] && break; sleep 0.1; done
 
 # --- a launcher from before the keys ---------------------------------------
 rm -f "$WORK/shutdown-ran"
-PORT2="$(free_port)"
+take_port PORT2
 start_server "$PORT2" "$(free_port)"	# nothing listens on the key port
 BASE2="http://127.0.0.1:$PORT2"
 expect "no keys offered: the share stays at /RenkuOS/" \

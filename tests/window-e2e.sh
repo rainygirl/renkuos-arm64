@@ -42,12 +42,31 @@ E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
 mkdir -p "$E2E_DIR"
 SOCKS="$(mktemp -d /tmp/rwe.XXXXXX)"	# unix sockets want short paths
 
+# A free port of this machine's, none this test took already: one picked
+# twice made the launcher refuse to start (soak run 49964285914, "Mac port
+# ... is already the SSH or share port"). take_port VAR sets VAR to one.
+PORTS_TAKEN=""
 free_port() {
-	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+	python3 -I -c '
+import socket, sys
+taken = set(sys.argv[1].split())
+while True:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = str(s.getsockname()[1])
+    if port not in taken:
+        print(port)
+        break' "$PORTS_TAKEN"
 }
-SHARE_PORT="$(free_port)"
-SSH_PORT="$(free_port)"
-SEAM_PORT="$(free_port)"
+take_port() {	# $1 = variable
+	local port
+	port="$(free_port)" || return 1
+	PORTS_TAKEN="$PORTS_TAKEN $port"
+	printf -v "$1" '%s' "$port"
+}
+take_port SHARE_PORT
+take_port SSH_PORT
+take_port SEAM_PORT
 SHARE_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 
 export RENKU_ISO="$ISO"

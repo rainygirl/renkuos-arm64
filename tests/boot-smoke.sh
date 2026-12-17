@@ -30,11 +30,30 @@ BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}"
 SMOKE_DIR="${SMOKE_DIR:-$(mktemp -d)}"
 mkdir -p "$SMOKE_DIR"
 
+# A free port of this machine's, none this test took already: one picked
+# twice made the launcher refuse to start (soak run 49964285914, "Mac port
+# ... is already the SSH or share port"). take_port VAR sets VAR to one.
+PORTS_TAKEN=""
 free_port() {
-	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+	python3 -I -c '
+import socket, sys
+taken = set(sys.argv[1].split())
+while True:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = str(s.getsockname()[1])
+    if port not in taken:
+        print(port)
+        break' "$PORTS_TAKEN"
 }
-SHARE_PORT="$(free_port)"
-SSH_PORT="$(free_port)"
+take_port() {	# $1 = variable
+	local port
+	port="$(free_port)" || return 1
+	PORTS_TAKEN="$PORTS_TAKEN $port"
+	printf -v "$1" '%s' "$port"
+}
+take_port SHARE_PORT
+take_port SSH_PORT
 
 export RENKU_ISO="$ISO"
 export RENKU_DISK="$SMOKE_DIR/vm.img"	# the live overlay goes next to it

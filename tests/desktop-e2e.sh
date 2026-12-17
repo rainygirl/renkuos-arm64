@@ -71,13 +71,32 @@ STEP_TIMEOUT="${STEP_TIMEOUT:-300}"
 E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
 mkdir -p "$E2E_DIR"
 
+# A free port of this machine's, none this test took already: one picked
+# twice made the launcher refuse to start (soak run 49964285914, "Mac port
+# ... is already the SSH or share port"). take_port VAR sets VAR to one.
+PORTS_TAKEN=""
 free_port() {
-	python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+	python3 -I -c '
+import socket, sys
+taken = set(sys.argv[1].split())
+while True:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = str(s.getsockname()[1])
+    if port not in taken:
+        print(port)
+        break' "$PORTS_TAKEN"
 }
-SHARE_PORT="$(free_port)"
-SSH_PORT="$(free_port)"
-VNC_PORT="$(free_port)"
-FORWARD_PORT="$(free_port)"
+take_port() {	# $1 = variable
+	local port
+	port="$(free_port)" || return 1
+	PORTS_TAKEN="$PORTS_TAKEN $port"
+	printf -v "$1" '%s' "$port"
+}
+take_port SHARE_PORT
+take_port SSH_PORT
+take_port VNC_PORT
+take_port FORWARD_PORT
 [ "$VNC_PORT" -gt 5900 ] || VNC_PORT=$((VNC_PORT + 5900))
 SHARE_KEY="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 
@@ -94,13 +113,13 @@ export RENKU_REPORT_DIR="$E2E_DIR/reports"
 export RENKU_FORWARD="$FORWARD_PORT:2280"
 # renku_scroll's port, forwarded as for the dylib (a test reaches it from
 # 10.0.2.2, as the dylib does: see the trackpad check)
-SCROLL_TEST_PORT="$(free_port)"
+take_port SCROLL_TEST_PORT
 export RENKU_SCROLL_PORT="$SCROLL_TEST_PORT"
 # The clipboard (0065): on a Mac through the dylib, onto a pasteboard of the
 # test's own, never the Mac's; elsewhere tests/clipboard-peer.py stands in
 # for the dylib, through a port forwarded here
 CLIP_BOARD="renku-e2e-$$"
-CLIP_PEER_PORT="$(free_port)"
+take_port CLIP_PEER_PORT
 if [ "$(uname -s)" = Darwin ]; then
 	export RENKU_CLIPBOARD_PASTEBOARD="$CLIP_BOARD" RENKU_CLIPBOARD_PORT="$CLIP_PEER_PORT"
 	export RENKU_CLIPBOARD_DIR="$E2E_DIR/clipboard-files"	# the files RenkuOS copies (0079)
