@@ -838,7 +838,7 @@ if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"
-		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; echo "threads named renku scroll: $(ps -a | grep -ci "renku scroll")"; ps -a | grep -i -B1 -A1 "renku scroll"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
+		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; ps -a | grep -v grep | grep -i -B1 -A1 "renku scroll"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
 			2>&1 | sed 's/^/      /' || true
 	fi
 else
