@@ -834,6 +834,14 @@ if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 		fail "nothing listens for trackpad scrolling on port 2283"
 		guest 'curl -sv -m 2 telnet://127.0.0.1:2283 </dev/null 2>&1 | tail -3; echo "threads named renku scroll: $(ps -a | grep -ci "renku scroll")"; grep -i "input_server\|renku_scroll\|AddOnManager" /var/log/syslog | tail -5' \
 			2>&1 | sed 's/^/      /' || true
+		# where its threads are, from the kernel debugger, and on
+		if [ "${E2E_KDL:-1}" = 1 ] && [ -S "${RENKU_QMP:-}" ]; then
+			kdl_from=$(wc -c < "$RENKU_SERIAL" 2>/dev/null || echo 0)
+			python3 -I "$DIR/tests/kdl-dump.py" "$RENKU_QMP" "$RENKU_SERIAL" \
+				--only 'renku scroll' --resume 2>&1 | sed 's/^/      /' || true
+			tail -c +"$((kdl_from + 1))" "$RENKU_SERIAL" 2>/dev/null | tr -d '\r' \
+				| grep -a -i -A25 'renku scroll\|^kdebug> bt' | head -n 120 | sed 's/^/      | /' || true
+		fi
 	fi
 else
 	skip_check "trackpad scrolling (0060)"

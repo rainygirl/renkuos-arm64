@@ -9,13 +9,20 @@ the services a test talks to, get a stack trace ("bt").
 If KDL does not come up, the keyboard's interrupt never got through either:
 a guest that takes no interrupts at all, not one with its threads stuck.
 
-  kdl-dump.py QMP_SOCKET SERIAL_LOG  -> prints a summary; the rest is in
-                                        the serial log
-Leaves the guest in KDL: a test that runs this is done with it.
+  kdl-dump.py QMP_SOCKET SERIAL_LOG [--only REGEX] [--resume]
+      -> prints a summary; the rest is in the serial log
+--only: a stack trace for the threads whose line in "threads" matches
+REGEX, and for no others. --resume: the guest goes on afterwards
+("continue"); without it, it stays in KDL, a test that runs this being
+done with it.
 """
 import json, os, re, socket, sys, time
 
 qmp_path, serial = sys.argv[1], sys.argv[2]
+only = None
+resume = "--resume" in sys.argv[3:]
+if "--only" in sys.argv[3:]:
+    only = re.compile(sys.argv[sys.argv.index("--only") + 1], re.I)
 
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(30)
@@ -104,6 +111,10 @@ for line in text.splitlines():
     if not m:
         continue
     tid, state, rest = m.groups()
+    if only is not None:
+        if only.search(line):
+            named.append(tid)
+        continue
     if state == "waiting" and re.search(r"\b(mutex|rwlock)\b", rest):
         waiting.append(tid)
     elif interesting.search(rest):
@@ -117,6 +128,11 @@ for tid in (waiting + named + cvars)[:100]:
     type_line(f"bt {tid}")
     wait_for(mark, r"kdebug>\s*$", 60)
 
-type_line("cpu")
-time.sleep(5)
+if resume:
+    type_line("continue")
+    time.sleep(5)
+    print("KDL: left; the guest goes on")
+else:
+    type_line("cpu")
+    time.sleep(5)
 print("KDL: done; threads and stack traces are on the serial console")
