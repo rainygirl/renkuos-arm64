@@ -1,7 +1,7 @@
 From: RENKU arm64
-Subject: [PATCH] network stack: registering a device handler no longer waits for the receiving thread
+Subject: [PATCH] network stack: a domain datalink's setup no longer waits for the receiving thread
 
-Soaks of desktop-e2e (Build ISO runs 49925886110 to 49978109546) had a
+Soaks of desktop-e2e (Build ISO runs 49925886110 to 49983938783) had a
 guest stop answering now and then -- SSH, the share, its clock -- with
 nothing on the serial console and every CPU idle. The kernel debugger
 (tests/kdl-dump.py) found two threads each holding the lock the other
@@ -12,19 +12,27 @@ waited for:
   it calls run, and in TCP's handler wanted the interface's lock to send
   an ACK (Interface::DomainDatalink());
 - "BUrlProtocol.HTTP" held that interface lock, a socket's ioctl having
-  reached Interface::CreateDomainDatalinkIfNeeded(), and in
-  ipv6_datalink_init() -> register_device_handler() wanted receive_lock.
+  reached Interface::CreateDomainDatalinkIfNeeded(), whose datalink
+  protocols, set up there, wanted receive_lock: ipv6_datalink_init() in
+  register_device_handler(), ethernet_frame_init() in
+  register_device_deframer().
 
-Everything using the network then waited on the one or the other.
-register_device_handler() now takes receive_lock only if it is free;
-otherwise the handler goes on a list of its own, under a lock of its
-own, and the consumer thread adds it before its next packet (as do the
-next registration and unregistration, which still wait for receive_lock
-as before). A handler of a type already registered is dropped there,
-as it was refused here. RenkuOS/Source still has the same code.
+Everything using the network then waited on the one or the other. So:
+
+- register_device_handler() takes receive_lock only if it is free;
+  otherwise the handler goes on a list of its own, under a lock of its
+  own, and the consumer thread adds it before its next packet (as do
+  the next registration and unregistration, which still wait for
+  receive_lock as before). A handler of a type already registered is
+  dropped there, as it was refused here;
+- the deframer's registration and unregistration take a lock of their
+  own: its readers, the reader thread and device_enqueue_buffer(), take
+  none, so receive_lock only kept two registrations apart.
+
+RenkuOS/Source still has the same code.
 ---
 diff --git a/src/add-ons/kernel/network/stack/device_interfaces.cpp b/src/add-ons/kernel/network/stack/device_interfaces.cpp
-index 90d2bf4d..fd812346 100644
+index 90d2bf4d..196358b9 100644
 --- a/src/add-ons/kernel/network/stack/device_interfaces.cpp
 +++ b/src/add-ons/kernel/network/stack/device_interfaces.cpp
 @@ -93,6 +93,37 @@ device_reader_thread(void* _interface)
@@ -73,34 +81,58 @@ index 90d2bf4d..fd812346 100644
  
  			DeviceHandlerList::Iterator iterator
  				= interface->receive_funcs.GetIterator();
-@@ -184,6 +216,8 @@ allocate_device_interface(net_device* device, net_device_module_info* module)
+@@ -184,6 +216,9 @@ allocate_device_interface(net_device* device, net_device_module_info* module)
  		return NULL;
  
  	recursive_lock_init(&interface->receive_lock, "device interface receive");
 +	mutex_init(&interface->pending_lock, "device interface pending handlers");
++	mutex_init(&interface->deframe_lock, "device interface deframer");
 +	interface->pending_count = 0;
  	recursive_lock_init(&interface->monitor_lock, "device interface monitors");
  
  	char name[128];
-@@ -221,6 +255,7 @@ error2:
+@@ -221,6 +256,8 @@ error2:
  error1:
  	recursive_lock_destroy(&interface->receive_lock);
  	recursive_lock_destroy(&interface->monitor_lock);
 +	mutex_destroy(&interface->pending_lock);
++	mutex_destroy(&interface->deframe_lock);
  	delete interface;
  
  	return NULL;
-@@ -411,6 +446,9 @@ put_device_interface(struct net_device_interface* interface)
+@@ -411,6 +448,10 @@ put_device_interface(struct net_device_interface* interface)
  
  	recursive_lock_destroy(&interface->monitor_lock);
  	recursive_lock_destroy(&interface->receive_lock);
 +	while (net_device_handler* handler = interface->pending_funcs.RemoveHead())
 +		delete handler;
 +	mutex_destroy(&interface->pending_lock);
++	mutex_destroy(&interface->deframe_lock);
  	delete interface;
  }
  
-@@ -666,7 +704,39 @@ register_device_handler(struct net_device* device, int32 type,
+@@ -602,7 +643,7 @@ unregister_device_deframer(net_device* device)
+ 	if (interface == NULL)
+ 		return B_DEVICE_NOT_FOUND;
+ 
+-	RecursiveLocker _(interface->receive_lock);
++	MutexLocker _(interface->deframe_lock);
+ 
+ 	if (--interface->deframe_ref_count == 0)
+ 		interface->deframe_func = NULL;
+@@ -628,7 +669,10 @@ register_device_deframer(net_device* device, net_deframe_func deframeFunc)
+ 	if (interface == NULL)
+ 		return B_DEVICE_NOT_FOUND;
+ 
+-	RecursiveLocker _(interface->receive_lock);
++	// (not receive_lock: ethernet_frame_init() registers its deframer with
++	// the interface's lock held, as the handlers are, see
++	// register_device_handler())
++	MutexLocker _(interface->deframe_lock);
+ 
+ 	if (interface->deframe_func != NULL
+ 		&& interface->deframe_func != deframeFunc)
+@@ -666,7 +710,39 @@ register_device_handler(struct net_device* device, int32 type,
  	if (interface == NULL)
  		return B_DEVICE_NOT_FOUND;
  
@@ -141,7 +173,7 @@ index 90d2bf4d..fd812346 100644
  
  	// see if such a handler already for this device
  
-@@ -703,6 +773,7 @@ unregister_device_handler(struct net_device* device, int32 type)
+@@ -703,6 +779,7 @@ unregister_device_handler(struct net_device* device, int32 type)
  		return B_DEVICE_NOT_FOUND;
  
  	RecursiveLocker _(interface->receive_lock);
@@ -150,10 +182,20 @@ index 90d2bf4d..fd812346 100644
  	// search for the handler
  
 diff --git a/src/add-ons/kernel/network/stack/device_interfaces.h b/src/add-ons/kernel/network/stack/device_interfaces.h
-index fef47f51..8b05cd88 100644
+index fef47f51..543e19d0 100644
 --- a/src/add-ons/kernel/network/stack/device_interfaces.h
 +++ b/src/add-ons/kernel/network/stack/device_interfaces.h
-@@ -43,6 +43,11 @@ struct net_device_interface : DoublyLinkedListLinkImpl<net_device_interface> {
+@@ -36,6 +36,9 @@ struct net_device_interface : DoublyLinkedListLinkImpl<net_device_interface> {
+ 
+ 	net_deframe_func	deframe_func;
+ 	int32				deframe_ref_count;
++	mutex				deframe_lock;
++		// (only the deframer's registrations take it: its readers take no
++		// lock, and receive_lock would deadlock as with the handlers)
+ 
+ 	int32				monitor_count;
+ 	recursive_lock		monitor_lock;
+@@ -43,6 +46,11 @@ struct net_device_interface : DoublyLinkedListLinkImpl<net_device_interface> {
  
  	DeviceHandlerList	receive_funcs;
  	recursive_lock		receive_lock;
