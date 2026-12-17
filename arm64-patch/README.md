@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0108
+### Beyond audio: 0005-0109
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -170,6 +170,7 @@ in the image rather than worked around in it:
 | `0105-airos-hidpi-polish` | Interface Kit from air/OS: menu shortcut modifiers drawn as keycaps in the menu font (db750a6187, 2e507884dc), not 11-pixel bitmaps, tiny at 2x. |
 | `0106-renku-scroll-stop` | `renku_scroll` (0060) waits in `poll()` for half a second at most, not in `accept()` or `read()`: a stop by `shutdown()` of the listener did not always wake it, and the old thread kept port 2283, refusing every connection, while the device's next start could not take it. |
 | `0108-boot-loader-system-driver-settings` | The live disk's `/boot` stayed at its image size (about 450 MiB) although `renku_grow_boot` (0046) had stretched its partition, too small for large packages such as gcc or rust_bin. BFS grows into the partition at mount time only when the `bfs` driver settings say `grow_to_partition`, and that early the kernel has only the settings the boot loader handed over, which it reads from the boot volume's `home/config/settings/kernel/drivers`. Since 0048 the live home folder is a volume of its own mounted over that directory, so `renku_grow_boot` wrote its setting to the home volume, where the boot loader never looks. The boot loader now also reads the boot volume's `system/settings/kernel/drivers` (before the home folder's, so a home folder file of the same name still wins) and closes the descriptors it opens for this; `renku_grow_boot` writes its setting there, keeps it while the file system is smaller than its partition, and removes it once the volume fills the partition, so it reaches no other BFS volume. A setting an older image left in the home folder is removed too. `tests/desktop-e2e.sh` boots the grown overlay once more and checks that `/boot` fills it, the home folder is intact and `renku_grow_boot` has nothing more to do. |
+| `0109-early-power-button` | QEMU's power button pressed in the first seconds after the login -- before the desktop was up, as it is under TCG for a while after sshd answers -- shut nothing down: a black screen, Tracker, Deskbar and the login scripts (renku-mac-printers in `hey`) there for good. The registrar made its app server connection in `ShutdownProcess::Init()`, in its own looper; connecting asks the app server for the desktop, whose creation launches the input_server through BRoster, that is through that same looper: each waited for the other. The shutdown worker makes the connection now, and an application launched while it waits goes where `GetShutdownApps()` would have put it: the input_server, launched for that first desktop, refuses to quit at a shutdown and, taken for a user application, cancelled it. renku-mac-printers bounds each `hey` and `launch_roster` with `timeout`, and stops when the shutdown kills its `hey` instead of starting the next one for the shutdown to wait on. `tests/desktop-e2e.sh` presses the power button right after the login in a boot of its own, and in the grown boot with no wait for the login to settle. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -206,6 +207,7 @@ look before deciding:**
 | `0054-virtio-block-discard` | Not a bug: discard support for `virtio_block`, useful to any VM host with thin disks. |
 | `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 | `0057-print-to-mac` (`ServerFont.cpp` only) | `GetGlyphShapes()` turning quadratic outline segments into the wrong cubics -- app_server, any architecture. |
+| `0109-early-power-button` (registrar only) | A shutdown asked for before the first desktop exists deadlocks the registrar and the app server (`ShutdownProcess::Init()` connects to the app server from the registrar's looper), and an input_server launched during a shutdown cancels it (taken for a user application) -- any architecture. |
 | `0061-virtio-balloon-free-page-reporting` | The virtio balloon driver that was never attached, and free page reporting -- any VM host. |
 | `0063-virtio-gpu-damage-updates` | Not a bug: `virtio_gpu` sending only what changed on the screen, with app_server passing its changes on -- any VM host. |
 

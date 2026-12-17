@@ -1,0 +1,236 @@
+From: RENKU arm64
+Subject: [PATCH] shutdown: a power button right after login powers off
+
+QEMU's power button pressed in the first seconds after the login (before
+the desktop was up, as it is under TCG for a while after sshd answers)
+shut nothing down: the screen stayed black, and Tracker, Deskbar, the
+login scripts and a `hey -s print_server count Printers` of
+renku-mac-printers (0057) stayed for good.
+
+- registrar: ShutdownProcess::Init(), which runs in the registrar's own
+  looper, made the registrar's app server connection
+  (InitGUIContext()). Connecting asks the app server for the desktop,
+  and the app server creates it for the first application that asks;
+  creating it launches the input_server through BRoster, that is through
+  the registrar's looper. A shutdown asked for before the first desktop
+  left each waiting for the other: no desktop thread, no input_server,
+  every application starting meanwhile stuck in its BApplication
+  constructor, and the shutdown worker never started. The connection is
+  now made by the shutdown worker, so the registrar's looper keeps
+  answering while the app server builds the desktop. (Any architecture,
+  any machine whose power button can come that early.)
+
+  The system's own servers then go on starting while the worker waits,
+  and ShutdownProcess put every application launched during a shutdown
+  in its user applications: the input_server, launched for that first
+  desktop, does not quit at a shutdown, and as a user application it
+  cancelled it ("Shutdown aborted"). An application launched during a
+  shutdown now goes where GetShutdownApps() would have put it
+  (TRoster::AddShutdownAppInfo(), the input_server vital as there, one
+  already in a list left alone), and the worker gets its lists anew once
+  connected.
+
+- renku-mac-printers (0057): every hey and launch_roster is bounded
+  (timeout(1)): hey waits for print_server's answer for good. A hey
+  killed -- the shutdown kills an application that does not quit, and
+  hey runs no message loop, so it never does -- ends the script, instead
+  of the script starting the next hey for the shutdown to wait 3 s on
+  again, ten times over.
+
+tests/desktop-e2e.sh: a last boot presses the power button right after
+the ssh login and says whether the desktop was up yet; the grown boot no
+longer waits for the login to settle first (that wait was a workaround).
+---
+diff --git a/data/system/boot/renku-mac-printers b/data/system/boot/renku-mac-printers
+index 1fa261d..9ce1e88 100644
+--- a/data/system/boot/renku-mac-printers
++++ b/data/system/boot/renku-mac-printers
+@@ -22,10 +22,23 @@ case "$list" in
+ 	*) exit 0 ;;
+ esac
+ 
++# hey, bounded: it waits for print_server's answer for good, and an answer
++# may never come (print_server busy, or quitting). At a shutdown the
++# registrar asks each application to quit, and hey -- one, but with no
++# message loop -- is killed after 3 s: then the system is going down, and so
++# does this script, instead of starting the next hey for the shutdown to
++# wait on again.
++hey_bounded() {
++	timeout 30 hey "$@"
++	status=$?
++	[ "$status" -gt 128 ] && exit 0
++	return "$status"
++}
++
+ # print_server is started on demand; hey cannot start it
+-launch_roster start x-vnd.Be-PSRV >/dev/null 2>&1
++timeout 10 launch_roster start x-vnd.Be-PSRV >/dev/null 2>&1
+ for i in 1 2 3 4 5 6 7 8 9 10; do
+-	hey -s print_server count Printers >/dev/null 2>&1 && break
++	hey_bounded -s print_server count Printers >/dev/null 2>&1 && break
+ 	sleep 1
+ done
+ 
+@@ -38,7 +51,7 @@ while IFS='	' read -r queue name isDefault; do
+ 	seen="$seen$queue|"
+ 	if [ ! -d "$printers/$name" ]; then
+ 		# hey takes a string value with its quotes
+-		hey -s print_server create Printer with "name=\"$name\"" \
++		hey_bounded -s print_server create Printer with "name=\"$name\"" \
+ 			and 'driver="PDF"' and 'transport="IPP"' \
+ 			and "config=\"ipp://10.0.2.100:631/printers/$queue\"" >/dev/null 2>&1
+ 		[ -d "$printers/$name" ] \
+@@ -55,12 +68,12 @@ for dir in "$printers"/*; do
+ 	queue=$(catattr -d renku:mac-queue "$dir" 2>/dev/null) || continue
+ 	case "$seen" in
+ 		*"|$queue|"*) ;;
+-		*) hey -s print_server delete Printer "\"$(basename "$dir")\"" >/dev/null 2>&1 ;;
++		*) hey_bounded -s print_server delete Printer "\"$(basename "$dir")\"" >/dev/null 2>&1 ;;
+ 	esac
+ done
+ 
+ # the Mac's default (or its first printer) when there is no default here yet
+-active=$(hey -o print_server get ActivePrinter 2>/dev/null)
++active=$(hey_bounded -o print_server get ActivePrinter 2>/dev/null)
+ [ -n "${default:-$first}" ] && { [ -z "$active" ] || [ ! -d "$printers/$active" ]; } \
+-	&& hey -s print_server set ActivePrinter to "\"${default:-$first}\"" >/dev/null 2>&1
++	&& hey_bounded -s print_server set ActivePrinter to "\"${default:-$first}\"" >/dev/null 2>&1
+ exit 0
+diff --git a/src/servers/registrar/ShutdownProcess.cpp b/src/servers/registrar/ShutdownProcess.cpp
+index fadc960..6616a7d 100644
+--- a/src/servers/registrar/ShutdownProcess.cpp
++++ b/src/servers/registrar/ShutdownProcess.cpp
+@@ -744,8 +744,8 @@ ShutdownProcess::Init(BMessage* request)
+ 	if (fInternalEventSemaphore < 0)
+ 		RETURN_ERROR(fInternalEventSemaphore);
+ 
+-	// init the app server connection
+-	fHasGUI = Registrar::App()->InitGUIContext() == B_OK;
++	// (the app server connection is made by the worker: see
++	// _WorkerDoShutdown())
+ 
+ 	// start watching application quits
+ 	status_t error = fRoster->AddWatcher(this);
+@@ -832,10 +832,15 @@ ShutdownProcess::MessageReceived(BMessage* message)
+ 			PRINT("ShutdownProcess::MessageReceived(): B_SOME_APP_LAUNCHED: %"
+ 				B_PRId32 "\n", team);
+ 
+-			// add the user app info to the respective list
++			// add the app info to the respective list -- as what it is: while
++			// the worker waits for the app server, the system's own servers
++			// are still starting, the input_server among them (launched for
++			// the first desktop), and as a user application the input_server
++			// would cancel the shutdown (it does not quit at one)
+ 			{
+ 				BAutolock _(fWorkerLock);
+-				fRoster->AddAppInfo(fUserApps, team);
++				fRoster->AddShutdownAppInfo(team, fUserApps, fSystemApps,
++					fBackgroundApps, fVitalSystemApps);
+ 			}
+ 			break;
+ 		}
+@@ -1311,6 +1316,17 @@ ShutdownProcess::_WorkerDoShutdown()
+ 	if (fRequest->FindBool("synchronous", &synchronous) == B_OK && !synchronous)
+ 		_SendReply(B_OK);
+ 
++	// Init the app server connection here, not in Init(): Init() runs in the
++	// registrar's own looper, and connecting asks the app server for the
++	// desktop, which it creates for the first application that asks. Creating
++	// it launches the input_server through BRoster, that is through the
++	// registrar's looper: a shutdown asked for before the first desktop
++	// (QEMU's power button right after the boot) left the registrar waiting
++	// for the app server and the app server for the registrar, for good --
++	// every application starting meanwhile stuck in its BApplication
++	// constructor, the screen black, nothing shut down.
++	fHasGUI = Registrar::App()->InitGUIContext() == B_OK;
++
+ 	// ask the user to confirm the shutdown, if desired
+ 	bool askUser;
+ 	if (fHasGUI && fRequest->FindBool("confirm", &askUser) == B_OK && askUser) {
+@@ -1343,7 +1359,12 @@ ShutdownProcess::_WorkerDoShutdown()
+ 	}
+ 
+ 	fWorkerLock.Lock();
+-	// get a list of all applications to shut down and sort them
++	// get a list of all applications to shut down and sort them (anew:
++	// B_SOME_APP_LAUNCHED added the applications that started while this
++	// waited for the app server, and GetShutdownApps() finds them again)
++	fUserApps.MakeEmpty(true);
++	fSystemApps.MakeEmpty(true);
++	fBackgroundApps.MakeEmpty(true);
+ 	status_t status = fRoster->GetShutdownApps(fUserApps, fSystemApps,
+ 		fBackgroundApps, fVitalSystemApps);
+ 	if (status  != B_OK) {
+diff --git a/src/servers/registrar/TRoster.cpp b/src/servers/registrar/TRoster.cpp
+index 7b590ca..f9ae85b 100644
+--- a/src/servers/registrar/TRoster.cpp
++++ b/src/servers/registrar/TRoster.cpp
+@@ -1489,6 +1489,52 @@ TRoster::AddAppInfo(AppInfoList& apps, team_id team)
+ }
+ 
+ 
++/*!	\brief Adds an application launched while a shutdown is under way to the
++	list GetShutdownApps() would have put it in.
++
++	Nothing is added for an application that is in one of the lists already,
++	or vital. The input_server goes to \a systemApps and \a vitalSystemApps
++	both, as GetShutdownApps() puts it: it does not quit at a shutdown, and
++	would cancel it as a user application.
++*/
++status_t
++TRoster::AddShutdownAppInfo(team_id team, AppInfoList& userApps,
++	AppInfoList& systemApps, AppInfoList& backgroundApps,
++	HashSet<HashKey32<team_id> >& vitalSystemApps)
++{
++	BAutolock _(fLock);
++
++	RosterAppInfo* info = fRegisteredApps.InfoFor(team);
++	if (info == NULL)
++		return B_BAD_TEAM_ID;
++
++	if (vitalSystemApps.Contains(team) || userApps.InfoFor(team) != NULL
++		|| systemApps.InfoFor(team) != NULL
++		|| backgroundApps.InfoFor(team) != NULL) {
++		return B_OK;
++	}
++
++	AppInfoList* list = &userApps;
++	if (_IsSystemApp(info))
++		list = &systemApps;
++	else if ((info->flags & B_BACKGROUND_APP) != 0)
++		list = &backgroundApps;
++
++	RosterAppInfo* clonedInfo = info->Clone();
++	if (clonedInfo == NULL)
++		return B_NO_MEMORY;
++	if (!list->AddInfo(clonedInfo)) {
++		delete clonedInfo;
++		return B_NO_MEMORY;
++	}
++
++	if (info == fRegisteredApps.InfoFor("application/x-vnd.Be-input_server"))
++		vitalSystemApps.Add(team);
++
++	return B_OK;
++}
++
++
+ status_t
+ TRoster::AddWatcher(Watcher* watcher)
+ {
+diff --git a/src/servers/registrar/TRoster.h b/src/servers/registrar/TRoster.h
+index c6974bb..9e417cb 100644
+--- a/src/servers/registrar/TRoster.h
++++ b/src/servers/registrar/TRoster.h
+@@ -76,6 +76,11 @@ public:
+ 								AppInfoList& backgroundApps,
+ 								HashSet<HashKey32<team_id> >& vitalSystemApps);
+ 			status_t		AddAppInfo(AppInfoList& apps, team_id team);
++			status_t		AddShutdownAppInfo(team_id team,
++								AppInfoList& userApps,
++								AppInfoList& systemApps,
++								AppInfoList& backgroundApps,
++								HashSet<HashKey32<team_id> >& vitalSystemApps);
+ 
+ 			status_t		AddWatcher(Watcher* watcher);
+ 			void			RemoveWatcher(Watcher* watcher);

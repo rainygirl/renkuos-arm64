@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0108
+### 오디오 너머: 0005-0109
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -167,6 +167,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 | `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
 | `0108-boot-loader-system-driver-settings` | `renku_grow_boot`(0046)이 파티션을 늘린 뒤에도 라이브 디스크의 `/boot`가 이미지 크기(약 450 MiB)에 머물러, gcc나 rust_bin 같은 큰 패키지를 설치할 공간이 모자랐습니다. BFS는 `bfs` 드라이버 설정에 `grow_to_partition`이 있을 때만 마운트하면서 파티션 크기로 커지는데, 그 시점의 커널에는 부트 로더가 넘겨준 설정밖에 없고, 부트 로더는 부트 볼륨의 `home/config/settings/kernel/drivers`에서 읽습니다. 0048 이후 라이브의 홈 폴더는 그 디렉터리 위에 마운트되는 별도 볼륨이라, `renku_grow_boot`가 쓴 설정은 부트 로더가 보지 않는 홈 볼륨에 들어갔습니다. 이제 부트 로더가 부트 볼륨의 `system/settings/kernel/drivers`도 읽고(홈 폴더보다 먼저 읽어, 같은 이름이면 홈 폴더의 파일이 이깁니다) 이때 연 디스크립터를 닫습니다. `renku_grow_boot`는 설정을 그곳에 쓰고, 파일 시스템이 파티션보다 작은 동안은 설정을 남겨 두며, 볼륨이 파티션을 채우면 지워 다른 BFS 볼륨에는 적용되지 않게 합니다. 예전 이미지가 홈 폴더에 남긴 설정도 지웁니다. `tests/desktop-e2e.sh`는 늘어난 overlay로 한 번 더 부팅해 `/boot`가 overlay를 채우는지, 홈 폴더가 그대로인지, `renku_grow_boot`가 더 할 일이 없는지 확인합니다. |
+| `0109-early-power-button` | 로그인 직후 몇 초 안에 QEMU 전원 버튼을 누르면(TCG에서는 sshd가 답한 뒤에도 한동안 데스크톱이 아직 뜨지 않은 때) 아무것도 꺼지지 않았습니다. 화면은 검은 채로, Tracker와 Deskbar, 로그인 스크립트(`hey`에 머문 renku-mac-printers)가 계속 남았습니다. registrar가 자기 루퍼에서 도는 `ShutdownProcess::Init()`에서 app server 연결을 맺었는데, 연결은 app server에 데스크톱을 요청하고, 데스크톱을 만들 때 app server는 BRoster로, 곧 그 루퍼를 거쳐 input_server를 띄웁니다. 그래서 둘이 서로를 끝없이 기다렸습니다. 이제 연결은 종료 작업 스레드가 맺고, 그 스레드가 기다리는 동안 뜬 애플리케이션은 `GetShutdownApps()`가 넣었을 목록에 들어갑니다. 그 첫 데스크톱을 위해 뜨는 input_server는 종료 때 끝나기를 거부하므로, 사용자 애플리케이션으로 취급되면 종료를 취소했습니다. renku-mac-printers는 `hey`와 `launch_roster`마다 `timeout`으로 시간을 한정하고, 종료가 `hey`를 죽이면 종료가 또 기다릴 다음 `hey`를 띄우지 않고 끝납니다. `tests/desktop-e2e.sh`는 따로 한 번 부팅해 로그인 직후 전원 버튼을 누르고, 커진 볼륨 부팅에서도 로그인이 가라앉기를 기다리지 않습니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -207,6 +208,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0054-virtio-block-discard` | 버그가 아니라 기능: `virtio_block`의 discard 지원. thin 디스크를 쓰는 모든 VM 호스트에 쓸모가 있습니다. |
 | `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
+| `0109-early-power-button` (registrar만) | 첫 데스크톱이 생기기 전에 요청된 종료가 registrar와 app server를 교착시키고(`ShutdownProcess::Init()`가 registrar의 루퍼에서 app server에 연결), 종료 중에 뜬 input_server가 사용자 애플리케이션으로 취급되어 종료를 취소합니다: 아키텍처 무관. |
 | `0061-virtio-balloon-free-page-reporting` | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting: 모든 VM 호스트. |
 | `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
 
