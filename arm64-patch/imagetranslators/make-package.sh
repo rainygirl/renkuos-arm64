@@ -24,9 +24,26 @@ requires		{
 	libavif1.0
 }
 INFO
-export LD_LIBRARY_PATH=/root/rretina-lib
-STORE=/root/rretina-attrs/00000000000000000000000000000
-rm -rf $STORE; mkdir -p $STORE
-$G/objects/linux/arm64/release/tools/package/package create -z zlib -C $W/s $W/renku_imagetranslators-1.0.0-1-arm64.hpkg >&2
-$G/objects/linux/arm64/release/tools/package/package list $W/renku_imagetranslators-1.0.0-1-arm64.hpkg | tail -20 >&2
-rm -rf $STORE
+# The Linux build of `package` keeps file attributes in the build tree's
+# attribute emulation, $G/attributes/<inode>/, which never forgets a deleted
+# file's: a staged file that gets a reused inode would carry a stranger's
+# type, signature or icon into the package. So the tool runs with a private
+# copy of its libraries whose emulation uses an empty directory of this run
+# (the path built into libroot_build.so swapped for one of the same length);
+# the shared database is neither read nor changed. The translators need no
+# file attributes, and the package must have none.
+mkdir $W/lib && cp $G/objects/linux/lib/*.so $W/lib/
+old=$(grep -ao '/[[:alnum:]/._-]*/attributes' $W/lib/libroot_build.so | head -1)
+new="$W/a"; while [ ${#new} -lt ${#old} ]; do new="${new}a"; done
+[ -n "$old" ] && [ ${#new} -eq ${#old} ] || { echo "cannot redirect $old" >&2; exit 1; }
+OLD_DB=$old NEW_DB=$new perl -0777 -pi -e 's/\Q$ENV{OLD_DB}\E\0/$ENV{NEW_DB}\0/' $W/lib/libroot_build.so
+grep -q "$new" $W/lib/libroot_build.so && mkdir "$new"
+export LD_LIBRARY_PATH=$W/lib
+P=$G/objects/linux/arm64/release/tools/package/package
+$P create -z zlib -C $W/s $W/renku_imagetranslators-1.0.0-1-arm64.hpkg >&2
+$P list $W/renku_imagetranslators-1.0.0-1-arm64.hpkg | tail -20 >&2
+if $P list -a $W/renku_imagetranslators-1.0.0-1-arm64.hpkg | grep -q '^ *<'; then
+	echo "the package has file attributes:" >&2
+	$P list -a $W/renku_imagetranslators-1.0.0-1-arm64.hpkg | grep -B1 '^ *<' >&2
+	exit 1
+fi
