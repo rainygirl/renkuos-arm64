@@ -143,6 +143,7 @@ text = wait_for(mark, r"kdebug>\s*$", 240) or serial_from(mark)
 # thread lines: "<address>  <id>  <state> ..." -- the id, the state and
 # what it waits on, and the name at the end
 waiting, named, cvars = [], [], []
+mutexes = []
 interesting = re.compile(r"balloon|page daemon|page writer|page scrubber|xhci|usb|"
                          r"net|sshd|webdavd|app_server|Deskbar|launch_daemon|"
                          r"package_daemon|registrar|block notifier|undertaker|"
@@ -158,13 +159,32 @@ for line in text.splitlines():
         continue
     if state == "waiting" and re.search(r"\b(mutex|rwlock)\b", rest):
         waiting.append(tid)
+        lock = re.search(r"\b(?:mutex|rwlock)\s+(0x[0-9a-f]+)", rest)
+        if lock and lock.group(1) not in mutexes:
+            mutexes.append(lock.group(1))
     elif interesting.search(rest):
         named.append(tid)
     elif state == "waiting" and rest.startswith("cvar"):
         cvars.append(tid)
 print(f"KDL: threads listed; {len(waiting)} wait on a lock, {len(named)} named ones")
 
-for tid in (waiting + named + cvars)[:100]:
+# who holds each lock waited on: its thread's stack trace comes first
+holders = []
+for lock in mutexes[:10]:
+    mark = serial_size()
+    type_line(f"mutex {lock}")
+    text = wait_for(mark, r"kdebug>\s*$", 30) or serial_from(mark)
+    holder = re.search(r"holder:\s+(-?\d+)", text)
+    if holder and int(holder.group(1)) > 0 and holder.group(1) not in holders:
+        holders.append(holder.group(1))
+print(f"KDL: {len(mutexes)} locks waited on, held by {' '.join(holders) or 'none known'}")
+
+for tid in holders:
+    mark = serial_size()
+    type_line(f"bt {tid}")
+    wait_for(mark, r"kdebug>\s*$", 60)
+
+for tid in [t for t in waiting + named + cvars if t not in holders][:100]:
     mark = serial_size()
     type_line(f"bt {tid}")
     wait_for(mark, r"kdebug>\s*$", 60)
