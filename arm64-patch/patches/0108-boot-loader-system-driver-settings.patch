@@ -1,0 +1,214 @@
+From: RENKU arm64
+Subject: [PATCH] live disk: the boot volume grows again, its setting where the boot loader reads it
+
+0046 grows the live disk's /boot in two steps: renku_grow_boot stretches
+the partition and writes "grow_to_partition true" to
+~/config/settings/kernel/drivers/bfs, and BFS grows the file system the
+next time the boot volume is mounted. The kernel has only the boot
+loader's copy of the driver settings that early, and the boot loader
+reads them from the boot volume's home/config/settings/kernel/drivers.
+Since 0048 the live disk's home folder is a volume of its own, mounted on
+/boot/home over the boot volume's home folder: the setting went to the
+home volume, the boot loader never saw it, and /boot kept its image size
+(about 450 MiB) after the partition had been stretched -- too little for
+large packages.
+
+- The boot loader also reads the boot volume's
+  system/settings/kernel/drivers (/boot/system/settings, which is on the
+  boot volume whatever holds the home folder), before the home folder's,
+  so that a home folder file of the same name still wins. It now closes
+  the descriptors it opens for this.
+- renku_grow_boot writes its setting there. Once the partition is
+  stretched it keeps the setting while the file system is still smaller
+  than its partition, and removes it once the file system fills it, so
+  that it applies to no other BFS volume. A setting it wrote to the home
+  folder before is removed too.
+---
+diff --git a/src/bin/renku_grow_boot.cpp b/src/bin/renku_grow_boot.cpp
+index ab7a164..a877694 100644
+--- a/src/bin/renku_grow_boot.cpp
++++ b/src/bin/renku_grow_boot.cpp
+@@ -13,6 +13,12 @@
+  * written here). Only the partition table and the ESP are touched while the
+  * system runs from the disk: neither is in use.
+  *
++ * The setting goes to the boot volume's system/settings/kernel/drivers,
++ * which the boot loader reads before the kernel mounts anything (0108). Not
++ * to ~/config/settings/kernel/drivers: the home folder is a volume of its
++ * own on the live disk (0048), and the boot loader never sees it. Once the
++ * file system fills its partition, the setting is taken away again.
++ *
+  * Exit status: 0 nothing to do, 2 the disk was changed and the system needs
+  * a restart, 1 error. With --restart (what the login job passes), a change
+  * is followed by a notice and the restart itself.
+@@ -31,9 +37,15 @@
+ #include <unistd.h>
+ 
+ 
+-static const char* kSettingsDir = "/boot/home/config/settings/kernel/drivers";
++static const char* kSettingsDir = "/boot/system/settings/kernel/drivers";
+ static const char* kSettingsFile
++	= "/boot/system/settings/kernel/drivers/bfs";
++static const char* kHomeSettingsFile
+ 	= "/boot/home/config/settings/kernel/drivers/bfs";
++	// where it went before 0108, on the home volume: no use to the boot
++	// loader, and the kernel would read it for every BFS volume mounted later
++static const char* kSettingsHeader
++	= "# Written by renku_grow_boot: BFS grows a volume to fill its\n";
+ static const uint32 kSectorSize = 512;
+ static const uint32 kAlignment = 2048;
+ 	// sectors: 1 MiB
+@@ -74,11 +86,27 @@ write_settings()
+ 	FILE* file = fopen(kSettingsFile, "w");
+ 	if (file == NULL)
+ 		return false;
+-	fputs("# Written by renku_grow_boot: BFS grows a volume to fill its\n"
+-		"# partition when the partition is larger than the file system.\n"
++	fputs(kSettingsHeader, file);
++	fputs("# partition when the partition is larger than the file system.\n"
+ 		"grow_to_partition true\n", file);
++	bool ok = fflush(file) == 0 && fsync(fileno(file)) == 0;
++	return fclose(file) == 0 && ok;
++}
++
++
++// Removes a settings file this tool wrote, and only such a one.
++static void
++remove_settings(const char* path)
++{
++	FILE* file = fopen(path, "r");
++	if (file == NULL)
++		return;
++	char line[128];
++	bool ours = fgets(line, sizeof(line), file) != NULL
++		&& strcmp(line, kSettingsHeader) == 0;
+ 	fclose(file);
+-	return true;
++	if (ours && unlink(path) == 0)
++		printf("renku_grow_boot: removed %s\n", path);
+ }
+ 
+ 
+@@ -135,6 +163,8 @@ grow()
+ 		return 1;
+ 	}
+ 
++	remove_settings(kHomeSettingsFile);
++
+ 	// "/dev/disk/usb/0/0/0" -> "/dev/disk/usb/0/0/raw"
+ 	char raw[B_PATH_NAME_LENGTH];
+ 	strlcpy(raw, info.device_name, sizeof(raw));
+@@ -198,12 +228,27 @@ grow()
+ 		= (uint32)((diskSectors - espCount) / kAlignment * kAlignment);
+ 
+ 	if (newEspStart <= espStart || newEspStart - espStart < kMinimumGain) {
+-		// Already grown, or a disk with no room: make sure BFS will still
+-		// fill the partition (a crash after the move, before the setting)
+-		if (access(kSettingsFile, F_OK) != 0 && newEspStart > espStart)
+-			write_settings();
+-		printf("renku_grow_boot: the boot partition already fills %s\n", raw);
++		// Already grown, or a disk with no room. Until the file system fills
++		// its partition, BFS keeps the setting that makes it grow on the
++		// next boot (the setting may never have reached it: before 0108 it
++		// went to the home volume); afterwards it is not needed any more.
+ 		close(fd);
++		off_t partitionSize = (off_t)le32((uint8*)&bfs.count) * kSectorSize;
++		off_t fileSystemSize = info.total_blocks * info.block_size;
++		if (partitionSize - fileSystemSize >= info.block_size) {
++			if (access(kSettingsFile, F_OK) != 0 && !write_settings()) {
++				fprintf(stderr, "renku_grow_boot: cannot write %s\n",
++					kSettingsFile);
++				return 1;
++			}
++			printf("renku_grow_boot: the boot volume (%lld MiB) grows to its "
++				"partition (%lld MiB) on the next boot\n",
++				(long long)(fileSystemSize >> 20),
++				(long long)(partitionSize >> 20));
++			return 0;
++		}
++		remove_settings(kSettingsFile);
++		printf("renku_grow_boot: the boot partition already fills %s\n", raw);
+ 		return 0;
+ 	}
+ 
+diff --git a/src/system/boot/loader/load_driver_settings.cpp b/src/system/boot/loader/load_driver_settings.cpp
+index 963cebe..bcc2980 100644
+--- a/src/system/boot/loader/load_driver_settings.cpp
++++ b/src/system/boot/loader/load_driver_settings.cpp
+@@ -30,14 +30,20 @@ load_driver_settings_file(Directory* directory, const char* name)
+ 		return fd;
+ 
+ 	struct stat stat;
+-	if (fstat(fd, &stat) < 0)
++	if (fstat(fd, &stat) < 0) {
++		close(fd);
+ 		return errno;
++	}
+ 
+ 	char* buffer = (char*)kernel_args_malloc(stat.st_size + 1);
+-	if (buffer == NULL)
++	if (buffer == NULL) {
++		close(fd);
+ 		return B_NO_MEMORY;
++	}
+ 
+-	if (read(fd, buffer, stat.st_size) != stat.st_size) {
++	ssize_t bytesRead = read(fd, buffer, stat.st_size);
++	close(fd);
++	if (bytesRead != stat.st_size) {
+ 		kernel_args_free(buffer);
+ 		return B_IO_ERROR;
+ 	}
+@@ -83,16 +89,18 @@ apply_boot_settings(void* kernelSettings, void* safemodeSettings)
+ //	#pragma mark -
+ 
+ 
+-status_t
+-load_driver_settings(stage2_args* /*args*/, Directory* volume)
++static status_t
++load_driver_settings_directory(Directory* volume, const char* path)
+ {
+-	int fd = open_from(volume, "home/config/settings/kernel/drivers", O_RDONLY);
++	int fd = open_from(volume, path, O_RDONLY);
+ 	if (fd < B_OK)
+ 		return fd;
+ 
+ 	Directory* settings = (Directory*)get_node_from(fd);
+-	if (settings == NULL)
++	if (settings == NULL) {
++		close(fd);
+ 		return B_ENTRY_NOT_FOUND;
++	}
+ 
+ 	void* cookie;
+ 	if (settings->Open(&cookie, O_RDONLY) == B_OK) {
+@@ -109,10 +117,29 @@ load_driver_settings(stage2_args* /*args*/, Directory* volume)
+ 		settings->Close(cookie);
+ 	}
+ 
++	close(fd);
+ 	return B_OK;
+ }
+ 
+ 
++status_t
++load_driver_settings(stage2_args* /*args*/, Directory* volume)
++{
++	// RENKU: the boot volume's own system/settings/kernel/drivers too, read
++	// first, so that the home folder's file of the same name wins (the
++	// kernel takes the first one in the list, the last one added). The
++	// home folder is not always on the boot volume: on the live disk it is
++	// a volume of its own (arm64-patch 0048), mounted over the boot volume's
++	// home folder -- what is written to ~/config/settings/kernel/drivers then
++	// never reaches this loader, which reads only the boot volume.
++	status_t systemStatus = load_driver_settings_directory(volume,
++		"system/settings/kernel/drivers");
++	status_t homeStatus = load_driver_settings_directory(volume,
++		"home/config/settings/kernel/drivers");
++	return homeStatus == B_OK ? B_OK : systemStatus;
++}
++
++
+ status_t
+ add_stage2_driver_settings(stage2_args* args)
+ {

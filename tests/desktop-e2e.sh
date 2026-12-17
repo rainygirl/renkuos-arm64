@@ -51,7 +51,11 @@
 # does for a new ISO) and the same home disk:
 #   - a file written in the first boot is still in the home folder, and the
 #     SSH key with it;
-#   - the app installed in the first boot is installed again (0052).
+#   - the app installed in the first boot is installed again (0052);
+#   - renku_grow_boot left BFS its setting on the boot volume (0046, 0108).
+# Then a boot of that same overlay, after the session saved and picked up:
+#   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
+#     has nothing more to do (and took its setting away).
 #
 # An image from before 0048-0050 is skipped (exit 0) unless E2E_REQUIRE=1;
 # the app checks are skipped for an image without 0052.
@@ -1133,6 +1137,25 @@ if ssh_login "$SSH_TIMEOUT" "ssh with the key kept in the home folder"; then
 else
 	fail "ssh: the key in the home folder is gone after a new overlay"
 fi
+# The boot volume grows into the overlay (0046): at login renku_grow_boot
+# stretches the partition and leaves BFS its setting where the boot loader
+# reads it, on the boot volume (0108) -- not in the home folder, a volume of
+# its own here. The file system grows on the next boot, the last one below.
+grow_setting() { guest 'test -f /boot/system/settings/kernel/drivers/bfs'; }
+boot_size_mb() {	# the boot volume's size, MiB
+	guest 'df /boot' | plain | awk '
+		/Block Size:/ { gsub(/[()]/, ""); for (i = 1; i <= NF; i++) if ($i == "byte") bs = $(i - 1) }
+		/Total Blocks:/ { gsub(/[()]/, ""); for (i = 1; i <= NF; i++) if ($i == "blocks") n = $(i - 1) }
+		END { if (bs && n) print int(bs * n / 1048576) }'
+}
+GROW_TESTED=0
+if wait_for 60 grow_setting; then
+	GROW_TESTED=1
+	BOOT_MB_BEFORE="$(boot_size_mb)"
+	pass "renku_grow_boot left BFS its setting on the boot volume (/boot: ${BOOT_MB_BEFORE:-?} MiB)"
+else
+	skip_check "no setting for BFS on the boot volume after renku_grow_boot (0108)"
+fi
 if [ "$TRIM_TESTED" = 1 ]; then
 	if [ -n "$KEPT_SUM" ] && [ "$(guest 'sha256sum /boot/home/e2e-kept-data' | cut -c1-64)" = "$KEPT_SUM" ]; then
 		pass "a file in the home folder is intact after the boot's fstrim"
@@ -1204,6 +1227,52 @@ if [ "$TRIM_TESTED" = 1 ]; then
 		pass "fstrim at boot freed the deleted 300 MB in the home disk"
 	else
 		fail "the home disk still holds the deleted 300 MB after a boot ($ALLOCATED_BEFORE -> $ALLOCATED_AFTER MB)"
+	fi
+fi
+
+# --- third boot, on the same overlay: /boot fills it -------------------------
+if [ "$GROW_TESTED" = 1 ]; then
+	start_guest || exit 1
+	if ssh_login "$SSH_TIMEOUT" "ssh after the boot volume grew"; then
+		BOOT_MB_AFTER="$(boot_size_mb)"
+		want=$(( ${LIVE_DISK_GB:-16} * 1024 - 64 ))
+		if [ -n "$BOOT_MB_AFTER" ] && [ "$BOOT_MB_AFTER" -ge "$want" ]; then
+			pass "/boot grew to the overlay: $BOOT_MB_BEFORE -> $BOOT_MB_AFTER MiB"
+		else
+			fail "/boot did not grow: ${BOOT_MB_BEFORE:-?} -> ${BOOT_MB_AFTER:-?} MiB (want $want at least)"
+			guest 'df /boot; ls -l /boot/system/settings/kernel/drivers; grep -i bfs /var/log/syslog | tail -n 5' 2>&1 \
+				| sed 's/^/      /' || true
+		fi
+		if [ "$(guest 'cat /boot/home/e2e-kept' 2>/dev/null)" = kept ]; then
+			pass "the home folder is intact after /boot grew"
+		else
+			fail "the home folder lost its file when /boot grew"
+		fi
+		# nothing more to do: no second move, no restart, the setting gone
+		again="$(guest '/bin/renku_grow_boot; echo "exit $?"' 2>&1 || true)"
+		if grep -q 'already fills' <<<"$again" && grep -q '^exit 0$' <<<"$again" \
+				&& ! grow_setting; then
+			pass "renku_grow_boot has nothing more to do, and took the setting away"
+		else
+			fail "renku_grow_boot after the growth: $(tr '\n' ' ' <<<"$again")$(grow_setting && echo '(the setting is still there)')"
+		fi
+	else
+		fail "ssh: no login after the boot volume grew"
+	fi
+	# The power button once the login has settled, as in the boots above:
+	# pressed seconds after the login, while renku-mac-printers still waits
+	# in hey for print_server, a shutdown waits for good -- with or without
+	# a grown volume (Build ISO run 49926570239; the same under TCG on a Mac)
+	settled() { local p; p="$(guest ps)" && grep -q /system/Tracker <<<"$p" \
+		&& grep -q /system/Deskbar <<<"$p" && ! grep -q renku-mac-printers <<<"$p"; }
+	wait_for "$STEP_TIMEOUT" settled || echo "      the login had not settled within ${STEP_TIMEOUT}s"
+	qmp system_powerdown || fail "QMP system_powerdown failed"
+	if wait_for 180 launcher_gone; then
+		wait "$LAUNCHER" 2>/dev/null || true
+		LAUNCHER=""
+	else
+		fail "the guest did not power off within 180s of the power button"
+		stop_guest
 	fi
 fi
 

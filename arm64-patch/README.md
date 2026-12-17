@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0107
+### Beyond audio: 0005-0108
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -86,7 +86,7 @@ in the image rather than worked around in it:
 | *(0017 retired)* | `0017-tcp-timer-teardown`: upstream has the identical change. |
 | *(0018 retired)* | `0018-tcp-spawn-unbound` fixed a `_Spawn()` panic (`bound endpoint ... not in hash!`) the same way upstream's own `96d06c2e46` ("tcp: _Spawn() resets local address", cherry-picked from mainline Haiku) now does -- identical one-line fix, same file, same spot. Removed outright rather than kept empty like 0005/0007: nothing of it is this project's own anymore. The gap in the numbering is deliberate, not a renumber of everything after it. |
 | *(0019 retired)* | `0019-net-notifications-keep-loaded`: upstream has the identical change. |
-| `0020-minimum-rappmarket` | R AppMarket had to be `pkgman install`ed by hand. Ships `packages/rappmarket-1.2.3-1-arm64.hpkg`, declared in the arm64 repository list and `AddHaikuImageSystemPackages`. |
+| `0020-minimum-rappmarket` | R AppMarket had to be `pkgman install`ed by hand. Ships `packages/rappmarket-1.2.6-1-arm64.hpkg`, declared in the arm64 repository list and `AddHaikuImageSystemPackages`. |
 | *(0021 retired)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc` is the same fix. |
 | `0022-minimum-image-translators` | The minimum profile ships STXTTranslator alone, so ShowImage opened nothing and a JPEG set in Backgrounds was never drawn. Adds `packages/renku_imagetranslators-1.0.0-1-arm64.hpkg` (AVIF, BMP, GIF, HVIF, ICO, JPEG, PCX, PNG, PPM, PSD, RAW, RTF, SGI, TGA, WebP, WonderBrush), prebuilt because arm64 HaikuPorts has no libjpeg/libpng/libwebp/libavif -devel packages; they link the copies haikuwebkit and libavif1.0 already put on the image. How it was built: `imagetranslators/`. |
 | *(0023 retired)* | `0023-arm64-kernel-empty-translation-map`: upstream has the identical change. |
@@ -170,6 +170,7 @@ in the image rather than worked around in it:
 | `0105-airos-hidpi-polish` | Interface Kit from air/OS: menu shortcut modifiers drawn as keycaps in the menu font (db750a6187, 2e507884dc), not 11-pixel bitmaps, tiny at 2x. |
 | `0106-renku-scroll-stop` | `renku_scroll` (0060) waits in `poll()` for half a second at most, not in `accept()` or `read()`: a stop by `shutdown()` of the listener did not always wake it, and the old thread kept port 2283, refusing every connection, while the device's next start could not take it. |
 | `0107-renku-scroll-one-listener` | `renku_scroll` notes in the syslog what became of port 2283 (`socket`/`bind`/`listen` failing and why, "listening", `accept`/`poll` errors), each change once; its listener is non-blocking with `accept()` tried after every `poll()`; `Start()`/`Stop()` hold a lock, and only the first "renku scroll" thread of an input_server binds the port. (What desktop-e2e took for a device not listening was its own check, from 127.0.0.1 inside the guest; it now connects from 10.0.2.2, as the dylib does.) |
+| `0108-boot-loader-system-driver-settings` | The live disk's `/boot` stayed at its image size (about 450 MiB) although `renku_grow_boot` (0046) had stretched its partition, too small for large packages such as gcc or rust_bin. BFS grows into the partition at mount time only when the `bfs` driver settings say `grow_to_partition`, and that early the kernel has only the settings the boot loader handed over, which it reads from the boot volume's `home/config/settings/kernel/drivers`. Since 0048 the live home folder is a volume of its own mounted over that directory, so `renku_grow_boot` wrote its setting to the home volume, where the boot loader never looks. The boot loader now also reads the boot volume's `system/settings/kernel/drivers` (before the home folder's, so a home folder file of the same name still wins) and closes the descriptors it opens for this; `renku_grow_boot` writes its setting there, keeps it while the file system is smaller than its partition, and removes it once the volume fills the partition, so it reaches no other BFS volume. A setting an older image left in the home folder is removed too. `tests/desktop-e2e.sh` boots the grown overlay once more and checks that `/boot` fills it, the home folder is intact and `renku_grow_boot` has nothing more to do. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 

@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0107
+### 오디오 너머: 0005-0108
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -83,7 +83,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
 | *(0018 폐기)* | `0018-tcp-spawn-unbound`는 `_Spawn()` 패닉(`bound endpoint ... not in hash!`)을 고쳤는데, 지금은 업스트림의 `96d06c2e46`("tcp: _Spawn() resets local address", 메인라인 Haiku에서 체리픽)가 똑같이 고쳐줍니다 -- 완전히 같은 한 줄짜리 수정, 같은 파일, 같은 자리. 0005/0007처럼 빈 채로 남기지 않고 통째로 없앴습니다: 더 이상 이 프로젝트만의 것이 아니기 때문입니다. 번호가 비는 건 의도한 것이고, 뒤 번호를 전부 당기지는 않았습니다. |
 | *(0019 폐기)* | `0019-net-notifications-keep-loaded`: upstream에 같은 변경. |
-| `0020-minimum-rappmarket` | R AppMarket(창 하나로 등록된 각 pkgman 저장소의 모든 앱을 찾아보고 설치)을 쓰려면 먼저 손으로 `pkgman install`부터 해야 했습니다 -- RENKU Apps의 나머지를 설치하는 데 가장 먼저 필요한 바로 그 앱인데도요. 0012/0016이 빌드된 curl/openssh를 올리는 것과 같은 방식으로 패키지를 올립니다: `packages/rappmarket-1.2.3-1-arm64.hpkg`를 arm64 저장소 목록과 `AddHaikuImageSystemPackages`에 선언했습니다. |
+| `0020-minimum-rappmarket` | R AppMarket(창 하나로 등록된 각 pkgman 저장소의 모든 앱을 찾아보고 설치)을 쓰려면 먼저 손으로 `pkgman install`부터 해야 했습니다 -- RENKU Apps의 나머지를 설치하는 데 가장 먼저 필요한 바로 그 앱인데도요. 0012/0016이 빌드된 curl/openssh를 올리는 것과 같은 방식으로 패키지를 올립니다: `packages/rappmarket-1.2.6-1-arm64.hpkg`를 arm64 저장소 목록과 `AddHaikuImageSystemPackages`에 선언했습니다. |
 | *(0021 폐기)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc`와 같은 수정. |
 | `0022-minimum-image-translators` | minimum 프로필에는 STXTTranslator 하나뿐이라 ShowImage가 아무것도 열지 못했고 Backgrounds에서 고른 JPEG도 그려지지 않았습니다. `packages/renku_imagetranslators-1.0.0-1-arm64.hpkg`(AVIF, BMP, GIF, HVIF, ICO, JPEG, PCX, PNG, PPM, PSD, RAW, RTF, SGI, TGA, WebP, WonderBrush)를 추가합니다. arm64 HaikuPorts에 libjpeg/libpng/libwebp/libavif -devel 패키지가 없어 미리 빌드했고, 이미지에 이미 있는 haikuwebkit과 libavif1.0의 라이브러리에 링크합니다. 빌드 방법: `imagetranslators/`. |
 | *(0023 폐기)* | `0023-arm64-kernel-empty-translation-map`: upstream에 같은 변경. |
@@ -167,6 +167,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0105-airos-hidpi-polish` | air/OS의 Interface Kit: 메뉴 단축키의 수정 키를 2x에서 아주 작던 11픽셀 비트맵 대신 메뉴 글꼴의 키캡으로 그립니다(db750a6187, 2e507884dc). |
 | `0106-renku-scroll-stop` | `renku_scroll`(0060)이 `accept()`나 `read()` 대신 길어야 0.5초씩 `poll()`에서 기다립니다. 리스너를 `shutdown()`해 멈추던 방식은 스레드를 늘 깨우지는 못해, 옛 스레드가 포트 2283을 쥔 채 연결을 모두 거절하고 장치의 다음 시작은 포트를 잡지 못했습니다. |
 | `0107-renku-scroll-one-listener` | `renku_scroll`이 포트 2283에 일어난 일(`socket`/`bind`/`listen` 실패와 그 이유, "listening", `accept`/`poll` 오류)을 바뀔 때마다 한 번씩 syslog에 남깁니다. 리스너는 비차단이고 `poll()` 뒤마다 `accept()`를 시도합니다. `Start()`/`Stop()`은 잠금을 잡고, input_server의 "renku scroll" 스레드 가운데 첫 스레드만 포트에 bind합니다. (desktop-e2e가 장치가 듣지 않는다고 본 것은 게스트 안 127.0.0.1에서 연결하던 시험 자신의 문제였습니다. 이제 dylib처럼 10.0.2.2에서 연결합니다.) |
+| `0108-boot-loader-system-driver-settings` | `renku_grow_boot`(0046)이 파티션을 늘린 뒤에도 라이브 디스크의 `/boot`가 이미지 크기(약 450 MiB)에 머물러, gcc나 rust_bin 같은 큰 패키지를 설치할 공간이 모자랐습니다. BFS는 `bfs` 드라이버 설정에 `grow_to_partition`이 있을 때만 마운트하면서 파티션 크기로 커지는데, 그 시점의 커널에는 부트 로더가 넘겨준 설정밖에 없고, 부트 로더는 부트 볼륨의 `home/config/settings/kernel/drivers`에서 읽습니다. 0048 이후 라이브의 홈 폴더는 그 디렉터리 위에 마운트되는 별도 볼륨이라, `renku_grow_boot`가 쓴 설정은 부트 로더가 보지 않는 홈 볼륨에 들어갔습니다. 이제 부트 로더가 부트 볼륨의 `system/settings/kernel/drivers`도 읽고(홈 폴더보다 먼저 읽어, 같은 이름이면 홈 폴더의 파일이 이깁니다) 이때 연 디스크립터를 닫습니다. `renku_grow_boot`는 설정을 그곳에 쓰고, 파일 시스템이 파티션보다 작은 동안은 설정을 남겨 두며, 볼륨이 파티션을 채우면 지워 다른 BFS 볼륨에는 적용되지 않게 합니다. 예전 이미지가 홈 폴더에 남긴 설정도 지웁니다. `tests/desktop-e2e.sh`는 늘어난 overlay로 한 번 더 부팅해 `/boot`가 overlay를 채우는지, 홈 폴더가 그대로인지, `renku_grow_boot`가 더 할 일이 없는지 확인합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
