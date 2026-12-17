@@ -103,6 +103,7 @@ jobs:
           gzip -9 -k out/renku-arm64-live-current.iso
           perl tools/iso-delta.pl make out/renku-arm64-live-current.iso > out/renku-arm64-live-current.iso.blocks
           # the live medium as a UTM virtual machine (tools/utm-bundle.py)
+          sudo apt-get update -qq
           sudo apt-get install -y -q qemu-utils >/dev/null
           python3 tools/utm-bundle.py out/renku-arm64-live-current.iso out/RenkuOS-UTM.zip
           # what this release is, from what (tools/release-manifest.py)
