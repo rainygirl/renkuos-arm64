@@ -20,7 +20,7 @@ REGEX, and for no others. --resume: the guest goes on afterwards
 ("continue"); without it, it stays in KDL, a test that runs this being
 done with it.
 """
-import json, os, re, socket, sys, time
+import json, os, re, socket, sys, threading, time
 
 qmp_path, serial, out = sys.argv[1], sys.argv[2], sys.argv[3]
 only = None
@@ -65,6 +65,23 @@ if os.environ.get("RENKU_SERIAL_INPUT"):
     except OSError as error:
         print(f"KDL: no serial input ({error}); typing on the keyboard")
         console = None
+
+
+def drain():
+    # QEMU sends the console's output to the socket too: unread, it fills,
+    # QEMU stops taking output, and KDL waits on the serial port for good
+    # (soak run 49958631755: "threads" stopped after six characters). The
+    # log file has it all; this only keeps the socket empty.
+    while True:
+        try:
+            if not console.recv(65536):
+                return
+        except OSError:
+            return
+
+
+if console is not None:
+    threading.Thread(target=drain, daemon=True).start()
 
 
 def type_line(text):
@@ -115,6 +132,8 @@ if wait_for(start, r"kdebug>|Kernel Debugging Land|Keyboard Requested Halt", 60)
     sys.exit(1)
 print("KDL: up")
 
+# (paging is the blue screen's, which this KDL has not: it is a command
+# only there)
 type_line("paging 0")
 time.sleep(3)
 mark = serial_size()

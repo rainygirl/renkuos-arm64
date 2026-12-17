@@ -92,6 +92,10 @@ export RENKU_SHARE_KEY="$SHARE_KEY" RENKU_VNC="127.0.0.1:$((VNC_PORT - 5900))"
 export RENKU_RES="${RENKU_RES:-1280x800}" RENKU_MEM="${RENKU_MEM:-4096}" RENKU_AUDIO=none
 export RENKU_REPORT_DIR="$E2E_DIR/reports"
 export RENKU_FORWARD="$FORWARD_PORT:2280"
+# renku_scroll's port, forwarded as for the dylib (a test reaches it from
+# 10.0.2.2, as the dylib does: see the trackpad check)
+SCROLL_TEST_PORT="$(free_port)"
+export RENKU_SCROLL_PORT="$SCROLL_TEST_PORT"
 # The clipboard (0065): on a Mac through the dylib, onto a pasteboard of the
 # test's own, never the Mac's; elsewhere tests/clipboard-peer.py stands in
 # for the dylib, through a port forwarded here
@@ -827,16 +831,32 @@ fi
 if guest 'test -e /boot/system/add-ons/input_server/devices/renku_scroll'; then
 	# (input_server's devices start in turn, and its listener retries every
 	# 2 s until the network stack takes it: a few tries)
-	# (a connection is refused now and then even while it listens: one of
-	# ten tries is enough)
-	rc=7
+	# From the host, through the port forwarded to it, as the dylib does:
+	# QEMU takes the connection here at once and closes it again when the
+	# guest refuses its own; the device keeps one from 10.0.2.2 open. (Not
+	# from 127.0.0.1 inside the guest: there one connection to the port
+	# after another, each closed at once, makes the next fail now and then
+	# while the device is listening all along -- soak run 49958631755.)
+	scroll_listens() {
+		python3 -I - "$SCROLL_TEST_PORT" <<'PY'
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(b"0 0\n")
+s.settimeout(3)
+try:
+    sys.exit(1 if s.recv(16) == b"" else 0)
+except socket.timeout:
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+PY
+	}
+	listens=0
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		rc=0
-		guest 'curl -s -m 2 telnet://127.0.0.1:2283 </dev/null' >/dev/null 2>&1 || rc=$?
-		[ "$rc" != 7 ] && break
+		scroll_listens && { listens=1; break; }
 		sleep 3
 	done
-	if [ "$rc" != 7 ]; then
+	if [ "$listens" = 1 ]; then
 		pass "the trackpad scrolling device listens"
 	else
 		fail "nothing listens for trackpad scrolling on port 2283"

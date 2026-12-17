@@ -946,7 +946,9 @@ fi
 # the Mac's own picked here. RENKU_SCROLL=0 leaves scrolling to QEMU.
 SCROLL_FWD=""
 SCROLL_PORT=""
-if [ "$HEADLESS" = "0" ] && [ "${RENKU_SCROLL:-1}" = "1" ]; then
+# (a RENKU_SCROLL_PORT given is forwarded without a window too: the tests
+# reach the device the way the dylib does, from 10.0.2.2)
+if { [ "$HEADLESS" = "0" ] || [ -n "${RENKU_SCROLL_PORT:-}" ]; } && [ "${RENKU_SCROLL:-1}" = "1" ]; then
 	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
 fi
