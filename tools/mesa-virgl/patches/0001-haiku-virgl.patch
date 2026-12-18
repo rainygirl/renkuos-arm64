@@ -1,4 +1,4 @@
-From f4b257c1d4d1b200caf46b789f2f72c0ca7c346e Mon Sep 17 00:00:00 2001
+From d73601cba84ae6882c5630ecb18e6083159b12da Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -25,12 +25,17 @@ LIBGL_ALWAYS_SOFTWARE keeps virgl out.
 
 Without driconf (a pipe_screen_config of none), virgl's GLES tweaks take
 virgl_driinfo.h.in's defaults: a GLES host (ANGLE) needs BGRA emulated.
+
+hgl's visual takes the first depth/stencil format the screen renders to:
+it named Z24_UNORM_S8_UINT, which virglrenderer has not (its is
+S8_UINT_Z24_UNORM), and the host's context failed on that depth buffer.
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
  src/gallium/drivers/virgl/virgl_screen.c      |  16 +-
- src/gallium/frontends/hgl/hgl.c               |   5 +-
+ src/gallium/frontends/hgl/hgl.c               |  35 +-
+ src/gallium/frontends/hgl/hgl_context.h       |   2 +-
  src/gallium/meson.build                       |   9 +-
- .../targets/haiku-softpipe/GalliumContext.cpp |  25 +-
+ .../targets/haiku-softpipe/GalliumContext.cpp |  28 +-
  .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
@@ -38,7 +43,7 @@ virgl_driinfo.h.in's defaults: a GLES host (ANGLE) needs BGRA emulated.
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 810 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 12 files changed, 1114 insertions(+), 10 deletions(-)
+ 13 files changed, 1145 insertions(+), 14 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -119,7 +124,7 @@ index 01ff337..7d4da9e 100644
     screen->tweak_gles_emulate_bgra &= !(virgl_debug & VIRGL_DEBUG_NO_EMULATE_BGRA);
     screen->tweak_gles_apply_bgra_dest_swizzle &= !(virgl_debug & VIRGL_DEBUG_NO_BGRA_DEST_SWIZZLE);
 diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
-index 0e100e2..83f8b38 100644
+index 0e100e2..4ad07ac 100644
 --- a/src/gallium/frontends/hgl/hgl.c
 +++ b/src/gallium/frontends/hgl/hgl.c
 @@ -71,8 +71,9 @@ hgl_st_framebuffer_flush_front(struct st_context_iface* stctxi,
@@ -134,6 +139,64 @@ index 0e100e2..83f8b38 100644
  		buffer->winsysContext, NULL);
  
  	return true;
+@@ -281,8 +282,34 @@ hgl_create_st_api()
+ }
+ 
+ 
++/* The first of these depth/stencil formats the screen can render to:
++ * virgl's host (virglrenderer) has S8_UINT_Z24_UNORM, not Z24_UNORM_S8_UINT. */
++static enum pipe_format
++hgl_depth_stencil_format(struct pipe_screen* screen)
++{
++	static const enum pipe_format formats[] = {
++		PIPE_FORMAT_Z24_UNORM_S8_UINT,
++		PIPE_FORMAT_S8_UINT_Z24_UNORM,
++		PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,
++		PIPE_FORMAT_Z24X8_UNORM,
++		PIPE_FORMAT_X8Z24_UNORM,
++		PIPE_FORMAT_Z16_UNORM,
++	};
++	unsigned i;
++
++	if (screen == NULL)
++		return formats[0];
++	for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
++		if (screen->is_format_supported(screen, formats[i], PIPE_TEXTURE_2D,
++				0, 0, PIPE_BIND_DEPTH_STENCIL))
++			return formats[i];
++	}
++	return PIPE_FORMAT_NONE;
++}
++
++
+ struct st_visual*
+-hgl_create_st_visual(ulong options)
++hgl_create_st_visual(ulong options, struct pipe_screen* screen)
+ {
+ 	struct st_visual* visual;
+ 
+@@ -303,7 +330,7 @@ hgl_create_st_visual(ulong options)
+ 			? PIPE_FORMAT_BGRA8888_UNORM : PIPE_FORMAT_BGRX8888_UNORM;
+ 		// TODO: Determine additional stencil formats
+ 		visual->depth_stencil_format = (options & BGL_DEPTH)
+-			? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_NONE;
++			? hgl_depth_stencil_format(screen) : PIPE_FORMAT_NONE;
+     }
+ 
+ 	visual->accum_format = (options & BGL_ACCUM)
+diff --git a/src/gallium/frontends/hgl/hgl_context.h b/src/gallium/frontends/hgl/hgl_context.h
+index 0b3b534..c150dbc 100644
+--- a/src/gallium/frontends/hgl/hgl_context.h
++++ b/src/gallium/frontends/hgl/hgl_context.h
+@@ -91,7 +91,7 @@ struct st_manager* hgl_create_st_manager(struct hgl_context* screen);
+ void hgl_destroy_st_manager(struct st_manager *manager);
+ 
+ // hgl visual
+-struct st_visual* hgl_create_st_visual(ulong options);
++struct st_visual* hgl_create_st_visual(ulong options, struct pipe_screen* screen);
+ void hgl_destroy_st_visual(struct st_visual* visual);
+ 
+ // hgl display
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index a678dc0..e24de86 100644
 --- a/src/gallium/meson.build
@@ -155,7 +218,7 @@ index a678dc0..e24de86 100644
  else
    driver_virgl = declare_dependency()
 diff --git a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
-index 760381a..e534579 100644
+index 760381a..2c67d54 100644
 --- a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
 +++ b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
 @@ -11,6 +11,8 @@
@@ -204,6 +267,16 @@ index 760381a..e534579 100644
  
  	if (screen == NULL) {
  		ERROR("%s: Couldn't create screen!\n", __FUNCTION__);
+@@ -149,7 +172,8 @@ GalliumContext::CreateContext(HGLWinsysContext *wsContext)
+ 	context->display = fDisplay;
+ 
+ 	// Create state tracker visual
+-	context->stVisual = hgl_create_st_visual(fOptions);
++	context->stVisual = hgl_create_st_visual(fOptions,
++		fDisplay->manager->screen);
+ 
+ 	// Create state tracker framebuffers
+ 	context->buffer = hgl_create_st_framebuffer(context, wsContext);
 diff --git a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp b/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
 index 6939e53..cb4bcba 100644
 --- a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
