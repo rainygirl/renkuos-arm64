@@ -1,4 +1,4 @@
-From 1f396ec4a9433b5ea3ba7c7bd1b5b2a963927ca5 Mon Sep 17 00:00:00 2001
+From a7d1bfab87f90f221726790a56aa075363359994 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -18,6 +18,7 @@ the system's "Software Pipe" for views when no device offers virgl (or
 LIBGL_ALWAYS_SOFTWARE is set).
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
+ src/gallium/drivers/virgl/virgl_screen.c      |   5 +
  src/gallium/meson.build                       |   9 +-
  .../targets/haiku-softpipe/GalliumContext.cpp |  17 +-
  .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
@@ -27,7 +28,7 @@ LIBGL_ALWAYS_SOFTWARE is set).
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 10 files changed, 1056 insertions(+), 7 deletions(-)
+ 11 files changed, 1061 insertions(+), 7 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -59,6 +60,29 @@ index b3adb12..e8159cc 100644
  
  if with_tests
    subdir('tests')
+diff --git a/src/gallium/drivers/virgl/virgl_screen.c b/src/gallium/drivers/virgl/virgl_screen.c
+index 01ff337..4ab58b1 100644
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -940,6 +940,10 @@ static struct disk_cache *virgl_get_disk_shader_cache (struct pipe_screen *pscre
+ 
+ static void virgl_disk_cache_create(struct virgl_screen *screen)
+ {
++#ifndef HAVE_DL_ITERATE_PHDR
++   /* (no build id to name the cache by: Haiku) */
++   screen->disk_cache = NULL;
++#else
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(virgl_disk_cache_create);
+    unsigned build_id_len = build_id_length(note);
+@@ -961,6 +965,7 @@ static void virgl_disk_cache_create(struct virgl_screen *screen)
+    _mesa_sha1_format(timestamp, sha1);
+ 
+    screen->disk_cache = disk_cache_create("virgl", timestamp, 0);
++#endif
+ }
+ 
+ static void
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index a678dc0..e24de86 100644
 --- a/src/gallium/meson.build
