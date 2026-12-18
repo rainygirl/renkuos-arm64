@@ -36,17 +36,21 @@ int
 main(int argc, char** argv)
 {
 	bool keep = argc > 1 && strcmp(argv[1], "--keep") == 0;
+	setvbuf(stdout, NULL, _IONBF, 0);
 	BApplication app("application/x-vnd.RenkuOS-glprobe");
 
 	BWindow* window = new BWindow(BRect(100, 100, 227, 227), "glprobe",
 		B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE);
 	BGLView* view = new BGLView(window->Bounds(), "gl", B_FOLLOW_ALL_SIDES, 0,
 		BGL_RGB | BGL_DOUBLE | BGL_DEPTH);
+	printf("glprobe: view made\n");
 	window->AddChild(view);
 	window->Show();
 	snooze(500000);
+	printf("glprobe: window shown\n");
 
 	view->LockGL();
+	printf("glprobe: GL locked\n");
 	const char* renderer = (const char*)glGetString(GL_RENDERER);
 	const char* version = (const char*)glGetString(GL_VERSION);
 	printf("GL_RENDERER: %s\n", renderer != NULL ? renderer : "(none)");
@@ -71,7 +75,9 @@ main(int argc, char** argv)
 	glReadPixels(64, 50, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
 	glReadPixels(2, 125, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
 	GLenum error = glGetError();
+	printf("glprobe: read back\n");
 	view->SwapBuffers();
+	printf("glprobe: swapped\n");
 	view->UnlockGL();
 
 	printf("center: %u %u %u, corner: %u %u %u, glGetError %#x\n",

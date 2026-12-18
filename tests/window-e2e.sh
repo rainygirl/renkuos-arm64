@@ -349,7 +349,16 @@ PY
 		for mode in virgl software; do
 			env=""
 			[ "$mode" = software ] && env="LIBGL_ALWAYS_SOFTWARE=1"
-			out="$(guest "$env ~/config/non-packaged/bin/glprobe 2>&1; echo \"exit \$?\"" 2>&1)" || true
+			# (in the background, its output in a file: a glprobe that hangs
+			# still shows how far it got, and its threads)
+			out="$(guest "rm -f /tmp/glprobe.out; ( $env ~/config/non-packaged/bin/glprobe >/tmp/glprobe.out 2>&1; echo \"exit \$?\" >>/tmp/glprobe.out ) </dev/null >/dev/null 2>&1 &
+				for i in \$(seq 1 60); do grep -q '^exit ' /tmp/glprobe.out 2>/dev/null && break; sleep 1; done
+				cat /tmp/glprobe.out
+				if ! grep -q '^exit ' /tmp/glprobe.out; then
+					echo 'glprobe: no end after 60 s; its threads:'
+					ps -a 2>/dev/null | grep -A40 glprobe | head -60
+					kill -9 \$(ps | awk '/glprobe/ && !/awk/ {print \$2}') 2>/dev/null
+				fi" 2>&1)" || true
 			echo "$out" | sed 's/^/      /'
 			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
 			code="$(echo "$out" | sed -n 's/^exit //p' | tail -1)"
