@@ -885,14 +885,14 @@ if guest 'test -e /boot/system/add-ons/media/mac_camera.media_addon && test -e /
 		guest 'hey CodyCam quit' >/dev/null 2>&1 || true
 		frames=""
 		for i in $(seq 1 20); do
-			frames="$(camera_log | sed -n 's/.*Mac Camera: stopped after \([0-9]*\) frames.*/\1/p' | tail -1)"
+			frames="$(camera_log | sed -n 's/.*Mac Camera: hung up after \([0-9]*\) frames.*/\1/p' | tail -1)"
 			[ -n "$frames" ] && break
 			sleep 2
 		done
 		if [ -n "$frames" ] && [ "$frames" -ge 10 ]; then
-			pass "the Mac Camera sent $frames frames from the launcher's test pattern, and stopped when CodyCam quit"
+			pass "the Mac Camera sent $frames frames from the launcher's test pattern, and let the camera go when CodyCam quit"
 		else
-			fail "the Mac Camera did not stop after CodyCam quit, or sent too few frames (${frames:-none})"
+			fail "the Mac Camera kept the camera after CodyCam quit, or sent too few frames (${frames:-none})"
 		fi
 	else
 		fail "no frame of the Mac Camera reached CodyCam ($(camera_log | tail -3 | tr '\n' ' '))"

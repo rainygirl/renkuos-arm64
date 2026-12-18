@@ -13,8 +13,9 @@ hangs up.
   media_addon_server makes its node at start and it is the default video
   input. Started, it connects and asks for the size its consumer took
   (640x480 at 30 fps unless asked for another), turns the frames into
-  B_RGB32 and sends them on; stopped, it hangs up, and the Mac's camera
-  goes off. Without a camera from the Mac (none allowed, RENKU_CAMERA=0,
+  B_RGB32 and sends them on; stopped or disconnected, it hangs up, and
+  the Mac's camera goes off (CodyCam quits by disconnecting, and leaves
+  the node running). Without a camera from the Mac (none allowed, RENKU_CAMERA=0,
   a launcher from before) it sends nothing and says why in the syslog.
   Its shape follows video_producer_demo (Copyright 1999, Be Incorporated,
   the Be Sample Code License) and usb_webcam's producer.
@@ -225,10 +226,10 @@ index 00000000..bf390b8a
 +#endif	// MAC_CAMERA_ADD_ON_H
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
 new file mode 100644
-index 00000000..7ad4e814
+index 00000000..4a981a35
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,747 @@
 +/*
 + * Copyright 2026, RENKU arm64.
 + * Distributed under the terms of the MIT License.
@@ -239,7 +240,8 @@ index 00000000..7ad4e814
 + * RENKU_CAMERA) has QEMU start a program of its own for each connection to
 + * 10.0.2.100:2287 -- tools/qemu-notch/camera on a Mac (AVFoundation), or
 + * tools/camera-test.pl, a test pattern. The camera is on only while this
-+ * node runs: it connects when started and hangs up when stopped.
++ * node runs with a consumer connected: it connects then, and hangs up when
++ * stopped or disconnected (CodyCam quits by disconnecting).
 + *
 + * The connection:
 + *   guest: "RENKU-CAMERA 1 <width> <height> <frames per second>\n"
@@ -586,6 +588,10 @@ index 00000000..7ad4e814
 +	fOutput.destination = media_destination::null;
 +	delete fBufferGroup;
 +	fBufferGroup = NULL;
++	// nobody to show the camera to: let it go. CodyCam, for one, quits by
++	// disconnecting, and leaves the node running.
++	if (fSocket >= 0)
++		shutdown(fSocket, SHUT_RDWR);
 +}
 +
 +
@@ -810,13 +816,21 @@ index 00000000..7ad4e814
 +		uint32 width = kDefaultWidth;
 +		uint32 height = kDefaultHeight;
 +		float rate = kDefaultRate;
++		bool connected;
 +		{
 +			BAutolock _(fLock);
++			connected = fConnected;
 +			if (fConnected) {
 +				width = fConnectedFormat.display.line_width;
 +				height = fConnectedFormat.display.line_count;
 +				rate = fConnectedFormat.field_rate;
 +			}
++		}
++		// the camera is on only while a consumer is connected
++		if (!connected) {
++			if (!_Wait(250000))
++				break;
++			continue;
 +		}
 +		if (rate < 1)
 +			rate = 1;
@@ -851,6 +865,7 @@ index 00000000..7ad4e814
 +		}
 +		syslog(LOG_INFO, "Mac Camera: frames from the Mac (%s, %" B_PRIu32
 +			"x%" B_PRIu32 ")", source, macWidth, macHeight);
++		uint32 framesBefore = fFrames;
 +
 +		while (fRunning) {
 +			uint8 head[8];
@@ -868,10 +883,11 @@ index 00000000..7ad4e814
 +			_SendFrame(frame, macWidth, macHeight);
 +
 +			// a consumer of another size: ask the Mac for that one
++			// (or none: let the camera go)
 +			BAutolock _(fLock);
-+			if (fConnected
-+				&& (fConnectedFormat.display.line_width != width
-+					|| fConnectedFormat.display.line_count != height)) {
++			if (!fConnected
++				|| fConnectedFormat.display.line_width != width
++				|| fConnectedFormat.display.line_count != height) {
 +				break;
 +			}
 +		}
@@ -881,6 +897,8 @@ index 00000000..7ad4e814
 +			fSocket = -1;
 +		}
 +		close(fd);
++		syslog(LOG_INFO, "Mac Camera: hung up after %" B_PRIu32 " frames",
++			fFrames - framesBefore);
 +		if (fRunning && !_Wait(500000))
 +			break;
 +	}
