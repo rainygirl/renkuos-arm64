@@ -1,4 +1,4 @@
-From 7f2e13ae1011f0212b591ec18090ea2cdaae3839 Mon Sep 17 00:00:00 2001
+From f4b257c1d4d1b200caf46b789f2f72c0ca7c346e Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -22,9 +22,12 @@ Also: hgl's flush_front passes the context's pipe to flush_frontbuffer
 GL kit's front buffer flush tolerating none; virgl's disk cache needs
 build ids, which Haiku has not; libsync.h's _IOWR for Haiku;
 LIBGL_ALWAYS_SOFTWARE keeps virgl out.
+
+Without driconf (a pipe_screen_config of none), virgl's GLES tweaks take
+virgl_driinfo.h.in's defaults: a GLES host (ANGLE) needs BGRA emulated.
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
- src/gallium/drivers/virgl/virgl_screen.c      |   8 +-
+ src/gallium/drivers/virgl/virgl_screen.c      |  16 +-
  src/gallium/frontends/hgl/hgl.c               |   5 +-
  src/gallium/meson.build                       |   9 +-
  .../targets/haiku-softpipe/GalliumContext.cpp |  25 +-
@@ -35,7 +38,7 @@ LIBGL_ALWAYS_SOFTWARE keeps virgl out.
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 810 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 12 files changed, 1106 insertions(+), 10 deletions(-)
+ 12 files changed, 1114 insertions(+), 10 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -68,7 +71,7 @@ index b3adb12..e8159cc 100644
  if with_tests
    subdir('tests')
 diff --git a/src/gallium/drivers/virgl/virgl_screen.c b/src/gallium/drivers/virgl/virgl_screen.c
-index 01ff337..0ed623d 100644
+index 01ff337..7d4da9e 100644
 --- a/src/gallium/drivers/virgl/virgl_screen.c
 +++ b/src/gallium/drivers/virgl/virgl_screen.c
 @@ -815,7 +815,8 @@ static void virgl_flush_frontbuffer(struct pipe_screen *screen,
@@ -100,6 +103,21 @@ index 01ff337..0ed623d 100644
  }
  
  static void
+@@ -1006,6 +1012,14 @@ virgl_create_screen(struct virgl_winsys *vws, const struct pipe_screen_config *c
+             driQueryOptioni(config->options, VIRGL_GLES_SAMPLES_PASSED_VALUE);
+       screen->tweak_l8_srgb_readback =
+             driQueryOptionb(config->options, VIRGL_FORMAT_L8_SRGB_ENABLE_READBACK);
++   } else {
++      /* no driconf (Haiku): virgl_driinfo.h.in's defaults -- on a GLES host
++       * (ANGLE) BGRA must be emulated, or its render targets read back as
++       * nothing */
++      screen->tweak_gles_emulate_bgra = true;
++      screen->tweak_gles_apply_bgra_dest_swizzle = true;
++      screen->tweak_gles_tf3_value = 1024;
++      screen->tweak_l8_srgb_readback = false;
+    }
+    screen->tweak_gles_emulate_bgra &= !(virgl_debug & VIRGL_DEBUG_NO_EMULATE_BGRA);
+    screen->tweak_gles_apply_bgra_dest_swizzle &= !(virgl_debug & VIRGL_DEBUG_NO_BGRA_DEST_SWIZZLE);
 diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
 index 0e100e2..83f8b38 100644
 --- a/src/gallium/frontends/hgl/hgl.c
