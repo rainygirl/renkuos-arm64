@@ -1162,13 +1162,15 @@ fi
 # being changed wait for each other's locks (0110: a handler registered
 # while a packet was being handled deadlocked the whole stack). The guest
 # does it by itself (the SSH session goes with the interface); the Mac
-# downloads a file from the share meanwhile.
+# downloads a file from the share meanwhile. (Down drops the route DHCP gave;
+# auto-config asks for it again, as net_server does on a new link.)
 NET_DEV="$(guest "ifconfig | grep -o '^/dev/net/[^ ]*' | head -1" 2>/dev/null || true)"
 if [ -n "$NET_DEV" ] && head -c 8388608 /dev/urandom > "$E2E_DIR/link-file" \
 		&& curl -fs -m 60 -T "$E2E_DIR/link-file" "$SHARE/e2e-link-file" >/dev/null; then
 	guest "rm -f /tmp/e2e-link-done; nohup sh -c '
 		( while [ ! -e /tmp/e2e-link-done ]; do curl -s -m 10 -o /dev/null https://example.com; done ) &
 		for i in 1 2 3; do ifconfig $NET_DEV down; sleep 2; ifconfig $NET_DEV up; sleep 8; done
+		ifconfig $NET_DEV auto-config; sleep 3
 		echo done > /tmp/e2e-link-done' </dev/null >/dev/null 2>&1 &" || true
 	LINK_START=$(date +%s)
 	( while [ $(( $(date +%s) - LINK_START )) -lt 40 ]; do
