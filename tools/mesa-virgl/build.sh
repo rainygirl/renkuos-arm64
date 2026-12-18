@@ -102,7 +102,8 @@ BUILD="$WORK/build"
 rm -rf "$BUILD"
 meson setup "$BUILD" "$SRC" --cross-file "$WORK/cross.ini" \
 	--buildtype=release --prefix=/boot/system --wrap-mode=default \
-	--force-fallback-for=zlib,expat \
+	--force-fallback-for=zlib,expat -Dzlib:default_library=static \
+	-Dexpat:default_library=static \
 	-Dplatforms=haiku -Dgallium-drivers=swrast,virgl -Dvulkan-drivers= \
 	-Ddri-drivers= -Dllvm=disabled -Dosmesa=false -Degl=disabled \
 	-Dglx=disabled -Dgbm=disabled -Dzstd=disabled -Dvalgrind=disabled \
@@ -122,6 +123,14 @@ LIBGL_DIR="$BUILD/src/hgl"
 ls -l "$LIBGL_DIR"/libGL* "$ADDON"
 [ -e "$LIBGL_DIR/libGL.so" ] || ln -sf "$(basename "$(ls "$LIBGL_DIR"/libGL.so* | head -1)")" "$LIBGL_DIR/libGL.so"
 "$CROSS-strip" -o "$OUT/Virgl" "$ADDON"
+# nothing beyond what the image has: the GL kit, Haiku's own and libstdc++
+needed="$("$CROSS-readelf" -d "$OUT/Virgl" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+for lib in $needed; do
+	case "$lib" in
+		libglapi.so.0|libGL.so.1|libbe.so|libroot.so|libnetwork.so|libtranslation.so|libstdc++.so.6|libgcc_s.so.1) ;;
+		*) echo "Virgl needs $lib, which the image may not have" >&2; exit 1 ;;
+	esac
+done
 
 "$CROSS-g++" --sysroot="$SYSROOT" -O2 -o "$OUT/glprobe" "$HERE/glprobe.cpp" \
 	-I"$SRC/include" -I"$SRC/include/HaikuGL" -L"$SYSROOT/boot/system/lib" \
