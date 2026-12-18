@@ -1,4 +1,4 @@
-From b876e7a2b115f3ab87b244490d20b6b7788ef5c2 Mon Sep 17 00:00:00 2001
+From 66cbd70cabfc4c1482ae04f1df01d03598c9f8da Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -16,11 +16,18 @@ targets/haiku-softpipe builds a second add-on, libvirglhgl (installed
 as "Virgl"): the same renderer with virgl's screen over that winsys, and
 the system's "Software Pipe" for views when no device offers virgl (or
 LIBGL_ALWAYS_SOFTWARE is set).
+
+Also: hgl's flush_front passes the context's pipe to flush_frontbuffer
+(it passed NULL, which virgl dereferences to flush its queue first), the
+GL kit's front buffer flush tolerating none; virgl's disk cache needs
+build ids, which Haiku has not; libsync.h's _IOWR for Haiku;
+LIBGL_ALWAYS_SOFTWARE keeps virgl out.
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
- src/gallium/drivers/virgl/virgl_screen.c      |   5 +
+ src/gallium/drivers/virgl/virgl_screen.c      |   8 +-
+ src/gallium/frontends/hgl/hgl.c               |   5 +-
  src/gallium/meson.build                       |   9 +-
- .../targets/haiku-softpipe/GalliumContext.cpp |  19 +-
+ .../targets/haiku-softpipe/GalliumContext.cpp |  25 +-
  .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
@@ -28,7 +35,7 @@ LIBGL_ALWAYS_SOFTWARE is set).
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 11 files changed, 1065 insertions(+), 7 deletions(-)
+ 12 files changed, 1076 insertions(+), 10 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -61,10 +68,20 @@ index b3adb12..e8159cc 100644
  if with_tests
    subdir('tests')
 diff --git a/src/gallium/drivers/virgl/virgl_screen.c b/src/gallium/drivers/virgl/virgl_screen.c
-index 01ff337..4ab58b1 100644
+index 01ff337..0ed623d 100644
 --- a/src/gallium/drivers/virgl/virgl_screen.c
 +++ b/src/gallium/drivers/virgl/virgl_screen.c
-@@ -940,6 +940,10 @@ static struct disk_cache *virgl_get_disk_shader_cache (struct pipe_screen *pscre
+@@ -815,7 +815,8 @@ static void virgl_flush_frontbuffer(struct pipe_screen *screen,
+    struct virgl_context *vctx = virgl_context(ctx);
+ 
+    if (vws->flush_frontbuffer) {
+-      virgl_flush_eq(vctx, vctx, NULL);
++      if (vctx)
++         virgl_flush_eq(vctx, vctx, NULL);
+       vws->flush_frontbuffer(vws, vres->hw_res, level, layer, winsys_drawable_handle,
+                              sub_box);
+    }
+@@ -940,6 +941,10 @@ static struct disk_cache *virgl_get_disk_shader_cache (struct pipe_screen *pscre
  
  static void virgl_disk_cache_create(struct virgl_screen *screen)
  {
@@ -75,7 +92,7 @@ index 01ff337..4ab58b1 100644
     const struct build_id_note *note =
        build_id_find_nhdr_for_addr(virgl_disk_cache_create);
     unsigned build_id_len = build_id_length(note);
-@@ -961,6 +965,7 @@ static void virgl_disk_cache_create(struct virgl_screen *screen)
+@@ -961,6 +966,7 @@ static void virgl_disk_cache_create(struct virgl_screen *screen)
     _mesa_sha1_format(timestamp, sha1);
  
     screen->disk_cache = disk_cache_create("virgl", timestamp, 0);
@@ -83,6 +100,22 @@ index 01ff337..4ab58b1 100644
  }
  
  static void
+diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
+index 0e100e2..83f8b38 100644
+--- a/src/gallium/frontends/hgl/hgl.c
++++ b/src/gallium/frontends/hgl/hgl.c
+@@ -71,8 +71,9 @@ hgl_st_framebuffer_flush_front(struct st_context_iface* stctxi,
+ 	if (!ptex)
+ 		return true;
+ 
+-	// TODO: pipe_context here??? Might be needed for hw renderers
+-	buffer->screen->flush_frontbuffer(buffer->screen, NULL, ptex, 0, 0,
++	// the context's pipe: a hardware driver (virgl) flushes it first
++	buffer->screen->flush_frontbuffer(buffer->screen,
++		stctxi != NULL ? stctxi->pipe : NULL, ptex, 0, 0,
+ 		buffer->winsysContext, NULL);
+ 
+ 	return true;
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index a678dc0..e24de86 100644
 --- a/src/gallium/meson.build
@@ -104,10 +137,19 @@ index a678dc0..e24de86 100644
  else
    driver_virgl = declare_dependency()
 diff --git a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
-index 760381a..e0a09e3 100644
+index 760381a..e534579 100644
 --- a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
 +++ b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
-@@ -32,6 +32,13 @@
+@@ -11,6 +11,8 @@
+ #include "GalliumContext.h"
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <algorithm>
+ 
+ #include "GLView.h"
+@@ -32,6 +34,13 @@
  #include "target-helpers/inline_sw_helper.h"
  #include "target-helpers/inline_debug_helper.h"
  
@@ -121,15 +163,19 @@ index 760381a..e0a09e3 100644
  
  #ifdef DEBUG
  #	define TRACE(x...) printf("GalliumContext: " x)
-@@ -94,7 +101,17 @@ GalliumContext::CreateDisplay()
+@@ -94,7 +103,21 @@ GalliumContext::CreateDisplay()
  		return B_ERROR;
  	}
  
 -	struct pipe_screen* screen = sw_screen_create(winsys);
 +	struct pipe_screen* screen = NULL;
 +#ifdef HGL_VIRGL
-+	// the host's GPU (virtio_gpu's virgl), presenting through the winsys
-+	struct virgl_winsys* virglWinsys = virgl_haiku_winsys_wrap(winsys);
++	// the host's GPU (virtio_gpu's virgl), presenting through the winsys,
++	// unless LIBGL_ALWAYS_SOFTWARE asks for software
++	const char* software = getenv("LIBGL_ALWAYS_SOFTWARE");
++	struct virgl_winsys* virglWinsys = NULL;
++	if (software == NULL || strcmp(software, "0") == 0)
++		virglWinsys = virgl_haiku_winsys_wrap(winsys);
 +	if (virglWinsys != NULL)
 +		screen = virgl_create_screen(virglWinsys, NULL);
 +	if (screen == NULL)

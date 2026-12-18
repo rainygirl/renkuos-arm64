@@ -357,7 +357,7 @@ PY
 				if ! grep -q '^exit ' /tmp/glprobe.out; then
 					echo 'glprobe: no end after 60 s; its threads:'
 					ps -a 2>/dev/null | grep -A40 glprobe | head -60
-					kill -9 \$(ps | awk '/glprobe/ && !/awk/ {print \$2}') 2>/dev/null
+					killall -9 glprobe 2>/dev/null
 				fi" 2>&1)" || true
 			echo "$out" | sed 's/^/      /'
 			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
