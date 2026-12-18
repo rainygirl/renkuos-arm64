@@ -1,4 +1,4 @@
-From a7d1bfab87f90f221726790a56aa075363359994 Mon Sep 17 00:00:00 2001
+From b876e7a2b115f3ab87b244490d20b6b7788ef5c2 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -20,15 +20,15 @@ LIBGL_ALWAYS_SOFTWARE is set).
  src/gallium/drivers/virgl/meson.build         |  15 +-
  src/gallium/drivers/virgl/virgl_screen.c      |   5 +
  src/gallium/meson.build                       |   9 +-
- .../targets/haiku-softpipe/GalliumContext.cpp |  17 +-
+ .../targets/haiku-softpipe/GalliumContext.cpp |  19 +-
  .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
- .../targets/haiku-softpipe/meson.build        |  28 +
+ .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 11 files changed, 1061 insertions(+), 7 deletions(-)
+ 11 files changed, 1065 insertions(+), 7 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -104,22 +104,24 @@ index a678dc0..e24de86 100644
  else
    driver_virgl = declare_dependency()
 diff --git a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
-index 760381a..f39e475 100644
+index 760381a..e0a09e3 100644
 --- a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
 +++ b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
-@@ -32,6 +32,11 @@
+@@ -32,6 +32,13 @@
  #include "target-helpers/inline_sw_helper.h"
  #include "target-helpers/inline_debug_helper.h"
  
 +#ifdef HGL_VIRGL
++extern "C" {
 +#include "virgl/virgl_public.h"
++}
 +#include "virgl_haiku_public.h"
 +#endif
 +
  
  #ifdef DEBUG
  #	define TRACE(x...) printf("GalliumContext: " x)
-@@ -94,7 +99,17 @@ GalliumContext::CreateDisplay()
+@@ -94,7 +101,17 @@ GalliumContext::CreateDisplay()
  		return B_ERROR;
  	}
  
@@ -210,10 +212,10 @@ index 6939e53..cb4bcba 100644
  struct RasBuffer
  {
 diff --git a/src/gallium/targets/haiku-softpipe/meson.build b/src/gallium/targets/haiku-softpipe/meson.build
-index 2495779..f6c5666 100644
+index 2495779..e428593 100644
 --- a/src/gallium/targets/haiku-softpipe/meson.build
 +++ b/src/gallium/targets/haiku-softpipe/meson.build
-@@ -38,3 +38,31 @@ libswpipe = shared_library(
+@@ -38,3 +38,33 @@ libswpipe = shared_library(
    ],
    install : true,
  )
@@ -234,12 +236,14 @@ index 2495779..f6c5666 100644
 +    ],
 +    gnu_symbol_visibility : 'hidden',
 +    link_args : [ld_args_bsymbolic, ld_args_gc_sections],
++    # (virgl's libraries, not driver_virgl: its GALLIUM_VIRGL would have
++    # sw_screen_create() look for vtest's winsys)
 +    link_with : [
 +      libglapi, libswhgl, libsthgl, libcompiler,
-+      libmesa, libglsl, libgallium, libgl
++      libmesa, libglsl, libgallium, libgl, libvirgl, libvirglhaiku
 +    ],
 +    dependencies : [
-+      driver_virgl, driver_swrast, cpp.find_library('be'), cpp.find_library('translation'),
++      driver_swrast, cpp.find_library('be'), cpp.find_library('translation'),
 +      cpp.find_library('network'), dep_unwind, idep_mesautil, idep_nir,
 +    ],
 +    install : true,
