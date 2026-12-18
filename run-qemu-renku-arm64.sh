@@ -82,6 +82,20 @@
 #     emulated Intel HDA: an output stream, and an input stream whenever HDA
 #     would have been hda-duplex. HDA stays the default.
 #
+# Camera (arm64-patch 0111):
+#   QEMU cannot hand the guest a Mac's built-in camera (it is no USB device
+#   QEMU could claim), so RenkuOS's "Mac Camera" video input connects to
+#   10.0.2.100:2287, and QEMU starts tools/qemu-notch/camera for each such
+#   connection (guestfwd): it captures with AVFoundation while the guest
+#   stays connected -- that is, while an app in RenkuOS (CodyCam) shows the
+#   camera -- and the camera is off otherwise. As with the microphone, the
+#   guest gets the camera only when macOS already lets the Terminal (or
+#   whatever runs this) use it, which `camera --status` reads without
+#   asking. RENKU_CAMERA=1 asks: macOS shows its dialog once, and this
+#   launch has the camera once it is allowed. RENKU_CAMERA=0 never gives the
+#   guest one. RENKU_CAMERA=test gives it tools/camera-test.pl instead,
+#   colour bars and no camera at all (for tests; on Linux too).
+#
 # Bridged networking (--bridged):
 #   The default NIC is QEMU usermode NAT (hostfwd tcp:127.0.0.1:2222-:22) --
 #   the guest is only reachable from this Mac, never from other machines on
@@ -970,7 +984,48 @@ if [ "$OS" = "Darwin" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
 	CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285"
 fi
-NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:/bin/cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD"
+# The camera (arm64-patch 0111; see "Camera" above): QEMU starts the camera
+# helper, or the test pattern, for each connection the guest makes to
+# 10.0.2.100:2287; with neither, the guest is told why there is none.
+CAMERA_FWD=""
+CAMERA_NONE="no camera from this host (RENKU_CAMERA=test gives a test pattern)"
+case "${RENKU_CAMERA:-auto}" in
+	0)
+		CAMERA_NONE="turned off (RENKU_CAMERA=0)" ;;
+	test)
+		if [ -f "$DIR/tools/camera-test.pl" ]; then
+			cp "$DIR/tools/camera-test.pl" "$RUN_DIR/camera-test.pl"
+			CAMERA_FWD=",guestfwd=tcp:10.0.2.100:2287-cmd:perl $RUN_DIR/camera-test.pl"
+			echo "camera:   a test pattern (RENKU_CAMERA=test)"
+		fi ;;
+	*)
+		if [ "$OS" = "Darwin" ]; then
+			CAMERA_BIN="$DIR/tools/qemu-notch/camera"
+			if [ ! -x "$CAMERA_BIN" ] && [ -f "$CAMERA_BIN.m" ]; then
+				"$DIR/tools/qemu-notch/build.sh" >/dev/null 2>&1 || true
+			fi
+			camera="$("$CAMERA_BIN" --status 2>/dev/null || echo unknown)"
+			if [ "${RENKU_CAMERA:-auto}" = "1" ] && [ "$camera" = "undetermined" ]; then
+				echo "camera:   asking macOS for the camera" >&2
+				camera="$("$CAMERA_BIN" --ask 2>/dev/null || echo unknown)"
+			fi
+			if [ "$camera" = "authorized" ]; then
+				cp "$CAMERA_BIN" "$RUN_DIR/camera"
+				CAMERA_FWD=",guestfwd=tcp:10.0.2.100:2287-cmd:$RUN_DIR/camera"
+				echo "camera:   the Mac's, while an app in RenkuOS shows it"
+			else
+				CAMERA_NONE="not allowed for the Terminal ($camera; RENKU_CAMERA=1 asks)"
+				if [ "${RENKU_CAMERA:-auto}" = "1" ]; then
+					echo "camera:   none: macOS says $camera for the Terminal (System Settings > Privacy & Security > Camera)" >&2
+				fi
+			fi
+		fi ;;
+esac
+if [ -z "$CAMERA_FWD" ]; then
+	printf 'RENKU-CAMERA 0 %s\n' "$CAMERA_NONE" > "$RUN_DIR/camera-none"
+	CAMERA_FWD=",guestfwd=tcp:10.0.2.100:2287-cmd:cat $RUN_DIR/camera-none"
+fi
+NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:/bin/cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD$CAMERA_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ]; then

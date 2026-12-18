@@ -304,6 +304,19 @@ whatever starts the launcher) use the microphone; asking does not show a
 dialog. `RENKU_MIC=1` asks macOS for it -- the dialog appears once, and the
 next launch has the microphone -- and `RENKU_MIC=0` never gives RenkuOS one.
 
+## Camera
+
+RenkuOS has a video input, "Mac Camera" (`0111`), that is the Mac's camera;
+CodyCam (Applications, and the Deskbar) shows it. QEMU cannot hand a Mac's
+built-in camera to RenkuOS -- it is no USB device QEMU could claim -- so the
+launcher sends its picture over a connection of its own, and only while an
+app in RenkuOS shows it: the camera, and its light, are off otherwise. As
+with the microphone, RenkuOS gets the camera when macOS already lets the
+Terminal (or whatever starts the launcher) use it, and finding out shows no
+dialog. `RENKU_CAMERA=1` asks macOS for it -- the dialog appears once --
+and `RENKU_CAMERA=0` never gives RenkuOS one. `RENKU_CAMERA=test` gives it
+colour bars instead, no camera at all (what the tests use, on Linux too).
+
 ## Sound device
 
 `RENKU_AUDIO_DEVICE=virtio` gives RenkuOS QEMU's virtio-sound instead of the

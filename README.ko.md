@@ -285,6 +285,19 @@ macOS가 터미널(또는 런처를 실행한 앱)에 마이크 사용을 이미
 `RENKU_MIC=1`이면 macOS에 허용을 요청합니다. 요청 창은 한 번 뜨고, 허용하면
 다음 실행부터 마이크가 생깁니다. `RENKU_MIC=0`이면 마이크를 주지 않습니다.
 
+## 카메라
+
+RenkuOS에는 Mac의 카메라인 "Mac Camera" 비디오 입력이 있습니다(`0111`).
+CodyCam(Applications, Deskbar)으로 볼 수 있습니다. Mac 내장 카메라는 QEMU가
+가져갈 수 있는 USB 장치가 아니어서 RenkuOS에 그대로 넘길 수 없습니다. 그래서
+런처가 따로 연결을 열어 화면을 보내며, RenkuOS의 앱이 카메라를 보여 주는 동안에만
+그렇게 합니다. 그 밖에는 카메라도, 카메라 표시등도 꺼져 있습니다. 마이크처럼
+macOS가 터미널(또는 런처를 실행한 앱)에 카메라 사용을 이미 허용했을 때만
+RenkuOS에 카메라가 생기고, 허용 여부를 확인할 때는 창이 뜨지 않습니다.
+`RENKU_CAMERA=1`이면 macOS에 허용을 요청하고(요청 창은 한 번 뜹니다),
+`RENKU_CAMERA=0`이면 카메라를 주지 않습니다. `RENKU_CAMERA=test`이면 카메라
+대신 컬러 바를 줍니다(테스트가 쓰는 것으로, Linux에서도 됩니다).
+
 ## 사운드 장치
 
 `RENKU_AUDIO_DEVICE=virtio`이면 흉내 낸 Intel HDA 대신 QEMU의 virtio-sound를

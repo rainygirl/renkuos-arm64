@@ -1,0 +1,1093 @@
+From: RENKU arm64
+Subject: [PATCH] media: the Mac's camera as a video input, and CodyCam
+
+QEMU cannot hand a Mac's built-in camera to the guest: it is no USB
+device QEMU could claim. So the camera comes the way the printers and
+the Mac folder do: the launcher has QEMU start a program of its own for
+each connection to 10.0.2.100:2287 (guestfwd) -- tools/qemu-notch/camera
+on a Mac, which captures with AVFoundation, or tools/camera-test.pl, a
+test pattern -- and that program sends frames (YUYV) until the guest
+hangs up.
+
+- mac_camera.media_addon: "Mac Camera", a physical video input, so
+  media_addon_server makes its node at start and it is the default video
+  input. Started, it connects and asks for the size its consumer took
+  (640x480 at 30 fps unless asked for another), turns the frames into
+  B_RGB32 and sends them on; stopped or disconnected, it hangs up, and
+  the Mac's camera goes off (CodyCam quits by disconnecting, and leaves
+  the node running). Without a camera from the Mac (none allowed, RENKU_CAMERA=0,
+  a launcher from before) it sends nothing and says why in the syslog.
+  Its shape follows video_producer_demo (Copyright 1999, Be Incorporated,
+  the Be Sample Code License) and usb_webcam's producer.
+- CodyCam, which shows a camera, is on the image and in the Deskbar.
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 02dfd953..f3067772 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -142,6 +142,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+ 	BootManager@x86,x86_64
+ 	CharacterMap
+ 	Clipper
++	CodyCam
+ 	Debugger@libedit
+ 	DeskCalc
+ 	Devices
+@@ -162,6 +163,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+ DESKBAR_APPLICATIONS =
+ 	CharacterMap
+ 	Clipper
++	CodyCam
+ 	DeskCalc
+ 	Devices
+ 	DiskProbe
+@@ -345,6 +347,7 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
+ 
+ SYSTEM_ADD_ONS_MEDIA =
+ 	hmulti_audio.media_addon
++	mac_camera.media_addon
+ 	mixer.media_addon
+ ;
+ 
+diff --git a/src/add-ons/media/media-add-ons/Jamfile b/src/add-ons/media/media-add-ons/Jamfile
+index a4c0a229..5c12ba70 100644
+--- a/src/add-ons/media/media-add-ons/Jamfile
++++ b/src/add-ons/media/media-add-ons/Jamfile
+@@ -5,6 +5,7 @@ SubInclude HAIKU_TOP src add-ons media media-add-ons dvb ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons equalizer ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons esound_sink ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons firewire_dv ;
++SubInclude HAIKU_TOP src add-ons media media-add-ons mac_camera ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons mixer ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons multi_audio ;
+ SubInclude HAIKU_TOP src add-ons media media-add-ons opensound ;
+diff --git a/src/add-ons/media/media-add-ons/mac_camera/Jamfile b/src/add-ons/media/media-add-ons/mac_camera/Jamfile
+new file mode 100644
+index 00000000..0a17b0d8
+--- /dev/null
++++ b/src/add-ons/media/media-add-ons/mac_camera/Jamfile
+@@ -0,0 +1,13 @@
++SubDir HAIKU_TOP src add-ons media media-add-ons mac_camera ;
++
++# The Mac's camera, through the launcher (see MacCameraNode.cpp).
++local architectureObject ;
++for architectureObject in [ MultiArchSubDirSetup ] {
++	on $(architectureObject) {
++		Addon [ MultiArchDefaultGristFiles mac_camera.media_addon ] :
++			MacCameraAddOn.cpp
++			MacCameraNode.cpp
++			: be media network [ TargetLibsupc++ ]
++		;
++	}
++}
+diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp
+new file mode 100644
+index 00000000..ab6aeb0a
+--- /dev/null
++++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp
+@@ -0,0 +1,91 @@
++/*
++ * Copyright 2026, RENKU arm64.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++#include "MacCameraAddOn.h"
++
++#include <new>
++
++#include "MacCameraNode.h"
++
++
++MacCameraAddOn::MacCameraAddOn(image_id image)
++	:
++	BMediaAddOn(image)
++{
++	fFormat.type = B_MEDIA_RAW_VIDEO;
++	fFormat.u.raw_video = media_raw_video_format::wildcard;
++	fFormat.u.raw_video.display.format = B_RGB32;
++
++	fFlavorInfo.name = (char*)"Mac Camera";
++	fFlavorInfo.info = (char*)"The Mac's camera, through the launcher";
++	// a physical input: media_addon_server makes its node at start, and it
++	// is a video input in the Media preferences and CodyCam's list
++	fFlavorInfo.kinds = B_BUFFER_PRODUCER | B_PHYSICAL_INPUT;
++	fFlavorInfo.flavor_flags = 0;
++	fFlavorInfo.internal_id = 0;
++	fFlavorInfo.possible_count = 1;
++	fFlavorInfo.in_format_count = 0;
++	fFlavorInfo.in_format_flags = 0;
++	fFlavorInfo.in_formats = NULL;
++	fFlavorInfo.out_format_count = 1;
++	fFlavorInfo.out_format_flags = 0;
++	fFlavorInfo.out_formats = &fFormat;
++}
++
++
++MacCameraAddOn::~MacCameraAddOn()
++{
++}
++
++
++status_t
++MacCameraAddOn::InitCheck(const char** _failureText)
++{
++	return B_OK;
++}
++
++
++int32
++MacCameraAddOn::CountFlavors()
++{
++	return 1;
++}
++
++
++status_t
++MacCameraAddOn::GetFlavorAt(int32 index, const flavor_info** _info)
++{
++	if (index != 0)
++		return B_BAD_INDEX;
++	*_info = &fFlavorInfo;
++	return B_OK;
++}
++
++
++BMediaNode*
++MacCameraAddOn::InstantiateNodeFor(const flavor_info* info, BMessage* config,
++	status_t* _error)
++{
++	if (info->internal_id != fFlavorInfo.internal_id) {
++		*_error = B_BAD_INDEX;
++		return NULL;
++	}
++	MacCameraNode* node = new(std::nothrow) MacCameraNode(this,
++		fFlavorInfo.name, fFlavorInfo.internal_id);
++	if (node == NULL) {
++		*_error = B_NO_MEMORY;
++		return NULL;
++	}
++	*_error = B_OK;
++	return node;
++}
++
++
++BMediaAddOn*
++make_media_addon(image_id image)
++{
++	return new MacCameraAddOn(image);
++}
+diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h
+new file mode 100644
+index 00000000..bf390b8a
+--- /dev/null
++++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h
+@@ -0,0 +1,41 @@
++/*
++ * Copyright 2026, RENKU arm64.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef MAC_CAMERA_ADD_ON_H
++#define MAC_CAMERA_ADD_ON_H
++
++
++#include <MediaAddOn.h>
++
++
++class MacCameraAddOn : public BMediaAddOn {
++public:
++								MacCameraAddOn(image_id image);
++	virtual						~MacCameraAddOn();
++
++	virtual	status_t			InitCheck(const char** _failureText);
++	virtual	int32				CountFlavors();
++	virtual	status_t			GetFlavorAt(int32 index,
++									const flavor_info** _info);
++	virtual	BMediaNode*			InstantiateNodeFor(const flavor_info* info,
++									BMessage* config, status_t* _error);
++
++	virtual	status_t			GetConfigurationFor(BMediaNode* node,
++									BMessage* message)
++									{ return B_OK; }
++	virtual	bool				WantsAutoStart() { return false; }
++	virtual	status_t			AutoStart(int index, BMediaNode** _node,
++									int32* _internalID, bool* _hasMore)
++									{ return B_ERROR; }
++
++private:
++			flavor_info			fFlavorInfo;
++			media_format		fFormat;
++};
++
++
++extern "C" _EXPORT BMediaAddOn* make_media_addon(image_id image);
++
++
++#endif	// MAC_CAMERA_ADD_ON_H
+diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
+new file mode 100644
+index 00000000..4a981a35
+--- /dev/null
++++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
+@@ -0,0 +1,747 @@
++/*
++ * Copyright 2026, RENKU arm64.
++ * Distributed under the terms of the MIT License.
++ *
++ * The Mac's camera as a video input: a buffer producer whose frames come
++ * from the Mac. QEMU cannot hand a Mac's built-in camera to the guest (it
++ * is no USB device QEMU could claim), so the launcher (run-qemu-renku-arm64.sh,
++ * RENKU_CAMERA) has QEMU start a program of its own for each connection to
++ * 10.0.2.100:2287 -- tools/qemu-notch/camera on a Mac (AVFoundation), or
++ * tools/camera-test.pl, a test pattern. The camera is on only while this
++ * node runs with a consumer connected: it connects then, and hangs up when
++ * stopped or disconnected (CodyCam quits by disconnecting).
++ *
++ * The connection:
++ *   guest: "RENKU-CAMERA 1 <width> <height> <frames per second>\n"
++ *   Mac:   "RENKU-CAMERA 1 <width> <height> yuyv <source>\n", then frames,
++ *          each "FRAM", its size (32 bits, little endian) and width*height
++ *          YUYV pixels (Y0 Cb Y1 Cr, BT.601 video range);
++ *          or "RENKU-CAMERA 0 <why not>\n", and it hangs up.
++ * The frames go out as B_RGB32, at the size the consumer asked for (the
++ * Mac sends that size; any other is scaled), 640x480 at 30 fps by default.
++ *
++ * Its shape follows video_producer_demo (Copyright 1999, Be Incorporated,
++ * the Be Sample Code License) and usb_webcam's producer.
++ */
++
++
++#include "MacCameraNode.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include <new>
++
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++
++#include <Autolock.h>
++#include <Buffer.h>
++#include <BufferGroup.h>
++#include <MediaAddOn.h>
++#include <TimeSource.h>
++
++
++static const char* kMacAddress = "10.0.2.100";
++static const uint16 kMacPort = 2287;
++static const uint32 kDefaultWidth = 640;
++static const uint32 kDefaultHeight = 480;
++static const float kDefaultRate = 30.0f;
++static const uint32 kMaxWidth = 1920;
++static const uint32 kMaxHeight = 1080;
++
++
++static inline uint8
++clamp_255(int32 value)
++{
++	return value < 0 ? 0 : (value > 255 ? 255 : (uint8)value);
++}
++
++
++// BT.601, video range, as AVFoundation's 'yuvs' frames are
++static inline uint32
++yuv_to_rgb32(int32 y, int32 cb, int32 cr)
++{
++	int32 c = 298 * (y - 16);
++	int32 d = cb - 128;
++	int32 e = cr - 128;
++	uint8 r = clamp_255((c + 409 * e + 128) >> 8);
++	uint8 g = clamp_255((c - 100 * d - 208 * e + 128) >> 8);
++	uint8 b = clamp_255((c + 516 * d + 128) >> 8);
++	return 0xff000000 | ((uint32)r << 16) | ((uint32)g << 8) | b;
++}
++
++
++MacCameraNode::MacCameraNode(BMediaAddOn* addOn, const char* name,
++	int32 internalID)
++	:
++	BMediaNode(name),
++	BMediaEventLooper(),
++	BBufferProducer(B_MEDIA_RAW_VIDEO),
++	fAddOn(addOn),
++	fInternalID(internalID),
++	fLock("mac camera"),
++	fBufferGroup(NULL),
++	fConnected(false),
++	fEnabled(false),
++	fDownstreamLatency(0),
++	fThread(-1),
++	fQuitSem(-1),
++	fRunning(false),
++	fSocket(-1),
++	fFrames(0),
++	fToldNoCamera(false)
++{
++	AddNodeKind(B_PHYSICAL_INPUT);
++	fOutput.destination = media_destination::null;
++	fConnectedFormat = media_raw_video_format::wildcard;
++}
++
++
++MacCameraNode::~MacCameraNode()
++{
++	_Stop();
++	Quit();
++	delete fBufferGroup;
++}
++
++
++BMediaAddOn*
++MacCameraNode::AddOn(int32* _internalID) const
++{
++	if (_internalID != NULL)
++		*_internalID = fInternalID;
++	return fAddOn;
++}
++
++
++status_t
++MacCameraNode::HandleMessage(int32 message, const void* data, size_t size)
++{
++	return B_ERROR;
++}
++
++
++void
++MacCameraNode::NodeRegistered()
++{
++	fOutput.node = Node();
++	fOutput.source.port = ControlPort();
++	fOutput.source.id = 0;
++	fOutput.destination = media_destination::null;
++	strlcpy(fOutput.name, Name(), sizeof(fOutput.name));
++	fOutput.format.type = B_MEDIA_RAW_VIDEO;
++	fOutput.format.u.raw_video = media_raw_video_format::wildcard;
++	fOutput.format.u.raw_video.display.format = B_RGB32;
++
++	Run();
++}
++
++
++void
++MacCameraNode::HandleEvent(const media_timed_event* event, bigtime_t lateness,
++	bool realTimeEvent)
++{
++	switch (event->type) {
++		case BTimedEventQueue::B_START:
++			_Start();
++			break;
++		case BTimedEventQueue::B_STOP:
++			_Stop();
++			break;
++		default:
++			break;
++	}
++}
++
++
++// #pragma mark - BBufferProducer
++
++
++void
++MacCameraNode::_CompleteFormat(media_format* format) const
++{
++	format->type = B_MEDIA_RAW_VIDEO;
++	media_raw_video_format& video = format->u.raw_video;
++	if (video.display.format == B_NO_COLOR_SPACE)
++		video.display.format = B_RGB32;
++	uint32 width = video.display.line_width;
++	uint32 height = video.display.line_count;
++	if (width == 0 || height == 0) {
++		width = kDefaultWidth;
++		height = kDefaultHeight;
++	}
++	if (width > kMaxWidth)
++		width = kMaxWidth;
++	if (height > kMaxHeight)
++		height = kMaxHeight;
++	width &= ~(uint32)1;
++	if (width < 2)
++		width = 2;
++	if (height < 1)
++		height = 1;
++	video.display.line_width = width;
++	video.display.line_count = height;
++	video.display.bytes_per_row = width * 4;
++	video.display.pixel_offset = 0;
++	video.display.line_offset = 0;
++	video.display.flags = 0;
++	if (video.field_rate <= 0)
++		video.field_rate = kDefaultRate;
++	video.interlace = 1;
++	video.first_active = 0;
++	video.last_active = height - 1;
++	video.orientation = B_VIDEO_TOP_LEFT_RIGHT;
++	video.pixel_width_aspect = 1;
++	video.pixel_height_aspect = 1;
++}
++
++
++status_t
++MacCameraNode::FormatSuggestionRequested(media_type type, int32 quality,
++	media_format* format)
++{
++	if (type != B_MEDIA_RAW_VIDEO && type != B_MEDIA_UNKNOWN_TYPE)
++		return B_MEDIA_BAD_FORMAT;
++	*format = fOutput.format;
++	_CompleteFormat(format);
++	return B_OK;
++}
++
++
++status_t
++MacCameraNode::FormatProposal(const media_source& output, media_format* format)
++{
++	if (format == NULL)
++		return B_BAD_VALUE;
++	if (output != fOutput.source)
++		return B_MEDIA_BAD_SOURCE;
++	if (format->type == B_MEDIA_UNKNOWN_TYPE)
++		format->type = B_MEDIA_RAW_VIDEO;
++	if (!format_is_compatible(*format, fOutput.format)) {
++		*format = fOutput.format;
++		return B_MEDIA_BAD_FORMAT;
++	}
++	_CompleteFormat(format);
++	return B_OK;
++}
++
++
++status_t
++MacCameraNode::FormatChangeRequested(const media_source& source,
++	const media_destination& destination, media_format* ioFormat,
++	int32* _deprecated)
++{
++	return B_ERROR;
++}
++
++
++status_t
++MacCameraNode::GetNextOutput(int32* cookie, media_output* _output)
++{
++	if (_output == NULL)
++		return B_BAD_VALUE;
++	if (*cookie != 0)
++		return B_BAD_INDEX;
++	*_output = fOutput;
++	(*cookie)++;
++	return B_OK;
++}
++
++
++status_t
++MacCameraNode::DisposeOutputCookie(int32 cookie)
++{
++	return B_OK;
++}
++
++
++status_t
++MacCameraNode::SetBufferGroup(const media_source& forSource,
++	BBufferGroup* group)
++{
++	// our own buffers, as usb_webcam's; a consumer copies from them
++	return B_ERROR;
++}
++
++
++status_t
++MacCameraNode::GetLatency(bigtime_t* _latency)
++{
++	*_latency = EventLatency() + SchedulingLatency();
++	return B_OK;
++}
++
++
++status_t
++MacCameraNode::PrepareToConnect(const media_source& source,
++	const media_destination& destination, media_format* format,
++	media_source* _source, char* _name)
++{
++	if (source != fOutput.source)
++		return B_MEDIA_BAD_SOURCE;
++	if (fConnected || fOutput.destination != media_destination::null)
++		return B_MEDIA_ALREADY_CONNECTED;
++	if (format->type == B_MEDIA_UNKNOWN_TYPE)
++		format->type = B_MEDIA_RAW_VIDEO;
++	if (!format_is_compatible(*format, fOutput.format)) {
++		*format = fOutput.format;
++		return B_MEDIA_BAD_FORMAT;
++	}
++	_CompleteFormat(format);
++
++	*_source = fOutput.source;
++	strlcpy(_name, fOutput.name, B_MEDIA_NAME_LENGTH);
++	fOutput.destination = destination;
++	return B_OK;
++}
++
++
++void
++MacCameraNode::Connect(status_t error, const media_source& source,
++	const media_destination& destination, const media_format& format,
++	char* ioName)
++{
++	if (error != B_OK || source != fOutput.source) {
++		fOutput.destination = media_destination::null;
++		return;
++	}
++
++	media_format connected = format;
++	_CompleteFormat(&connected);
++	const media_video_display_info& display = connected.u.raw_video.display;
++	BBufferGroup* group = new(std::nothrow) BBufferGroup(
++		display.bytes_per_row * display.line_count, 4);
++	if (group == NULL || group->InitCheck() != B_OK) {
++		delete group;
++		fOutput.destination = media_destination::null;
++		return;
++	}
++
++	bigtime_t latency = 0;
++	media_node_id timeSource;
++	if (FindLatencyFor(destination, &latency, &timeSource) != B_OK)
++		latency = 0;
++	SetEventLatency(latency + 5000);
++
++	BAutolock _(fLock);
++	fOutput.destination = destination;
++	fConnectedFormat = connected.u.raw_video;
++	delete fBufferGroup;
++	fBufferGroup = group;
++	fDownstreamLatency = latency;
++	fConnected = true;
++	fEnabled = true;
++	strlcpy(ioName, fOutput.name, B_MEDIA_NAME_LENGTH);
++}
++
++
++void
++MacCameraNode::Disconnect(const media_source& what,
++	const media_destination& where)
++{
++	if (what != fOutput.source || where != fOutput.destination)
++		return;
++
++	BAutolock _(fLock);
++	fConnected = false;
++	fEnabled = false;
++	fOutput.destination = media_destination::null;
++	delete fBufferGroup;
++	fBufferGroup = NULL;
++	// nobody to show the camera to: let it go. CodyCam, for one, quits by
++	// disconnecting, and leaves the node running.
++	if (fSocket >= 0)
++		shutdown(fSocket, SHUT_RDWR);
++}
++
++
++void
++MacCameraNode::LateNoticeReceived(const media_source& what, bigtime_t howMuch,
++	bigtime_t performanceTime)
++{
++}
++
++
++void
++MacCameraNode::EnableOutput(const media_source& what, bool enabled,
++	int32* _deprecated)
++{
++	if (what == fOutput.source)
++		fEnabled = enabled;
++}
++
++
++// #pragma mark - the Mac's frames
++
++
++void
++MacCameraNode::_Start()
++{
++	if (fRunning)
++		return;
++	fQuitSem = create_sem(0, "mac camera quit");
++	if (fQuitSem < B_OK)
++		return;
++	fFrames = 0;
++	fToldNoCamera = false;
++	fRunning = true;
++	fThread = spawn_thread(_CaptureThread, "mac camera", B_DISPLAY_PRIORITY,
++		this);
++	if (fThread < B_OK) {
++		fRunning = false;
++		delete_sem(fQuitSem);
++		fQuitSem = -1;
++		return;
++	}
++	syslog(LOG_INFO, "Mac Camera: started");
++	resume_thread(fThread);
++}
++
++
++void
++MacCameraNode::_Stop()
++{
++	if (!fRunning)
++		return;
++	fRunning = false;
++	delete_sem(fQuitSem);
++	fQuitSem = -1;
++	{
++		BAutolock _(fLock);
++		if (fSocket >= 0)
++			shutdown(fSocket, SHUT_RDWR);
++	}
++	status_t result;
++	wait_for_thread(fThread, &result);
++	fThread = -1;
++	syslog(LOG_INFO, "Mac Camera: stopped after %" B_PRIu32 " frames",
++		fFrames);
++}
++
++
++/*!	Waits \a timeout, or less if the node stops meanwhile: false then. */
++bool
++MacCameraNode::_Wait(bigtime_t timeout)
++{
++	status_t status = acquire_sem_etc(fQuitSem, 1, B_RELATIVE_TIMEOUT,
++		timeout);
++	return fRunning && (status == B_TIMED_OUT || status == B_OK);
++}
++
++
++/*!	Reads all of \a size bytes, unless the connection ends or the node
++	stops (the socket's receive timeout lets it look).
++*/
++static bool
++read_fully(int fd, void* data, size_t size, volatile bool* running)
++{
++	uint8* at = (uint8*)data;
++	while (size > 0) {
++		ssize_t bytes = recv(fd, at, size, 0);
++		if (bytes > 0) {
++			at += bytes;
++			size -= bytes;
++			continue;
++		}
++		if (bytes < 0 && (errno == EINTR || errno == EAGAIN
++				|| errno == EWOULDBLOCK || errno == ETIMEDOUT)) {
++			if (!*running)
++				return false;
++			continue;
++		}
++		return false;
++	}
++	return true;
++}
++
++
++/*!	Connects to the Mac and asks for frames of \a width x \a height. Returns
++	the socket, with the size the Mac sends and its source ("mac", "test");
++	-1 when there was no answer, -2 when the Mac gives no camera.
++*/
++int
++MacCameraNode::_ConnectToMac(uint32 width, uint32 height, uint32 rate,
++	uint32* _width, uint32* _height, char* source, size_t sourceSize)
++{
++	int fd = socket(AF_INET, SOCK_STREAM, 0);
++	if (fd < 0)
++		return -1;
++
++	sockaddr_in address;
++	memset(&address, 0, sizeof(address));
++	address.sin_family = AF_INET;
++	address.sin_len = sizeof(address);
++	address.sin_port = htons(kMacPort);
++	address.sin_addr.s_addr = inet_addr(kMacAddress);
++
++	// QEMU answers at once for a launcher that forwards the port; nothing
++	// else there would, so do not wait long
++	int flags = fcntl(fd, F_GETFL);
++	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++	int result = connect(fd, (sockaddr*)&address, sizeof(address));
++	if (result < 0 && errno == EINPROGRESS) {
++		fd_set writable;
++		FD_ZERO(&writable);
++		FD_SET(fd, &writable);
++		timeval timeout = { 3, 0 };
++		result = select(fd + 1, NULL, &writable, NULL, &timeout) == 1
++			? 0 : -1;
++		if (result == 0) {
++			int error = 0;
++			socklen_t length = sizeof(error);
++			if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0
++				|| error != 0) {
++				result = -1;
++			}
++		}
++	}
++	fcntl(fd, F_SETFL, flags);
++	if (result < 0) {
++		if (!fToldNoCamera) {
++			syslog(LOG_INFO, "Mac Camera: no answer from the Mac at %s:%u",
++				kMacAddress, kMacPort);
++			fToldNoCamera = true;
++		}
++		close(fd);
++		return -1;
++	}
++	timeval receiveTimeout = { 1, 0 };
++	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout,
++		sizeof(receiveTimeout));
++
++	char line[160];
++	int length = snprintf(line, sizeof(line), "RENKU-CAMERA 1 %" B_PRIu32
++		" %" B_PRIu32 " %" B_PRIu32 "\n", width, height, rate);
++	if (send(fd, line, length, 0) != length) {
++		close(fd);
++		return -1;
++	}
++
++	// the Mac's answer: one line
++	size_t used = 0;
++	while (true) {
++		char c;
++		if (!read_fully(fd, &c, 1, &fRunning) || used + 1 >= sizeof(line)) {
++			close(fd);
++			return -1;
++		}
++		if (c == '\n')
++			break;
++		line[used++] = c;
++	}
++	line[used] = '\0';
++
++	unsigned int macWidth = 0, macHeight = 0;
++	char format[16] = "", what[32] = "";
++	if (sscanf(line, "RENKU-CAMERA 1 %u %u %15s %31s", &macWidth, &macHeight,
++			format, what) >= 3
++		&& strcmp(format, "yuyv") == 0 && macWidth >= 2 && macHeight >= 1
++		&& macWidth <= 4096 && macHeight <= 4096 && macWidth % 2 == 0) {
++		*_width = macWidth;
++		*_height = macHeight;
++		strlcpy(source, what[0] != '\0' ? what : "mac", sourceSize);
++		fToldNoCamera = false;
++		return fd;
++	}
++	close(fd);
++	if (strncmp(line, "RENKU-CAMERA 0", 14) == 0) {
++		if (!fToldNoCamera) {
++			syslog(LOG_INFO, "Mac Camera: the Mac gives RenkuOS no camera: %s",
++				line[14] == ' ' ? line + 15 : "(no reason)");
++			fToldNoCamera = true;
++		}
++		return -2;
++	}
++	syslog(LOG_INFO, "Mac Camera: the Mac's answer is not understood: %s",
++		line);
++	return -1;
++}
++
++
++status_t
++MacCameraNode::_CaptureThread(void* self)
++{
++	((MacCameraNode*)self)->_Capture();
++	return B_OK;
++}
++
++
++void
++MacCameraNode::_Capture()
++{
++	uint8* frame = NULL;
++	size_t frameSize = 0;
++
++	while (fRunning) {
++		uint32 width = kDefaultWidth;
++		uint32 height = kDefaultHeight;
++		float rate = kDefaultRate;
++		bool connected;
++		{
++			BAutolock _(fLock);
++			connected = fConnected;
++			if (fConnected) {
++				width = fConnectedFormat.display.line_width;
++				height = fConnectedFormat.display.line_count;
++				rate = fConnectedFormat.field_rate;
++			}
++		}
++		// the camera is on only while a consumer is connected
++		if (!connected) {
++			if (!_Wait(250000))
++				break;
++			continue;
++		}
++		if (rate < 1)
++			rate = 1;
++		else if (rate > 60)
++			rate = 60;
++
++		uint32 macWidth = 0, macHeight = 0;
++		char source[32];
++		int fd = _ConnectToMac(width, height, (uint32)(rate + 0.5f), &macWidth,
++			&macHeight, source, sizeof(source));
++		if (fd < 0) {
++			if (!_Wait(fd == -2 ? 5000000 : 2000000))
++				break;
++			continue;
++		}
++		{
++			BAutolock _(fLock);
++			fSocket = fd;
++		}
++
++		size_t size = (size_t)macWidth * macHeight * 2;
++		if (size > frameSize) {
++			uint8* bigger = (uint8*)realloc(frame, size);
++			if (bigger == NULL) {
++				BAutolock _(fLock);
++				fSocket = -1;
++				close(fd);
++				break;
++			}
++			frame = bigger;
++			frameSize = size;
++		}
++		syslog(LOG_INFO, "Mac Camera: frames from the Mac (%s, %" B_PRIu32
++			"x%" B_PRIu32 ")", source, macWidth, macHeight);
++		uint32 framesBefore = fFrames;
++
++		while (fRunning) {
++			uint8 head[8];
++			if (!read_fully(fd, head, sizeof(head), &fRunning))
++				break;
++			uint32 length = head[4] | (head[5] << 8) | (head[6] << 16)
++				| ((uint32)head[7] << 24);
++			if (memcmp(head, "FRAM", 4) != 0 || length != size) {
++				syslog(LOG_INFO, "Mac Camera: a frame of the Mac's is not "
++					"understood");
++				break;
++			}
++			if (!read_fully(fd, frame, size, &fRunning))
++				break;
++			_SendFrame(frame, macWidth, macHeight);
++
++			// a consumer of another size: ask the Mac for that one
++			// (or none: let the camera go)
++			BAutolock _(fLock);
++			if (!fConnected
++				|| fConnectedFormat.display.line_width != width
++				|| fConnectedFormat.display.line_count != height) {
++				break;
++			}
++		}
++
++		{
++			BAutolock _(fLock);
++			fSocket = -1;
++		}
++		close(fd);
++		syslog(LOG_INFO, "Mac Camera: hung up after %" B_PRIu32 " frames",
++			fFrames - framesBefore);
++		if (fRunning && !_Wait(500000))
++			break;
++	}
++	free(frame);
++}
++
++
++void
++MacCameraNode::_SendFrame(const uint8* yuyv, uint32 macWidth,
++	uint32 macHeight)
++{
++	BAutolock _(fLock);
++	if (!fConnected || !fEnabled || fBufferGroup == NULL)
++		return;
++
++	const media_video_display_info& display = fConnectedFormat.display;
++	uint32 width = display.line_width;
++	uint32 height = display.line_count;
++	uint32 bytesPerRow = display.bytes_per_row;
++	if (bytesPerRow < width * 4)
++		bytesPerRow = width * 4;
++	size_t size = (size_t)bytesPerRow * height;
++
++	BBuffer* buffer = fBufferGroup->RequestBuffer(size, 20000);
++	if (buffer == NULL)
++		return;	// the consumer still has them all: this frame is dropped
++
++	uint8* bits = (uint8*)buffer->Data();
++	if (width == macWidth && height == macHeight) {
++		for (uint32 y = 0; y < height; y++) {
++			const uint8* in = yuyv + (size_t)y * macWidth * 2;
++			uint32* out = (uint32*)(bits + (size_t)y * bytesPerRow);
++			for (uint32 x = 0; x < width; x += 2, in += 4) {
++				*out++ = yuv_to_rgb32(in[0], in[1], in[3]);
++				*out++ = yuv_to_rgb32(in[2], in[1], in[3]);
++			}
++		}
++	} else {
++		for (uint32 y = 0; y < height; y++) {
++			const uint8* row = yuyv
++				+ (size_t)((uint64)y * macHeight / height) * macWidth * 2;
++			uint32* out = (uint32*)(bits + (size_t)y * bytesPerRow);
++			for (uint32 x = 0; x < width; x++) {
++				uint32 macX = (uint32)((uint64)x * macWidth / width);
++				const uint8* pair = row + (macX & ~(uint32)1) * 2;
++				*out++ = yuv_to_rgb32(pair[(macX & 1) != 0 ? 2 : 0], pair[1],
++					pair[3]);
++			}
++		}
++	}
++
++	media_header* header = buffer->Header();
++	header->type = B_MEDIA_RAW_VIDEO;
++	header->time_source = TimeSource()->ID();
++	header->size_used = size;
++	// a little ahead, so that it is no late buffer when the consumer gets
++	// it, even on a slow guest: CodyCam shows only one in its time, give or
++	// take 20 ms
++	header->start_time = TimeSource()->Now() + fDownstreamLatency + 10000;
++	header->file_pos = 0;
++	header->orig_size = 0;
++	header->data_offset = 0;
++	header->u.raw_video.field_gamma = 1.0;
++	header->u.raw_video.field_sequence = fFrames;
++	header->u.raw_video.field_number = 0;
++	header->u.raw_video.pulldown_number = 0;
++	header->u.raw_video.first_active_line = 0;
++	header->u.raw_video.line_count = height;
++
++	if (SendBuffer(buffer, fOutput.source, fOutput.destination) != B_OK) {
++		buffer->Recycle();
++		return;
++	}
++	if (++fFrames == 1) {
++		syslog(LOG_INFO, "Mac Camera: the first frame went out (%" B_PRIu32
++			"x%" B_PRIu32 ")", width, height);
++	}
++}
+diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h
+new file mode 100644
+index 00000000..34facc03
+--- /dev/null
++++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h
+@@ -0,0 +1,108 @@
++/*
++ * Copyright 2026, RENKU arm64.
++ * Distributed under the terms of the MIT License.
++ *
++ * Its shape follows video_producer_demo (Copyright 1999, Be Incorporated,
++ * the Be Sample Code License) and usb_webcam's producer.
++ */
++#ifndef MAC_CAMERA_NODE_H
++#define MAC_CAMERA_NODE_H
++
++
++#include <BufferProducer.h>
++#include <Locker.h>
++#include <MediaEventLooper.h>
++#include <OS.h>
++
++
++class BBufferGroup;
++
++
++class MacCameraNode : public virtual BMediaEventLooper,
++	public virtual BBufferProducer {
++public:
++								MacCameraNode(BMediaAddOn* addOn,
++									const char* name, int32 internalID);
++	virtual						~MacCameraNode();
++
++	// BMediaNode
++	virtual	BMediaAddOn*		AddOn(int32* _internalID) const;
++	virtual	status_t			HandleMessage(int32 message, const void* data,
++									size_t size);
++
++protected:
++	// BMediaEventLooper
++	virtual	void				NodeRegistered();
++	virtual	void				HandleEvent(const media_timed_event* event,
++									bigtime_t lateness,
++									bool realTimeEvent = false);
++
++	// BBufferProducer
++	virtual	status_t			FormatSuggestionRequested(media_type type,
++									int32 quality, media_format* format);
++	virtual	status_t			FormatProposal(const media_source& output,
++									media_format* format);
++	virtual	status_t			FormatChangeRequested(
++									const media_source& source,
++									const media_destination& destination,
++									media_format* ioFormat,
++									int32* _deprecated);
++	virtual	status_t			GetNextOutput(int32* cookie,
++									media_output* _output);
++	virtual	status_t			DisposeOutputCookie(int32 cookie);
++	virtual	status_t			SetBufferGroup(const media_source& forSource,
++									BBufferGroup* group);
++	virtual	status_t			GetLatency(bigtime_t* _latency);
++	virtual	status_t			PrepareToConnect(const media_source& what,
++									const media_destination& where,
++									media_format* format,
++									media_source* _source, char* _name);
++	virtual	void				Connect(status_t error,
++									const media_source& source,
++									const media_destination& destination,
++									const media_format& format,
++									char* ioName);
++	virtual	void				Disconnect(const media_source& what,
++									const media_destination& where);
++	virtual	void				LateNoticeReceived(const media_source& what,
++									bigtime_t howMuch,
++									bigtime_t performanceTime);
++	virtual	void				EnableOutput(const media_source& what,
++									bool enabled, int32* _deprecated);
++
++private:
++			void				_Start();
++			void				_Stop();
++			void				_CompleteFormat(media_format* format) const;
++
++	static	status_t			_CaptureThread(void* self);
++			void				_Capture();
++			int					_ConnectToMac(uint32 width, uint32 height,
++									uint32 rate, uint32* _width,
++									uint32* _height, char* source,
++									size_t sourceSize);
++			bool				_Wait(bigtime_t timeout);
++			void				_SendFrame(const uint8* yuyv, uint32 width,
++									uint32 height);
++
++			BMediaAddOn*		fAddOn;
++			int32				fInternalID;
++
++			BLocker				fLock;
++			BBufferGroup*		fBufferGroup;
++			media_output		fOutput;
++			media_raw_video_format fConnectedFormat;
++			bool				fConnected;
++			bool				fEnabled;
++			bigtime_t			fDownstreamLatency;
++
++			thread_id			fThread;
++			sem_id				fQuitSem;
++	volatile bool				fRunning;
++			int					fSocket;
++			uint32				fFrames;
++			bool				fToldNoCamera;
++};
++
++
++#endif	// MAC_CAMERA_NODE_H
