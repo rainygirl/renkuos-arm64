@@ -196,6 +196,24 @@ marks them -- and brings the one chosen to the front. (Cmd-Tab still shows
 one entry for all of RenkuOS: an entry an application would take a process
 of the Mac's each.)
 
+## Several displays
+
+Full screen on a Mac with more than one display covers them all: RenkuOS's
+screen spans the displays as they are arranged in System Settings >
+Displays, the one QEMU went full screen on at its own resolution and the
+others at the same scale (7680x4320 in all at most). That display shows its
+part through QEMU's window; each other one shows its part through a window
+of the dylib's over its menu bar, and the pointer, clicks and files dropped
+there go to RenkuOS there -- a window can be dragged from one display to
+another. A gap between displays of different sizes is part of the screen
+too, and what is there is not seen. RenkuOS knows which part is the main
+display's (`0112`): windows that center themselves, alerts and the Deskbar
+go there. A display plugged in or out spans RenkuOS's screen again, or
+brings full screen back to one display; the other displays' windows hide
+while another app is in front. `RENKU_DISPLAYS=1` keeps full screen on one
+display. It works through seamless mode's connection, so not with
+`RENKU_SEAMLESS=0`.
+
 ## Mac shortcuts
 
 RenkuOS's applications can be the Mac's to start (`0074`):
@@ -605,7 +623,9 @@ tests/desktop-e2e.sh some-live.iso
 E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # on a Mac, in QEMU's window: what an idle desktop repaints, a file dropped
     # on a folder window, seamless (each window's picture, a new window, a
-    # click moving the focus), closing the window saving the session
+    # click moving the focus), full screen across a second display (its
+    # window's picture, a click there, the Deskbar on the main one), closing
+    # the window saving the session
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # after a build: a C++ program the cross-compiler links as R SMB and
     # tools/fetch-devel-sdk.sh users do; fails if it has an unwinder of its own;

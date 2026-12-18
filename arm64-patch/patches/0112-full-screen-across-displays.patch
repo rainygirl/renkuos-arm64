@@ -1,0 +1,453 @@
+From: RENKU arm64
+Subject: [PATCH] windows, alerts and the Deskbar go to the main display's part of a screen across several
+
+In full screen on a Mac with more than one display, the qemu-notch dylib
+makes RenkuOS's screen span them all (the union of the displays, as in
+seamless mode): QEMU's own view shows the main display's part, and a
+window of the dylib's on each other display shows its part. RenkuOS
+knows nothing of displays: a window centered on the screen landed
+across the gap between two of them, and the Deskbar in the corner of
+the rightmost.
+
+renku_windows (0067) takes "displays <w> <h> <left> <top> <right>
+<bottom>" from the Mac -- the main display's part of a w x h screen --
+and writes it to ~/config/settings/renku_primary_screen ("displays
+none" removes it), then has the Deskbar placed again.
+BPrivate::primary_screen_frame() (headers/private/interface/
+PrimaryScreen.h) reads it back, for a screen of the size it was written
+for only (a stale file changes nothing), and these use it in place of the
+screen's frame:
+
+- BWindow::CenterOnScreen(), and so BWindow::MoveOnScreen() for a
+  window off the screen;
+- BAlert's position (AlertPosition() and the one _Init() sets);
+- the Deskbar: its size and position (TBarView, TBarWindow,
+  TExpandoMenuBar), the regions it can be dragged to (TDragRegion), and
+  the application switcher (Switcher). Its placement now starts from
+  the frame's left top rather than (0, 0), and its full height is the
+  frame's height rather than its bottom.
+
+Everything else -- where windows may be moved, the desktop -- keeps the
+whole screen.
+---
+diff --git a/headers/private/interface/PrimaryScreen.h b/headers/private/interface/PrimaryScreen.h
+new file mode 100644
+index 00000000..b11545c1
+--- /dev/null
++++ b/headers/private/interface/PrimaryScreen.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _PRIMARY_SCREEN_H
++#define _PRIMARY_SCREEN_H
++
++
++#include <FindDirectory.h>
++#include <Rect.h>
++
++#include <stdio.h>
++
++
++namespace BPrivate {
++
++
++/*!	The part of the screen that windows are placed in.
++
++	With RenkuOS in full screen across several displays of the Mac, the
++	screen spans them all, and renku_windows writes which part of it the
++	main display shows to ~/config/settings/renku_primary_screen:
++	"<screen width> <screen height> <left> <top> <right> <bottom>" (pixels,
++	the rectangle's inclusive coordinates). Centered windows, alerts and the
++	Deskbar go there instead of across the gap between two displays.
++
++	Returns \a screen when there is no such file, or when it was written
++	for a screen of another size (one display again, or a stale file).
++*/
++static inline BRect
++primary_screen_frame(BRect screen)
++{
++	char path[B_PATH_NAME_LENGTH];
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, path,
++			sizeof(path)) != B_OK) {
++		return screen;
++	}
++	char file[B_PATH_NAME_LENGTH + 32];
++	snprintf(file, sizeof(file), "%s/renku_primary_screen", path);
++	FILE* in = fopen(file, "r");
++	if (in == NULL)
++		return screen;
++	int width, height;
++	float left, top, right, bottom;
++	bool read = fscanf(in, "%d %d %f %f %f %f", &width, &height, &left, &top,
++		&right, &bottom) == 6;
++	fclose(in);
++	if (!read || width != screen.IntegerWidth() + 1
++		|| height != screen.IntegerHeight() + 1) {
++		return screen;
++	}
++	BRect primary = BRect(left, top, right, bottom) & screen;
++	if (!primary.IsValid() || primary.Width() < 319 || primary.Height() < 239)
++		return screen;
++	return primary;
++}
++
++
++}	// namespace BPrivate
++
++
++#endif	// _PRIMARY_SCREEN_H
+diff --git a/src/apps/deskbar/BarView.cpp b/src/apps/deskbar/BarView.cpp
+index 27d61eed..aabf1603 100644
+--- a/src/apps/deskbar/BarView.cpp
++++ b/src/apps/deskbar/BarView.cpp
+@@ -61,6 +61,8 @@ All rights reserved.
+ #include "StatusView.h"
+ #include "TeamMenuItem.h"
+ 
++#include <PrimaryScreen.h>
++
+ 
+ const int32 kDefaultRecentDocCount = 10;
+ const int32 kDefaultRecentAppCount = 10;
+@@ -551,8 +553,8 @@ TBarView::PlaceTray(bool vertSwap, bool leftSwap)
+ 			// move tray right and down to not cover border, resize by same
+ 			fReplicantTray->MoveTo(2, 0);
+ 			fReplicantTray->ResizeBy(-2, 0);
+-			BRect screenFrame = (BScreen(Window())).Frame();
+-			statusLoc.x = screenFrame.right - fDragRegion->Bounds().Width();
++			BRect screenFrame = BPrivate::primary_screen_frame((BScreen(Window())).Frame());
++			statusLoc.x = screenFrame.Width() - fDragRegion->Bounds().Width();
+ 			statusLoc.y = 0;
+ 		}
+ 	}
+@@ -581,7 +583,7 @@ TBarView::PlaceTray(bool vertSwap, bool leftSwap)
+ void
+ TBarView::PlaceApplicationBar()
+ {
+-	BRect screenFrame = (BScreen(Window())).Frame();
++	BRect screenFrame = BPrivate::primary_screen_frame((BScreen(Window())).Frame());
+ 	if (State() == kMiniState) {
+ 		if (!fInlineScrollView->IsHidden())
+ 			fInlineScrollView->Hide();
+@@ -650,7 +652,7 @@ TBarView::GetPreferredWindowSize(BRect screenFrame, float* width,
+ 	} else if (Vertical()) {
+ 		if (State() == kFullState) {
+ 			// full state has minimum screen window height
+-			windowHeight = std::max(screenFrame.bottom, windowHeight);
++			windowHeight = std::max(screenFrame.Height(), windowHeight);
+ 		} else {
+ 			// mini or expando
+ 			if (fTrayLocation != 0)
+@@ -704,7 +706,7 @@ TBarView::PositionWindow(BRect screenFrame)
+ 	float windowHeight;
+ 	GetPreferredWindowSize(screenFrame, &windowWidth, &windowHeight);
+ 
+-	BPoint moveLoc(0, 0);
++	BPoint moveLoc(screenFrame.LeftTop());
+ 	// right, expanded, mini, or full
+ 	if (!Left() && (Vertical() || State() == kMiniState))
+ 		moveLoc.x = screenFrame.right - windowWidth;
+@@ -823,7 +825,7 @@ TBarView::RaiseDeskbar(bool raise)
+ void
+ TBarView::HideDeskbar(bool hide)
+ {
+-	BRect screenFrame = (BScreen(Window())).Frame();
++	BRect screenFrame = BPrivate::primary_screen_frame((BScreen(Window())).Frame());
+ 
+ 	if (hide) {
+ 		Hide();
+diff --git a/src/apps/deskbar/BarWindow.cpp b/src/apps/deskbar/BarWindow.cpp
+index 1aea4f99..1d768082 100644
+--- a/src/apps/deskbar/BarWindow.cpp
++++ b/src/apps/deskbar/BarWindow.cpp
+@@ -64,6 +64,8 @@ All rights reserved.
+ #include "ExpandoMenuBar.h"
+ #include "StatusView.h"
+ 
++#include <PrimaryScreen.h>
++
+ 
+ #undef B_TRANSLATION_CONTEXT
+ #define B_TRANSLATION_CONTEXT "MainWindow"
+@@ -301,7 +303,7 @@ TBarWindow::WorkspaceActivated(int32 workspace, bool active)
+ 	if (active && !(fBarView->ExpandoState() && fBarView->Vertical()))
+ 		fBarView->UpdatePlacement();
+ 	else {
+-		BRect screenFrame = (BScreen(fBarView->Window())).Frame();
++		BRect screenFrame = BPrivate::primary_screen_frame((BScreen(fBarView->Window())).Frame());
+ 		fBarView->SizeWindow(screenFrame);
+ 		fBarView->PositionWindow(screenFrame);
+ 		fBarView->Invalidate();
+@@ -676,7 +678,7 @@ TBarWindow::IsShowingMenu() const
+ void
+ TBarWindow::SetSizeLimits()
+ {
+-	BRect screenFrame = (BScreen(this)).Frame();
++	BRect screenFrame = BPrivate::primary_screen_frame((BScreen(this)).Frame());
+ 	bool setToHiddenSize = fBarApp->Settings()->autoHide
+ 		&& fBarView->IsHidden() && !fBarView->DragRegion()->IsDragging();
+ 
+diff --git a/src/apps/deskbar/ExpandoMenuBar.cpp b/src/apps/deskbar/ExpandoMenuBar.cpp
+index f0cf1ed8..ad58449e 100644
+--- a/src/apps/deskbar/ExpandoMenuBar.cpp
++++ b/src/apps/deskbar/ExpandoMenuBar.cpp
+@@ -70,6 +70,8 @@ All rights reserved.
+ #include "WindowMenu.h"
+ #include "WindowMenuItem.h"
+ 
++#include <PrimaryScreen.h>
++
+ 
+ bool TExpandoMenuBar::sDoMonitor = false;
+ thread_id TExpandoMenuBar::sMonThread = B_ERROR;
+@@ -872,7 +874,8 @@ TExpandoMenuBar::CheckForSizeOverrunVertical()
+ 	if (Window() == NULL || !Vertical())
+ 		return false;
+ 
+-	return Window()->Frame().bottom > (BScreen(Window())).Frame().bottom;
++	return Window()->Frame().bottom
++		> BPrivate::primary_screen_frame((BScreen(Window())).Frame()).bottom;
+ 
+ }
+ 
+@@ -898,7 +901,7 @@ TExpandoMenuBar::CheckForSizeOverrunHorizontal()
+ float
+ TExpandoMenuBar::MaxHorizontalWidth()
+ {
+-	return (BScreen(Window())).Frame().Width()
++	return BPrivate::primary_screen_frame((BScreen(Window())).Frame()).Width()
+ 		- fBarView->DragRegion()->Frame().Width() - 1
+ 		- fBarView->BarMenuBar()->Frame().Width();
+ }
+@@ -914,7 +917,7 @@ TExpandoMenuBar::SizeWindow(int32 delta)
+ 	if (fBarView == NULL || Window() == NULL)
+ 		return;
+ 
+-	BRect screenFrame = (BScreen(Window())).Frame();
++	BRect screenFrame = BPrivate::primary_screen_frame((BScreen(Window())).Frame());
+ 	fBarView->SizeWindow(screenFrame);
+ 	fBarView->PositionWindow(screenFrame);
+ 
+diff --git a/src/apps/deskbar/StatusView.cpp b/src/apps/deskbar/StatusView.cpp
+index 5d8fc728..f2df0d42 100644
+--- a/src/apps/deskbar/StatusView.cpp
++++ b/src/apps/deskbar/StatusView.cpp
+@@ -76,6 +76,8 @@ All rights reserved.
+ #include "StatusViewShelf.h"
+ #include "TimeView.h"
+ 
++#include <PrimaryScreen.h>
++
+ 
+ static const float kVerticalMiniMultiplier = 2.9f;
+ 
+@@ -1618,7 +1620,7 @@ TDragRegion::SwitchModeForRegion(BPoint where, BRegion region,
+ void
+ TDragRegion::CalculateRegions()
+ {
+-	const BRect screenFrame((BScreen(Window())).Frame());
++	const BRect screenFrame(BPrivate::primary_screen_frame((BScreen(Window())).Frame()));
+ 
+ 	float menuBarHeight = fBarView->BarMenuBar()->Frame().Height();
+ 	float hDivider = floorf(screenFrame.Width() / 4);
+diff --git a/src/apps/deskbar/Switcher.cpp b/src/apps/deskbar/Switcher.cpp
+index ce8957f4..eee986ab 100644
+--- a/src/apps/deskbar/Switcher.cpp
++++ b/src/apps/deskbar/Switcher.cpp
+@@ -59,6 +59,8 @@ All rights reserved.
+ #include "icons.h"
+ #include "tracker_private.h"
+ 
++#include <PrimaryScreen.h>
++
+ 
+ #define _ALLOW_STICKY_ 0
+ 	// allows you to press 's' to keep the switcher window on screen
+@@ -752,7 +754,8 @@ TSwitchManager::Process(bool forward, bool byWindow)
+ 		fBlock = true;
+ 
+ 		if (fWindow->Lock()) {
+-			BRect screenFrame = BScreen(B_MAIN_SCREEN_ID).Frame();
++			BRect screenFrame
++				= BPrivate::primary_screen_frame(BScreen(B_MAIN_SCREEN_ID).Frame());
+ 			BRect windowFrame = fWindow->Frame();
+ 
+ 			if (!screenFrame.Contains(windowFrame)) {
+@@ -1657,7 +1660,8 @@ TSwitcherWindow::TSwitcherWindow(BRect frame, TSwitchManager* manager)
+ 		ResizeBy(0, sizeDelta);
+ 	}
+ 
+-	CenterWindow(BScreen(B_MAIN_SCREEN_ID).Frame(), frame.Size());
++	CenterWindow(BPrivate::primary_screen_frame(BScreen(B_MAIN_SCREEN_ID).Frame()),
++		frame.Size());
+ }
+ 
+ 
+@@ -1698,7 +1702,7 @@ TSwitcherWindow::MessageReceived(BMessage* message)
+ void
+ TSwitcherWindow::ScreenChanged(BRect screenFrame, color_space)
+ {
+-	CenterWindow(screenFrame | BScreen(B_MAIN_SCREEN_ID).Frame(),
++	CenterWindow(BPrivate::primary_screen_frame(screenFrame | BScreen(B_MAIN_SCREEN_ID).Frame()),
+ 		Frame().Size());
+ }
+ 
+@@ -1707,7 +1711,8 @@ void
+ TSwitcherWindow::WorkspaceActivated(int32, bool active)
+ {
+ 	if (active)
+-		CenterWindow(BScreen(B_MAIN_SCREEN_ID).Frame(), Frame().Size());
++		CenterWindow(BPrivate::primary_screen_frame(BScreen(B_MAIN_SCREEN_ID).Frame()),
++			Frame().Size());
+ }
+ 
+ 
+diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
+index 4ef6557d..8dc3ce20 100644
+--- a/src/bin/renku_windows/renku_windows.cpp
++++ b/src/bin/renku_windows/renku_windows.cpp
+@@ -67,6 +67,16 @@
+  *				do not ask again for it). A renku_windows from
+  *				before 0095 does not answer, and sends no
+  *				<covered> field.
++ *	displays <w> <h> <left> <top> <right> <bottom>
++ *				(0112) full screen across several displays of
++ *				the Mac: the screen, w x h pixels, spans them,
++ *				and the main display shows that part of it
++ *				(inclusive coordinates). Written to
++ *				~/config/settings/renku_primary_screen, where
++ *				centered windows, alerts and the Deskbar
++ *				(BPrivate::primary_screen_frame()) look; the
++ *				Deskbar is put there again.
++ *	displays none		one display again: that file removed
+  *
+  * (renku_windows --drag-test <path>: a window that, pressed, drags that
+  * file, as Tracker would; --pixels-test: two windows, red under blue, the
+@@ -81,6 +91,8 @@
+ #include <AppFileInfo.h>
+ #include <Application.h>
+ #include <Bitmap.h>
++#include <Deskbar.h>
++#include <FindDirectory.h>
+ #include <Path.h>
+ #include <View.h>
+ #include <Window.h>
+@@ -603,6 +615,55 @@ path_to_tar(const char* path, std::string& tar)
+ 
+ 
+ /*!	What a drag carries, as it is sent ("" when it is no files). */
++/*!	The main display's part of a screen across several (0112): written for
++	BPrivate::primary_screen_frame(), or removed with \a line "none"; the
++	Deskbar placed again when the screen is the size it was written for
++	(otherwise its ScreenChanged() does, once the screen switches).
++*/
++static void
++set_primary_screen(const char* line)
++{
++	char directory[B_PATH_NAME_LENGTH];
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, true, directory,
++			sizeof(directory)) != B_OK) {
++		return;
++	}
++	std::string path = std::string(directory) + "/renku_primary_screen";
++	int width = 0, height = 0;
++	float left, top, right, bottom;
++	if (strcmp(line, "none") == 0) {
++		if (unlink(path.c_str()) != 0)
++			return;
++	} else if (sscanf(line, "%d %d %f %f %f %f", &width, &height, &left,
++			&top, &right, &bottom) == 6 && width > 0 && height > 0
++		&& left < right && top < bottom) {
++		std::string part = path + ".part";
++		FILE* out = fopen(part.c_str(), "w");
++		if (out == NULL)
++			return;
++		fprintf(out, "%d %d %g %g %g %g\n", width, height, left, top, right,
++			bottom);
++		if (fclose(out) != 0 || rename(part.c_str(), path.c_str()) != 0) {
++			unlink(part.c_str());
++			return;
++		}
++	} else
++		return;
++
++	BRect screen = BScreen().Frame();
++	if (width > 0 && (screen.IntegerWidth() + 1 != width
++			|| screen.IntegerHeight() + 1 != height)) {
++		return;
++	}
++	BDeskbar deskbar;
++	if (!deskbar.IsRunning())
++		return;
++	bool expanded;
++	deskbar_location location = deskbar.Location(&expanded);
++	deskbar.SetLocation(location, expanded);
++}
++
++
+ static std::string
+ dragged_files(const BMessage* drag)
+ {
+@@ -920,6 +981,8 @@ private:
+ 				if (ui_dark_mode() != dark)
+ 					set_ui_dark_mode(dark);
+ 			}
++		} else if (strncmp(line, "displays ", 9) == 0) {
++			set_primary_screen(line + 9);
+ 		} else if (strncmp(line, "menu ", 5) == 0) {
+ 			char path[64];
+ 			if (sscanf(line, "menu %" B_SCNd32 " %63s", &token, path) == 2)
+diff --git a/src/kits/interface/Alert.cpp b/src/kits/interface/Alert.cpp
+index 2063db85..a8fbb1c6 100644
+--- a/src/kits/interface/Alert.cpp
++++ b/src/kits/interface/Alert.cpp
+@@ -37,6 +37,7 @@
+ #include <Window.h>
+ 
+ #include <binary_compatibility/Interface.h>
++#include <PrimaryScreen.h>
+ 
+ 
+ //#define DEBUG_ALERT
+@@ -452,7 +453,7 @@ BAlert::AlertPosition(float width, float height)
+ 	BScreen screen(window);
+ 	BRect screenFrame(0, 0, 640, 480);
+ 	if (screen.IsValid())
+-		screenFrame = screen.Frame();
++		screenFrame = BPrivate::primary_screen_frame(screen.Frame());
+ 
+ 	// Horizontally, we're smack in the middle
+ 	result.x = screenFrame.left + (screenFrame.Width() / 2.0) - (width / 2.0);
+@@ -652,7 +653,7 @@ BAlert::_Prepare()
+ 	BWindow* parent = dynamic_cast<BWindow*>(BLooper::LooperForThread(
+ 		find_thread(NULL)));
+ 	const BRect frame = parent != NULL ? parent->Frame()
+-		: BScreen(this).Frame();
++		: BPrivate::primary_screen_frame(BScreen(this).Frame());
+ 
+ 	MoveTo(static_cast<BWindow*>(this)->AlertPosition(frame));
+ 		// Hidden by BAlert::AlertPosition()
+diff --git a/src/kits/interface/Window.cpp b/src/kits/interface/Window.cpp
+index 18c651aa..ee09af68 100644
+--- a/src/kits/interface/Window.cpp
++++ b/src/kits/interface/Window.cpp
+@@ -48,6 +48,7 @@
+ #include <TextView.h>
+ #include <TokenSpace.h>
+ #include <ToolTipManager.h>
++#include <PrimaryScreen.h>
+ #include <ToolTipWindow.h>
+ #include <UnicodeChar.h>
+ #include <WindowPrivate.h>
+@@ -2550,7 +2551,8 @@ BWindow::CenterIn(const BRect& rect)
+ void
+ BWindow::CenterOnScreen()
+ {
+-	CenterIn(BScreen(this).Frame());
++	// (the main display's part of a screen across several, 0112)
++	CenterIn(BPrivate::primary_screen_frame(BScreen(this).Frame()));
+ }
+ 
+ 
