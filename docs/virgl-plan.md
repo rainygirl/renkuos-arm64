@@ -79,20 +79,27 @@ artifact; publishing it is a separate decision (no releases from this branch).
   `$DIR/qemu-virgl/`; its `bin/` goes first on `PATH` for the whole run so
   `qemu-img`/`qemu-io`/`-accel help` and the rest agree with it, and its
   `share/qemu` firmware is preferred;
-- `-device virtio-gpu-gl-pci` and `-display cocoa,...,gl=es`
+- two GPUs: the usual `virtio-gpu-pci` first, for the screen, and
+  `virtio-gpu-gl-pci` after it, for 3D alone; `-display cocoa,...,gl=es`
   (`RENKU_GPU_GL=core` for OpenGL.framework);
 - `--headless` keeps `virtio-gpu-pci` (there is no headless GL display on
   macOS) and says so; so does a missing virgl QEMU: the run never fails for
   want of it.
 
-The unchanged guest negotiates no `VIRTIO_GPU_F_VIRGL` and keeps using the
-device in 2D, so milestone 1 can be verified with today's ISO.
+Why two devices: a guest that negotiates `VIRTIO_GPU_F_VIRGL` on a device
+has every resource of that device made by virglrenderer, and its scanout
+reaches QEMU's console as a GL texture (`dpy_gl_scanout_texture`), not a 2D
+surface. QMP screendump, seamless (the dylib reads the console's pixman
+image) and the damage rectangles all see the 2D surface only, and app_server's
+screen would cost a texture upload per frame. With the screen on a 2D device
+of its own nothing about the desktop changes: QEMU's window shows the first
+console, app_server opens the first device (the lower PCI slot), and a 3D
+client opens the second. The unchanged guest simply never uses the second
+device, so milestone 1 is verified with today's ISO.
 
-Known differences of the fork's cocoa in GL mode, to be handled when they
-matter: the view redraws whole frames (no `setNeedsDisplayInRect:` damage, so
-window-e2e's "window at rest" damage measure sees nothing), and with a 3D
-scanout the pixels live in a GL texture, not in a pixman image (seamless's
-pixels need a readback then -- milestone 4).
+In GL mode the fork's cocoa redraws whole frames; our patch still passes each
+update's rectangle to `setNeedsDisplayInRect:` and keeps `pixman_image`, so
+the dylib's damage measure and seamless work as with Homebrew's QEMU.
 
 ## The guest
 
@@ -115,7 +122,12 @@ In `src/add-ons/kernel/drivers/graphics/virtio/`:
   `TRANSFER_TO_HOST`, `TRANSFER_FROM_HOST`, `WAIT`, `RESOURCE_INFO`,
   `RESOURCE_UNREF`. Header in `headers/private/graphics/virtio/virtio_gpu_3d.h`;
   every resource belongs to the handle that made it and goes with it on close;
-- app_server's own 2D scanout path is untouched.
+- app_server's own 2D scanout path is untouched. A device that offers
+  `VIRTIO_GPU_F_VIRGL` refuses a display open (`/dev/graphics/virtio/N`) when
+  another virtio-gpu device is there, so app_server, which tries the next
+  device on failure, always ends on the 2D one; 3D clients open
+  `/dev/misc/virgl/N`, published only for devices offering virgl, which never
+  sets up a display.
 
 Test: `virgl_probe`, a small command-line tool on the image (built from
 `src/tests/` or `src/bin/`), which opens the device, prints the capsets,
@@ -156,18 +168,18 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   `tests/window-e2e.sh` with `RENKU_GPU=virgl`: the teapot's window, from a
   QMP screendump, is not blank and not the llvmpipe picture of the same
   frame (compared by a checksum the test prints, against a llvmpipe run).
-- seamless and QMP screendump with a GL scanout: QEMU's console has the 2D
-  surface only; GL-drawn windows still reach app_server as bitmaps through
-  the readback above, so the scanout stays 2D and nothing else changes. Only
-  if presentation ever becomes zero-copy does the dylib need a readback.
+- seamless and QMP screendump: the screen is the 2D device's; GL-drawn
+  windows reach app_server as bitmaps through the readback above, so nothing
+  else changes. Zero-copy presentation (scanning out a host resource) would
+  undo that, and is not planned.
 - WebKit's accelerated compositing is out of scope until GL apps are solid.
 
 ## Order, each step green on CI before the next
 
 1. **Host QEMU** -- `qemu-virgl.yml` builds the bundle (ANGLE cached by its
    pin); a second job on a macOS runner unpacks it and boots the latest live
-   ISO through the launcher with `RENKU_GPU=virgl`: the device is
-   `virtio-gpu-gl-pci`, the guest reaches its desktop (sshd and a screendump
+   ISO through the launcher with `RENKU_GPU=virgl`: `virtio-gpu-gl-pci` is
+   there next to the 2D device, the guest reaches its desktop (sshd and a screendump
    that is not blank), shuts down cleanly. Then `tests/window-e2e.sh` with it.
 2. **Kernel** -- `0113`, `virgl_probe`; build.yml builds the ISO; the macOS job
    runs `virgl_probe` and sees the cleared colour come back.

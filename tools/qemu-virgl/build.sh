@@ -82,6 +82,8 @@ stage_angle() {
 	fetch "$SRC/depot_tools" "$DEPOT_URL" "$DEPOT_REV"
 	export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 	export PATH="$SRC/depot_tools:$PATH"
+	# (its tools without updating it: DEPOT_TOOLS_UPDATE=0 skips this too)
+	"$SRC/depot_tools/ensure_bootstrap"
 	fetch "$SRC/angle" "$ANGLE_URL" "$ANGLE_REV"
 	(
 		cd "$SRC/angle"

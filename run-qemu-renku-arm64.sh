@@ -111,10 +111,10 @@
 #   host side -- check it in the guest's own Network preferences after boot.
 #
 # OpenGL in the guest (RENKU_GPU=virgl; docs/virgl-plan.md):
-#   RENKU_GPU=virgl gives the guest virtio-gpu-gl-pci, whose 3D commands
-#   virglrenderer replays on the Mac's GPU (ANGLE over Metal), shown by
-#   QEMU's window with -display cocoa,gl=es (RENKU_GPU_GL=core: through
-#   OpenGL.framework instead). Homebrew's QEMU cannot: it takes a QEMU built
+#   RENKU_GPU=virgl gives the guest a second GPU, virtio-gpu-gl-pci, whose
+#   3D commands virglrenderer replays on the Mac's GPU (ANGLE over Metal);
+#   QEMU's window shows the first one, the usual 2D virtio-gpu-pci, with
+#   -display cocoa,gl=es (RENKU_GPU_GL=core: OpenGL.framework instead). Homebrew's QEMU cannot: it takes a QEMU built
 #   by tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR (default
 #   ./qemu-virgl), whose bin/ goes first on PATH for the whole run and
 #   whose firmware is used. A guest without virgl support uses the same
@@ -1204,7 +1204,13 @@ case "$RES" in
 	*) RES=2560x1600 ;;
 esac
 GPU=(-device virtio-gpu-pci,xres="${RES%x*}",yres="${RES#*x}")
-[ "$GPU_MODE" = virgl ] && GPU=(-device virtio-gpu-gl-pci,xres="${RES%x*}",yres="${RES#*x}")
+# virgl: a second device, for 3D alone. The screen stays on the first one, in
+# 2D: a guest that negotiates virgl on a device shows that device's screen
+# through a GL texture, which QMP screendump, seamless and the dylib's damage
+# rectangles cannot see. QEMU's window shows the first console, and the
+# guest's app_server takes the first device (the lower PCI slot; a guest with
+# arm64-patch 0113 also refuses a 3D device's screen next to a 2D one).
+[ "$GPU_MODE" = virgl ] && GPU+=(-device virtio-gpu-gl-pci,xres=640,yres=480,edid=off)
 # What full screen offers the guest (with the notch dylib): the panel times
 # RENKU_GUEST_SCALE each way, 1 by default -- the panel's own 2560x1664.
 # RenkuOS chooses its UI scale from the pixel density (R Retina, UI scale
