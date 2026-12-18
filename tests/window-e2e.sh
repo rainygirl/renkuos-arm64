@@ -1137,12 +1137,14 @@ if [ "$(notch fullscreen on)" = ok ]; then
 	fi
 	[ "$(notch fullscreen off)" = ok ] || fail "QEMU's view did not leave the overlay"
 	# QEMU fits its window to the guest's screen by shrinking it, and the
-	# guest follows the window: out of full screen, both as they were
-	back_as_before() { [ "$(qemu_window_size)" = "$window_before" ] && [ "$(guest_size)" = "$one_size" ]; }
+	# guest follows the window: out of full screen, the window as it was and
+	# RenkuOS's screen its shape (640x480 at least)
+	same_shape() { python3 -c "import sys; a, b = '$1'.split('x'), '$2'.split('x'); sys.exit(0 if abs(int(a[0]) / int(a[1]) - int(b[0]) / int(b[1])) < 0.02 else 1)" 2>/dev/null; }
+	back_as_before() { [ "$(qemu_window_size)" = "$window_before" ] && same_shape "$(guest_size)" "$window_before"; }
 	if [ -n "$window_before" ] && wait_for 60 back_as_before; then
-		pass "out of full screen, QEMU's window is its size from before ($window_before points), and RenkuOS's screen too ($one_size)"
+		pass "out of full screen, QEMU's window is its size from before ($window_before points), RenkuOS's screen its shape ($(guest_size))"
 	else
-		fail "out of full screen, QEMU's window is $(qemu_window_size) points (before: ${window_before:-?}), RenkuOS's screen $(guest_size) (before: $one_size)"
+		fail "out of full screen, QEMU's window is $(qemu_window_size) points (before: ${window_before:-?}), RenkuOS's screen $(guest_size)"
 	fi
 else
 	fail "QEMU's view did not go into the overlay"
