@@ -26,6 +26,10 @@ on:
         description: "With soak_runs: boots of each ISO, side by side"
         required: false
         default: "6"
+      virgl_qemu_run:
+        description: "Also boot it with RENKU_GPU=virgl on a Mac, with the QEMU of this QEMU with virgl run (its id; docs/virgl-plan.md)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -230,6 +234,54 @@ jobs:
             ${{ runner.temp }}/window/*.log
             ${{ runner.temp }}/window/*.ppm
             ${{ runner.temp }}/window/reports/
+          if-no-files-found: ignore
+
+  # OpenGL through virgl (docs/virgl-plan.md): the ISO booted on a Mac with
+  # the QEMU a QEMU with virgl run built, RENKU_GPU=virgl; window-e2e's virgl
+  # part alone (E2E_VIRGL_ONLY), virgl_probe included.
+  virgl-e2e:
+    needs: build
+    if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.iso_run == ''
+        with:
+          name: renku-arm64-iso
+          path: out
+      - name: The ISO of run ${{ inputs.iso_run }}
+        if: inputs.iso_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ inputs.iso_run }}" -R "${{ github.repository }}" -n renku-arm64-iso -D out
+      - name: The QEMU of run ${{ inputs.virgl_qemu_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.virgl_qemu_run }}" -R "${{ github.repository }}" -n qemu-virgl-macos-arm64 -D qv-dl
+          tar -C "$RUNNER_TEMP" -xzf qv-dl/qemu-virgl-macos-arm64.tar.gz
+          echo "RENKU_QEMU_DIR=$RUNNER_TEMP/qemu-virgl" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/qemu-virgl/bin" >> "$GITHUB_PATH"
+      - name: virgl, end to end
+        timeout-minutes: 70
+        env:
+          E2E_DIR: ${{ runner.temp }}/virgl
+          E2E_WINDOWS: "1"
+          E2E_VIRGL_ONLY: "1"
+          BOOT_TIMEOUT: "1500"
+          RENKU_GPU: virgl
+        run: tests/window-e2e.sh out/renku-arm64-live.iso
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: virgl-e2e-logs
+          path: |
+            ${{ runner.temp }}/virgl/*.log
+            ${{ runner.temp }}/virgl/*.ppm
+            ${{ runner.temp }}/virgl/reports/
           if-no-files-found: ignore
 
   # How often a guest stops answering: desktop e2e alone, soak_count times

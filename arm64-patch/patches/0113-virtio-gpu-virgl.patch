@@ -1,0 +1,1103 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_gpu: virgl 3D commands for user space, and virgl_probe
+
+OpenGL on the Mac's GPU (docs/virgl-plan.md in renku-arm64), the guest's
+kernel half. With RENKU_GPU=virgl the launcher gives the guest a second
+GPU, QEMU's virtio-gpu-gl-pci, next to the usual one; its host replays
+virgl command streams with virglrenderer.
+
+virtio_gpu now negotiates VIRTIO_GPU_F_VIRGL, asks the host for its
+capability sets, and publishes every device at misc/virgl/<n> too. A
+handle opened there is a 3D context of its own and gets an ioctl
+interface (headers/private/graphics/virtio/virtio_gpu_3d.h) modelled on
+Linux's virtgpu_drm.h for Mesa's virgl winsys: the capsets, a context,
+3D resources with a guest backing in an area to clone (Linux's mmap),
+transfers both ways, command stream submission. Every command is fenced
+and done when its ioctl returns. A handle's resources and context go when
+it is closed. Opening misc/virgl/<n> of a device without virgl fails.
+
+The screen stays on the 2D device: a device that offers virgl refuses a
+display open next to another virtio_gpu device (app_server goes on to the
+next one), as a virgl device's scanout reaches QEMU as a GL texture that
+its screenshots, seamless mode and damage rectangles cannot see. Alone,
+it is still a display.
+
+The device is published at two paths now, each of which inits it on its
+first open: only the first init does anything, and only the last uninit.
+Commands may carry any number of payload descriptors (a command stream in
+a buffer from any pages).
+
+virgl_probe (in /bin) checks it end to end: the capsets, a context, a
+64x64 render target the host clears to a known colour through a
+hand-encoded command stream, read back and compared. Exit 2 when no
+device offers 3D.
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 02dfd953..20139344 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	renice
+ 	renku_clipboard
+ 	renku_drop
++	virgl_probe
+ 	renku_mac
+ 	renku_windows
+ 	vm_cliptool
+diff --git a/headers/private/graphics/virtio/virtio_gpu_3d.h b/headers/private/graphics/virtio/virtio_gpu_3d.h
+new file mode 100644
+index 00000000..9ffbda15
+--- /dev/null
++++ b/headers/private/graphics/virtio/virtio_gpu_3d.h
+@@ -0,0 +1,121 @@
++/*
++ * Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
++ */
++#ifndef VIRTIO_GPU_3D_H
++#define VIRTIO_GPU_3D_H
++
++
++/*!	The 3D half of virtio_gpu (virgl), for user space: Mesa's virgl winsys
++	and virgl_probe. A device whose host offers virgl is published at
++	VIRTIO_GPU_3D_DEVICE_DIR "/<n>" too; a handle opened there is a 3D
++	context of its own (VIRTIO_GPU_3D_CONTEXT_INIT) and owns the resources it
++	makes, which go with it when it is closed. Every command is done when its
++	ioctl returns: the host has finished it (it is fenced), so
++	VIRTIO_GPU_3D_WAIT has nothing to wait for.
++
++	Modelled on Linux's virtgpu_drm.h, without its GEM handles: a resource
++	is named by its resource id, and its guest backing is an area to
++	clone_area() (Linux's mmap).
++*/
++
++
++#include <Drivers.h>
++
++
++#define VIRTIO_GPU_3D_DEVICE_DIR	"/dev/misc/virgl"
++#define VIRTIO_GPU_3D_ABI_VERSION	1
++#define VIRTIO_GPU_3D_MAX_CAPSETS	8
++
++
++enum {
++	VIRTIO_GPU_3D_GET_INFO = B_DEVICE_OP_CODES_END + 0x3d00,
++		// virtio_gpu_3d_info
++	VIRTIO_GPU_3D_GET_CAPSET,
++		// virtio_gpu_3d_get_capset
++	VIRTIO_GPU_3D_CONTEXT_INIT,
++		// virtio_gpu_3d_context_init: once per handle, before the rest
++	VIRTIO_GPU_3D_RESOURCE_CREATE,
++		// virtio_gpu_3d_resource_create
++	VIRTIO_GPU_3D_RESOURCE_UNREF,
++		// uint32: a resource id of this handle's
++	VIRTIO_GPU_3D_TRANSFER_TO_HOST,
++		// virtio_gpu_3d_transfer: the backing to the host's resource
++	VIRTIO_GPU_3D_TRANSFER_FROM_HOST,
++		// virtio_gpu_3d_transfer: the host's resource to the backing
++	VIRTIO_GPU_3D_SUBMIT,
++		// virtio_gpu_3d_submit: a virgl command stream
++	VIRTIO_GPU_3D_WAIT,
++		// uint32: a resource id; returns at once (see above)
++};
++
++
++typedef struct virtio_gpu_3d_capset {
++	uint32		id;					// VIRTIO_GPU_CAPSET_VIRGL (1), _VIRGL2 (2)
++	uint32		max_version;
++	uint32		max_size;
++} virtio_gpu_3d_capset;
++
++
++typedef struct virtio_gpu_3d_info {
++	uint32					abi_version;	// VIRTIO_GPU_3D_ABI_VERSION
++	uint32					capset_count;
++	virtio_gpu_3d_capset	capsets[VIRTIO_GPU_3D_MAX_CAPSETS];
++	uint32					max_submit_size;	// bytes
++	uint32					max_resource_size;	// bytes of backing
++} virtio_gpu_3d_info;
++
++
++typedef struct virtio_gpu_3d_get_capset {
++	uint32		id;
++	uint32		version;
++	uint32		size;			// of data; at most the capset's max_size
++	uint32		_reserved;
++	void*		data;
++} virtio_gpu_3d_get_capset;
++
++
++typedef struct virtio_gpu_3d_context_init {
++	uint32		capset_id;		// 0 for virgl's default
++	uint32		_reserved;
++	char		name[64];		// for the host's logs
++} virtio_gpu_3d_context_init;
++
++
++typedef struct virtio_gpu_3d_resource_create {
++	// in: as virgl's resource_create_3d
++	uint32		target;
++	uint32		format;
++	uint32		bind;
++	uint32		width;
++	uint32		height;
++	uint32		depth;
++	uint32		array_size;
++	uint32		last_level;
++	uint32		nr_samples;
++	uint32		flags;
++	uint32		size;			// bytes of guest backing; 0 for none
++	// out
++	uint32		resource_id;
++	area_id		area;			// the backing (clone it), or -1
++} virtio_gpu_3d_resource_create;
++
++
++typedef struct virtio_gpu_3d_transfer {
++	uint32		resource_id;
++	uint32		level;
++	uint32		stride;
++	uint32		layer_stride;
++	uint32		x, y, z;
++	uint32		w, h, d;
++	uint64		offset;			// in the backing
++} virtio_gpu_3d_transfer;
++
++
++typedef struct virtio_gpu_3d_submit {
++	const void*	commands;
++	uint32		size;			// bytes, a multiple of 4
++	uint32		_reserved;
++} virtio_gpu_3d_submit;
++
++
++#endif	/* VIRTIO_GPU_3D_H */
+diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
+index 3d71cfa3..af8a01ea 100644
+--- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
++++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <graphic_driver.h>
+ 
++#include <kernel.h>
+ #include <lock.h>
+ #include <virtio.h>
+ #include <virtio_info.h>
+@@ -16,6 +17,7 @@
+ #include <util/AutoLock.h>
+ 
+ #include "viogpu.h"
++#include <virtio_gpu_3d.h>
+ 
+ 
+ #define VIRTIO_GPU_DRIVER_MODULE_NAME "drivers/graphics/virtio_gpu/driver_v1"
+@@ -71,11 +73,36 @@ typedef struct {
+ 	mutex					openLock;
+ 	int32					openCount;
+ 	char					deviceName[64];	// as published, for clones
++
++	// Each path the device is published at (graphics/virtio/N,
++	// misc/virgl/N) inits it on its first open: only the first does
++	int32					deviceInitCount;
++
++	// virgl (VIRTIO_GPU_F_VIRGL): the host's capability sets, and one buffer
++	// for the command streams of every 3D handle, used under commandLock
++	uint32					capsetCount;
++	virtio_gpu_3d_capset	capsets[VIRTIO_GPU_3D_MAX_CAPSETS];
++	area_id					submitArea;
++	void*					submitBuffer;
+ } virtio_gpu_driver_info;
+ 
+ 
++// a resource a 3D handle made, and its guest backing
++typedef struct virtio_gpu_3d_resource {
++	uint32							id;
++	area_id							area;		// -1: none
++	void*							address;
++	size_t							size;
++	struct virtio_gpu_3d_resource*	next;
++} virtio_gpu_3d_resource;
++
++
+ typedef struct {
+ 	virtio_gpu_driver_info*		info;
++	bool						is3d;		// opened at VIRTIO_GPU_3D_DEVICE_DIR
++	uint32						contextId;	// 0 until VIRTIO_GPU_3D_CONTEXT_INIT
++	virtio_gpu_3d_resource*		resources;
++	uint32						resourceCount;
+ } virtio_gpu_handle;
+ 
+ 
+@@ -109,6 +136,17 @@ static const uint32 kMaxFramebufferHeight = 4320;
+ 
+ static device_manager_info* sDeviceManager;
+ 
++// virtio_gpu devices in the machine, and the 3D context ids given out
++static int32 sDeviceCount = 0;
++static int32 sNextContextId = 0;
++
++// what one 3D handle may ask for
++static const size_t kMaxSubmitSize = 256 * 1024;	// Mesa's virgl: 64K dwords
++static const size_t kMaxResourceSize = 256 * 1024 * 1024;
++static const uint32 kMaxResourcesPerHandle = 16384;
++// payload descriptors of a command: a scattered submit buffer's pages
++static const uint32 kMaxPayloadEntries = kMaxSubmitSize / B_PAGE_SIZE + 2;
++
+ 
+ static void virtio_gpu_vqwait(void* driverCookie, void* cookie);
+ 
+@@ -151,27 +189,31 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
+ */
+ status_t
+ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, void *response,
+-    size_t responseSize, const physical_entry* payload = NULL)
++    size_t responseSize, const physical_entry* payload = NULL, uint32 payloadCount = 1)
+ {
+ 	struct virtio_gpu_ctrl_hdr *hdr = (struct virtio_gpu_ctrl_hdr *)info->commandBuffer;
+ 	struct virtio_gpu_ctrl_hdr *responseHdr = (struct virtio_gpu_ctrl_hdr *)response;
+ 
++	if (cmdSize + responseSize > B_PAGE_SIZE || payloadCount > kMaxPayloadEntries)
++		return B_BAD_VALUE;
++
+ 	memcpy((void*)info->commandBuffer, cmd, cmdSize);
+ 	memset((void*)(info->commandBuffer + cmdSize), 0, responseSize);
+ 	hdr->flags |= VIRTIO_GPU_FLAG_FENCE;
+ 	hdr->fence_id = ++info->fenceId;
+ 
+-	physical_entry entries[] {
+-		{ info->commandPhysAddr, cmdSize },
+-		{ info->commandPhysAddr + cmdSize, responseSize },
+-		{ 0, 0 },
+-	};
++	physical_entry entries[kMaxPayloadEntries + 2];
++	entries[0].address = info->commandPhysAddr;
++	entries[0].size = cmdSize;
+ 	size_t readCount = 1;
+-	if (payload != NULL && payload->size != 0) {
+-		entries[2] = entries[1];
+-		entries[1] = *payload;
+-		readCount = 2;
++	if (payload != NULL) {
++		for (uint32 i = 0; i < payloadCount; i++) {
++			if (payload[i].size != 0)
++				entries[readCount++] = payload[i];
++		}
+ 	}
++	entries[readCount].address = info->commandPhysAddr + cmdSize;
++	entries[readCount].size = responseSize;
+ 	if (!info->virtio->queue_is_empty(info->controlQueue))
+ 		return B_ERROR;
+ 
+@@ -695,6 +737,421 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
+ }
+ 
+ 
++//	#pragma mark - virgl
++
++
++/*!	Asks the host which capability sets it has. Called from
++	virtio_gpu_init_device(), once the queues work.
++*/
++static void
++virtio_gpu_3d_init(virtio_gpu_driver_info* info)
++{
++	uint32 count = 0;
++	if (info->virtio->read_device_config(info->virtio_device,
++			offsetof(struct virtio_gpu_config, num_capsets), &count,
++			sizeof(count)) != B_OK) {
++		count = 0;
++	}
++	if (count > VIRTIO_GPU_3D_MAX_CAPSETS)
++		count = VIRTIO_GPU_3D_MAX_CAPSETS;
++
++	MutexLocker commandLocker(&info->commandLock);
++	info->capsetCount = 0;
++	for (uint32 i = 0; i < count; i++) {
++		struct virtio_gpu_get_capset_info request = {};
++		struct virtio_gpu_resp_capset_info response = {};
++		request.hdr.type = VIRTIO_GPU_CMD_GET_CAPSET_INFO;
++		request.capset_index = i;
++		if (virtio_gpu_send_cmd(info, &request, sizeof(request), &response,
++				sizeof(response)) != B_OK
++			|| response.hdr.type != VIRTIO_GPU_RESP_OK_CAPSET_INFO) {
++			ERROR("virgl: no capset info %" B_PRIu32 "\n", i);
++			continue;
++		}
++		virtio_gpu_3d_capset& capset = info->capsets[info->capsetCount++];
++		capset.id = response.capset_id;
++		capset.max_version = response.capset_max_version;
++		capset.max_size = response.capset_max_size;
++		dprintf(DEVICE_NAME ": virgl capset %" B_PRIu32 ", version %" B_PRIu32
++			", %" B_PRIu32 " bytes\n", capset.id, capset.max_version,
++			capset.max_size);
++	}
++}
++
++
++static status_t
++virtio_gpu_3d_simple_cmd(virtio_gpu_driver_info* info, void* cmd, size_t size,
++	const physical_entry* payload = NULL, uint32 payloadCount = 1)
++{
++	struct virtio_gpu_ctrl_hdr response = {};
++	status_t status = virtio_gpu_send_cmd(info, cmd, size, &response,
++		sizeof(response), payload, payloadCount);
++	if (status != B_OK)
++		return status;
++	if (response.type != VIRTIO_GPU_RESP_OK_NODATA) {
++		TRACE("virgl: command %#" B_PRIx32 " failed: %#" B_PRIx32 "\n",
++			((virtio_gpu_ctrl_hdr*)cmd)->type, response.type);
++		return response.type == VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY
++			? B_NO_MEMORY : B_BAD_VALUE;
++	}
++	return B_OK;
++}
++
++
++static virtio_gpu_3d_resource*
++virtio_gpu_3d_find(virtio_gpu_handle* handle, uint32 id)
++{
++	for (virtio_gpu_3d_resource* resource = handle->resources; resource != NULL;
++			resource = resource->next) {
++		if (resource->id == id)
++			return resource;
++	}
++	return NULL;
++}
++
++
++/*!	Gives up \a resource on the host and its backing. Called with the
++	commandLock held.
++*/
++static void
++virtio_gpu_3d_release(virtio_gpu_driver_info* info, virtio_gpu_handle* handle,
++	virtio_gpu_3d_resource* resource)
++{
++	if (handle->contextId != 0) {
++		struct virtio_gpu_ctx_resource detach = {};
++		detach.hdr.type = VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE;
++		detach.hdr.ctx_id = handle->contextId;
++		detach.resource_id = resource->id;
++		virtio_gpu_3d_simple_cmd(info, &detach, sizeof(detach));
++	}
++	bool detached = true;
++	if (resource->area >= 0)
++		detached = virtio_gpu_detach_backing(info, resource->id) == B_OK;
++	bool unreferenced = virtio_gpu_unref(info, resource->id) == B_OK;
++	if (resource->area >= 0) {
++		if (detached || unreferenced)
++			delete_area(resource->area);
++		else {
++			ERROR("virgl: could not release the backing of resource %" B_PRIu32
++				"\n", resource->id);
++		}
++	}
++	free(resource);
++}
++
++
++/*!	All of a 3D handle's resources, and its context. Called when it is freed.
++*/
++static void
++virtio_gpu_3d_free_handle(virtio_gpu_handle* handle)
++{
++	virtio_gpu_driver_info* info = handle->info;
++	MutexLocker commandLocker(&info->commandLock);
++	while (handle->resources != NULL) {
++		virtio_gpu_3d_resource* resource = handle->resources;
++		handle->resources = resource->next;
++		virtio_gpu_3d_release(info, handle, resource);
++	}
++	handle->resourceCount = 0;
++	if (handle->contextId != 0) {
++		struct virtio_gpu_ctx_destroy destroy = {};
++		destroy.hdr.type = VIRTIO_GPU_CMD_CTX_DESTROY;
++		destroy.hdr.ctx_id = handle->contextId;
++		virtio_gpu_3d_simple_cmd(info, &destroy, sizeof(destroy));
++		handle->contextId = 0;
++	}
++}
++
++
++static status_t
++virtio_gpu_3d_ioctl(virtio_gpu_handle* handle, uint32 op, void* buffer,
++	size_t length)
++{
++	virtio_gpu_driver_info* info = handle->info;
++
++	switch (op) {
++		case VIRTIO_GPU_3D_GET_INFO:
++		{
++			virtio_gpu_3d_info result = {};
++			result.abi_version = VIRTIO_GPU_3D_ABI_VERSION;
++			result.capset_count = info->capsetCount;
++			memcpy(result.capsets, info->capsets, sizeof(result.capsets));
++			result.max_submit_size = kMaxSubmitSize;
++			result.max_resource_size = kMaxResourceSize;
++			if (length < sizeof(result))
++				return B_BAD_VALUE;
++			return user_memcpy(buffer, &result, sizeof(result));
++		}
++
++		case VIRTIO_GPU_3D_GET_CAPSET:
++		{
++			virtio_gpu_3d_get_capset request;
++			if (length != sizeof(request))
++				return B_BAD_VALUE;
++			if (user_memcpy(&request, buffer, sizeof(request)) != B_OK)
++				return B_BAD_ADDRESS;
++			const virtio_gpu_3d_capset* capset = NULL;
++			for (uint32 i = 0; i < info->capsetCount; i++) {
++				if (info->capsets[i].id == request.id)
++					capset = &info->capsets[i];
++			}
++			if (capset == NULL || request.version > capset->max_version)
++				return B_BAD_VALUE;
++			if (!IS_USER_ADDRESS(request.data))
++				return B_BAD_ADDRESS;
++			struct virtio_gpu_get_capset get = {};
++			get.hdr.type = VIRTIO_GPU_CMD_GET_CAPSET;
++			get.capset_id = request.id;
++			get.capset_version = request.version;
++			size_t responseSize = sizeof(virtio_gpu_ctrl_hdr) + capset->max_size;
++			if (sizeof(get) + responseSize > B_PAGE_SIZE)
++				return B_NOT_SUPPORTED;
++			uint8* response = (uint8*)malloc(responseSize);
++			if (response == NULL)
++				return B_NO_MEMORY;
++			status_t status;
++			{
++				MutexLocker commandLocker(&info->commandLock);
++				status = virtio_gpu_send_cmd(info, &get, sizeof(get), response,
++					responseSize);
++			}
++			if (status == B_OK && ((virtio_gpu_ctrl_hdr*)response)->type
++					!= VIRTIO_GPU_RESP_OK_CAPSET) {
++				status = B_ERROR;
++			}
++			if (status == B_OK) {
++				uint32 size = min_c(request.size, capset->max_size);
++				status = user_memcpy(request.data,
++					response + sizeof(virtio_gpu_ctrl_hdr), size);
++			}
++			free(response);
++			return status;
++		}
++
++		case VIRTIO_GPU_3D_CONTEXT_INIT:
++		{
++			virtio_gpu_3d_context_init request;
++			if (length != sizeof(request))
++				return B_BAD_VALUE;
++			if (user_memcpy(&request, buffer, sizeof(request)) != B_OK)
++				return B_BAD_ADDRESS;
++			if (handle->contextId != 0)
++				return B_BUSY;
++			if (request.capset_id != 0)
++				return B_NOT_SUPPORTED;		// (VIRTIO_GPU_F_CONTEXT_INIT)
++			struct virtio_gpu_ctx_create create = {};
++			create.hdr.type = VIRTIO_GPU_CMD_CTX_CREATE;
++			uint32 id = (uint32)atomic_add(&sNextContextId, 1) + 1;
++			create.hdr.ctx_id = id;
++			request.name[sizeof(request.name) - 1] = '\0';
++			create.nlen = strlcpy(create.debug_name, request.name,
++				sizeof(create.debug_name));
++			if (create.nlen >= sizeof(create.debug_name))
++				create.nlen = sizeof(create.debug_name) - 1;
++
++			MutexLocker commandLocker(&info->commandLock);
++			if (info->submitArea < 0) {
++				// the command stream's own buffer, from any pages
++				info->submitArea = create_area("virtio_gpu submit buffer",
++					&info->submitBuffer, B_ANY_KERNEL_ADDRESS, kMaxSubmitSize,
++					B_FULL_LOCK, B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
++				if (info->submitArea < 0) {
++					status_t status = info->submitArea;
++					info->submitArea = -1;
++					info->submitBuffer = NULL;
++					return status;
++				}
++			}
++			status_t status = virtio_gpu_3d_simple_cmd(info, &create,
++				sizeof(create));
++			if (status == B_OK)
++				handle->contextId = id;
++			return status;
++		}
++
++		case VIRTIO_GPU_3D_RESOURCE_CREATE:
++		{
++			virtio_gpu_3d_resource_create request;
++			if (length != sizeof(request))
++				return B_BAD_VALUE;
++			if (user_memcpy(&request, buffer, sizeof(request)) != B_OK)
++				return B_BAD_ADDRESS;
++			if (handle->contextId == 0)
++				return B_NO_INIT;
++			if (request.size > kMaxResourceSize
++				|| handle->resourceCount >= kMaxResourcesPerHandle)
++				return B_NO_MEMORY;
++
++			virtio_gpu_3d_resource* resource = (virtio_gpu_3d_resource*)calloc(1,
++				sizeof(virtio_gpu_3d_resource));
++			if (resource == NULL)
++				return B_NO_MEMORY;
++			resource->area = -1;
++			if (request.size > 0) {
++				resource->size = ROUND_TO_PAGE_SIZE((size_t)request.size);
++				resource->area = create_area("virgl resource", &resource->address,
++					B_ANY_KERNEL_ADDRESS, resource->size, B_FULL_LOCK,
++					B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_CLONEABLE_AREA);
++				if (resource->area < 0) {
++					status_t status = resource->area;
++					free(resource);
++					return status;
++				}
++			}
++
++			MutexLocker commandLocker(&info->commandLock);
++			uint32 id = ++info->nextResourceId;
++			if (id == 0)
++				id = ++info->nextResourceId;
++			resource->id = id;
++
++			struct virtio_gpu_resource_create_3d create = {};
++			create.hdr.type = VIRTIO_GPU_CMD_RESOURCE_CREATE_3D;
++			create.hdr.ctx_id = handle->contextId;
++			create.resource_id = id;
++			create.target = request.target;
++			create.format = request.format;
++			create.bind = request.bind;
++			create.width = request.width;
++			create.height = request.height;
++			create.depth = request.depth;
++			create.array_size = request.array_size;
++			create.last_level = request.last_level;
++			create.nr_samples = request.nr_samples;
++			create.flags = request.flags;
++			status_t status = virtio_gpu_3d_simple_cmd(info, &create,
++				sizeof(create));
++			if (status != B_OK) {
++				if (resource->area >= 0)
++					delete_area(resource->area);
++				free(resource);
++				return status;
++			}
++			if (resource->area >= 0) {
++				status = virtio_gpu_attach_backing(info, id, resource->address,
++					resource->size);
++			}
++			if (status == B_OK) {
++				struct virtio_gpu_ctx_resource attach = {};
++				attach.hdr.type = VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE;
++				attach.hdr.ctx_id = handle->contextId;
++				attach.resource_id = id;
++				status = virtio_gpu_3d_simple_cmd(info, &attach, sizeof(attach));
++			}
++			// (on the list from here: a failure below releases it as a whole)
++			resource->next = handle->resources;
++			handle->resources = resource;
++			handle->resourceCount++;
++			if (status == B_OK) {
++				request.resource_id = id;
++				request.area = resource->area;
++				status = user_memcpy(buffer, &request, sizeof(request));
++			}
++			if (status != B_OK) {
++				handle->resources = resource->next;
++				handle->resourceCount--;
++				virtio_gpu_3d_release(info, handle, resource);
++			}
++			return status;
++		}
++
++		case VIRTIO_GPU_3D_RESOURCE_UNREF:
++		{
++			uint32 id;
++			if (length != sizeof(id))
++				return B_BAD_VALUE;
++			if (user_memcpy(&id, buffer, sizeof(id)) != B_OK)
++				return B_BAD_ADDRESS;
++			MutexLocker commandLocker(&info->commandLock);
++			virtio_gpu_3d_resource** link = &handle->resources;
++			while (*link != NULL && (*link)->id != id)
++				link = &(*link)->next;
++			if (*link == NULL)
++				return B_BAD_VALUE;
++			virtio_gpu_3d_resource* resource = *link;
++			*link = resource->next;
++			handle->resourceCount--;
++			virtio_gpu_3d_release(info, handle, resource);
++			return B_OK;
++		}
++
++		case VIRTIO_GPU_3D_TRANSFER_TO_HOST:
++		case VIRTIO_GPU_3D_TRANSFER_FROM_HOST:
++		{
++			virtio_gpu_3d_transfer request;
++			if (length != sizeof(request))
++				return B_BAD_VALUE;
++			if (user_memcpy(&request, buffer, sizeof(request)) != B_OK)
++				return B_BAD_ADDRESS;
++			MutexLocker commandLocker(&info->commandLock);
++			virtio_gpu_3d_resource* resource = virtio_gpu_3d_find(handle,
++				request.resource_id);
++			if (resource == NULL || handle->contextId == 0)
++				return B_BAD_VALUE;
++			if (resource->area < 0 || request.offset >= resource->size)
++				return B_BAD_VALUE;
++			struct virtio_gpu_transfer_host_3d transfer = {};
++			transfer.hdr.type = op == VIRTIO_GPU_3D_TRANSFER_TO_HOST
++				? VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D
++				: VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D;
++			transfer.hdr.ctx_id = handle->contextId;
++			transfer.box.x = request.x;
++			transfer.box.y = request.y;
++			transfer.box.z = request.z;
++			transfer.box.w = request.w;
++			transfer.box.h = request.h;
++			transfer.box.d = request.d;
++			transfer.offset = request.offset;
++			transfer.resource_id = request.resource_id;
++			transfer.level = request.level;
++			transfer.stride = request.stride;
++			transfer.layer_stride = request.layer_stride;
++			return virtio_gpu_3d_simple_cmd(info, &transfer, sizeof(transfer));
++		}
++
++		case VIRTIO_GPU_3D_SUBMIT:
++		{
++			virtio_gpu_3d_submit request;
++			if (length != sizeof(request))
++				return B_BAD_VALUE;
++			if (user_memcpy(&request, buffer, sizeof(request)) != B_OK)
++				return B_BAD_ADDRESS;
++			if (handle->contextId == 0)
++				return B_NO_INIT;
++			if (request.size == 0 || request.size > kMaxSubmitSize
++				|| (request.size & 3) != 0)
++				return B_BAD_VALUE;
++			if (!IS_USER_ADDRESS(request.commands))
++				return B_BAD_ADDRESS;
++
++			MutexLocker commandLocker(&info->commandLock);
++			if (info->submitBuffer == NULL)
++				return B_NO_INIT;
++			if (user_memcpy(info->submitBuffer, request.commands, request.size)
++					!= B_OK)
++				return B_BAD_ADDRESS;
++			physical_entry payload[kMaxPayloadEntries];
++			uint32 payloadCount = kMaxPayloadEntries;
++			status_t status = get_memory_map_etc(B_SYSTEM_TEAM,
++				info->submitBuffer, request.size, payload, &payloadCount);
++			if (status != B_OK)
++				return status;
++			struct virtio_gpu_cmd_submit submit = {};
++			submit.hdr.type = VIRTIO_GPU_CMD_SUBMIT_3D;
++			submit.hdr.ctx_id = handle->contextId;
++			submit.size = request.size;
++			return virtio_gpu_3d_simple_cmd(info, &submit, sizeof(submit),
++				payload, payloadCount);
++		}
++
++		case VIRTIO_GPU_3D_WAIT:
++			return B_OK;
++	}
++
++	return B_DEV_INVALID_IOCTL;
++}
++
++
+ //	#pragma mark - device module API
+ 
+ 
+@@ -704,13 +1161,19 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+ 	CALLED();
+ 	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
+ 
++	// (the device manager's lock keeps the paths' inits apart)
++	if (info->deviceInitCount++ > 0) {
++		*_cookie = info;
++		return B_OK;
++	}
++
+ 	device_node* parent = sDeviceManager->get_parent_node(info->node);
+ 	sDeviceManager->get_driver(parent, (driver_module_info**)&info->virtio,
+ 		(void**)&info->virtio_device);
+ 	sDeviceManager->put_node(parent);
+ 
+-	info->virtio->negotiate_features(info->virtio_device, VIRTIO_GPU_F_EDID,
+-		 &info->features, &get_feature_name);
++	info->virtio->negotiate_features(info->virtio_device,
++		VIRTIO_GPU_F_EDID | VIRTIO_GPU_F_VIRGL, &info->features, &get_feature_name);
+ 
+ 	// TODO read config
+ 
+@@ -720,6 +1183,7 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+ 		virtioQueues, NULL);
+ 	if (status != B_OK) {
+ 		ERROR("queue allocation failed (%s)\n", strerror(status));
++		info->deviceInitCount--;
+ 		return status;
+ 	}
+ 
+@@ -766,6 +1230,9 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+ 		goto err5;
+ 	}
+ 
++	if ((info->features & VIRTIO_GPU_F_VIRGL) != 0)
++		virtio_gpu_3d_init(info);
++
+ 	*_cookie = info;
+ 	return B_OK;
+ 
+@@ -781,6 +1248,7 @@ err2:
+ 	info->commandArea = -1;
+ err1:
+ 	info->virtio->free_queues(info->virtio_device);
++	info->deviceInitCount--;
+ 	return status;
+ }
+ 
+@@ -791,8 +1259,18 @@ virtio_gpu_uninit_device(void* _cookie)
+ 	CALLED();
+ 	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
+ 
++	if (--info->deviceInitCount > 0)
++		return;
++
+ 	info->virtio->free_interrupts(info->virtio_device);
+ 
++	if (info->submitArea >= 0) {
++		delete_area(info->submitArea);
++		info->submitArea = -1;
++		info->submitBuffer = NULL;
++	}
++	info->capsetCount = 0;
++
+ 	delete_sem(info->commandDone);
+ 	info->commandDone = -1;
+ 	mutex_destroy(&info->commandLock);
+@@ -934,11 +1412,29 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
+ 	CALLED();
+ 	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
+ 
+-	virtio_gpu_handle* handle = (virtio_gpu_handle*)malloc(
++	const bool is3d = strncmp(path, "misc/virgl/", 11) == 0;
++	const bool virgl = (info->features & VIRTIO_GPU_F_VIRGL) != 0;
++	if (is3d && !virgl)
++		return B_NOT_SUPPORTED;
++	if (!is3d && virgl && atomic_get(&sDeviceCount) > 1) {
++		// the 3D device next to a 2D one: the screen is that one's (a
++		// virgl device's scanout reaches the host as a GL texture, which
++		// the host's screenshots cannot see); app_server goes on to it
++		ERROR("open: device %s is for 3D; the screen is another one's\n",
++			info->deviceName);
++		return B_BUSY;
++	}
++
++	virtio_gpu_handle* handle = (virtio_gpu_handle*)calloc(1,
+ 		sizeof(virtio_gpu_handle));
+ 	if (handle == NULL)
+ 		return B_NO_MEMORY;
+ 	handle->info = info;
++	handle->is3d = is3d;
++	if (is3d) {
++		*_cookie = handle;
++		return B_OK;
++	}
+ 
+ 	// app_server opens the device once; accelerant clones (BWindowScreen)
+ 	// open it again and must share the display, not set up a new one
+@@ -975,6 +1471,12 @@ virtio_gpu_free(void* cookie)
+ 	virtio_gpu_handle* handle = (virtio_gpu_handle*)cookie;
+ 	virtio_gpu_driver_info* info = handle->info;
+ 
++	if (handle->is3d) {
++		virtio_gpu_3d_free_handle(handle);
++		free(handle);
++		return B_OK;
++	}
++
+ 	MutexLocker openLocker(&info->openLock);
+ 	// app_server gone: the whole screen again, as nothing says what changes
+ 	if (info->damageOwner == handle) {
+@@ -1026,6 +1528,9 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+ 
+ 	// TRACE("ioctl(op = %lx)\n", op);
+ 
++	if (handle->is3d)
++		return virtio_gpu_3d_ioctl(handle, op, buffer, length);
++
+ 	switch (op) {
+ 		case B_GET_ACCELERANT_SIGNATURE:
+ 			dprintf(DEVICE_NAME ": acc: %s\n", ACCELERANT_NAME);
+@@ -1209,7 +1714,9 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
+ 	info->commandDone = -1;
+ 	info->updateThread = -1;
+ 	info->damageSem = -1;
++	info->submitArea = -1;
+ 	mutex_init(&info->openLock, "virtio_gpu open lock");
++	atomic_add(&sDeviceCount, 1);
+ 
+ 	info->node = node;
+ 
+@@ -1223,6 +1730,7 @@ virtio_gpu_uninit_driver(void* _cookie)
+ {
+ 	CALLED();
+ 	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
++	atomic_add(&sDeviceCount, -1);
+ 	mutex_destroy(&info->openLock);
+ 	free(info);
+ }
+@@ -1247,9 +1755,19 @@ virtio_gpu_register_child_devices(void* _cookie)
+ 	if (status != B_OK) {
+ 		sDeviceManager->free_id(VIRTIO_GPU_DEVICE_ID_GENERATOR, id);
+ 		info->deviceName[0] = '\0';
++		return status;
+ 	}
+ 
+-	return status;
++	// for 3D clients (virtio_gpu_3d.h); whether the host offers virgl is
++	// known only once the device is up: opening it fails when it does not
++	char path[64];
++	snprintf(path, sizeof(path), "misc/virgl/%" B_PRId32, id);
++	if (sDeviceManager->publish_device(info->node, path,
++			VIRTIO_GPU_DEVICE_MODULE_NAME) != B_OK) {
++		ERROR("could not publish %s\n", path);
++	}
++
++	return B_OK;
+ }
+ 
+ 
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index f09e45d2..9b7aeef9 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -5,6 +5,7 @@ HAIKU_MULTIPLE_LOCALIZED_TARGETS on $(SUBDIR) = 1 ;
+ AddSubDirSupportedPlatforms libbe_test ;
+ 
+ UsePrivateHeaders app interface libroot shared storage support tracker usb ;
++UsePrivateHeaders [ FDirName graphics virtio ] ;
+ UsePrivateSystemHeaders ;
+ SubDirHdrs $(HAIKU_TOP) src add-ons kernel file_cache ;
+ UseBuildFeatureHeaders ncurses ;
+@@ -55,6 +56,7 @@ StdBinCommands
+ 	rescan.c
+ 	system_time.cpp
+ 	unchop.c
++	virgl_probe.cpp
+ 	vmstat.cpp
+ 	: : $(haiku-utils_rsrc) ;
+ 
+diff --git a/src/bin/virgl_probe.cpp b/src/bin/virgl_probe.cpp
+new file mode 100644
+index 00000000..7069a217
+--- /dev/null
++++ b/src/bin/virgl_probe.cpp
+@@ -0,0 +1,205 @@
++/*
++ * Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
++ */
++
++
++/*!	Checks the 3D half of virtio_gpu (virgl, virtio_gpu_3d.h) end to end:
++	finds a device that offers it, prints the host's capability sets, makes
++	a 3D context and a 64x64 render target, has the host clear it to a known
++	colour with a hand-encoded virgl command stream, reads it back and
++	checks the pixels.
++
++	virgl_probe        exit 0: the colour came back; 1: something failed;
++	                   2: no device offers 3D (not an error in itself)
++*/
++
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <OS.h>
++
++#include <virtio_gpu_3d.h>
++
++
++// virglrenderer's protocol (src/virgl_protocol.h, virgl_hw.h, p_defines.h)
++enum {
++	VIRGL_CCMD_CREATE_OBJECT = 1,
++	VIRGL_CCMD_SET_FRAMEBUFFER_STATE = 5,
++	VIRGL_CCMD_CLEAR = 7,
++	VIRGL_OBJECT_SURFACE = 8,
++	VIRGL_FORMAT_B8G8R8A8_UNORM = 1,
++	VIRGL_BIND_RENDER_TARGET = 1 << 1,
++	PIPE_TEXTURE_2D = 2,
++	PIPE_CLEAR_COLOR0 = 1 << 2,
++};
++#define VIRGL_CMD0(cmd, obj, len) ((cmd) | ((obj) << 8) | ((len) << 16))
++
++static const uint32 kSize = 64;
++
++
++static uint32
++float_bits(float value)
++{
++	uint32 bits;
++	memcpy(&bits, &value, sizeof(bits));
++	return bits;
++}
++
++
++static int
++open_3d_device(char* path, size_t pathSize)
++{
++	DIR* dir = opendir(VIRTIO_GPU_3D_DEVICE_DIR);
++	if (dir == NULL)
++		return -1;
++	int fd = -1;
++	while (struct dirent* entry = readdir(dir)) {
++		if (entry->d_name[0] == '.')
++			continue;
++		snprintf(path, pathSize, "%s/%s", VIRTIO_GPU_3D_DEVICE_DIR,
++			entry->d_name);
++		fd = open(path, O_RDWR | O_CLOEXEC);
++		if (fd >= 0)
++			break;
++	}
++	closedir(dir);
++	return fd;
++}
++
++
++int
++main(int argc, char** argv)
++{
++	char path[256];
++	int fd = open_3d_device(path, sizeof(path));
++	if (fd < 0) {
++		printf("no 3D: no device at %s offers virgl\n", VIRTIO_GPU_3D_DEVICE_DIR);
++		return 2;
++	}
++	printf("device: %s\n", path);
++
++	virtio_gpu_3d_info info;
++	if (ioctl(fd, VIRTIO_GPU_3D_GET_INFO, &info, sizeof(info)) != 0) {
++		printf("FAIL  GET_INFO: %s\n", strerror(errno));
++		return 1;
++	}
++	printf("abi %u, %u capsets, submit up to %u bytes\n", info.abi_version,
++		info.capset_count, info.max_submit_size);
++	for (uint32 i = 0; i < info.capset_count; i++) {
++		const virtio_gpu_3d_capset& capset = info.capsets[i];
++		printf("  capset %u: version %u, %u bytes", capset.id,
++			capset.max_version, capset.max_size);
++		uint32 header[4] = {};
++		virtio_gpu_3d_get_capset get = {};
++		get.id = capset.id;
++		get.version = capset.max_version;
++		get.size = sizeof(header);
++		get.data = header;
++		if (ioctl(fd, VIRTIO_GPU_3D_GET_CAPSET, &get, sizeof(get)) == 0)
++			printf(" (max_version %u)\n", header[0]);
++		else
++			printf(" (GET_CAPSET: %s)\n", strerror(errno));
++	}
++	if (info.capset_count == 0) {
++		printf("FAIL  the host has no capsets\n");
++		return 1;
++	}
++
++	virtio_gpu_3d_context_init init = {};
++	strlcpy(init.name, "virgl_probe", sizeof(init.name));
++	if (ioctl(fd, VIRTIO_GPU_3D_CONTEXT_INIT, &init, sizeof(init)) != 0) {
++		printf("FAIL  CONTEXT_INIT: %s\n", strerror(errno));
++		return 1;
++	}
++
++	virtio_gpu_3d_resource_create create = {};
++	create.target = PIPE_TEXTURE_2D;
++	create.format = VIRGL_FORMAT_B8G8R8A8_UNORM;
++	create.bind = VIRGL_BIND_RENDER_TARGET;
++	create.width = kSize;
++	create.height = kSize;
++	create.depth = 1;
++	create.array_size = 1;
++	create.size = kSize * kSize * 4;
++	if (ioctl(fd, VIRTIO_GPU_3D_RESOURCE_CREATE, &create, sizeof(create)) != 0) {
++		printf("FAIL  RESOURCE_CREATE: %s\n", strerror(errno));
++		return 1;
++	}
++	uint8* pixels;
++	area_id area = clone_area("virgl_probe pixels", (void**)&pixels,
++		B_ANY_ADDRESS, B_READ_AREA | B_WRITE_AREA, create.area);
++	if (area < 0) {
++		printf("FAIL  clone_area: %s\n", strerror(area));
++		return 1;
++	}
++	memset(pixels, 0x55, kSize * kSize * 4);
++	printf("resource %u, backing area %d\n", create.resource_id,
++		(int)create.area);
++
++	// surface 1 on the resource, the framebuffer, a clear to (0.25, 0.5,
++	// 0.75, 1)
++	const uint32 surface = 1;
++	uint32 commands[] = {
++		VIRGL_CMD0(VIRGL_CCMD_CREATE_OBJECT, VIRGL_OBJECT_SURFACE, 5),
++			surface, create.resource_id, VIRGL_FORMAT_B8G8R8A8_UNORM, 0, 0,
++		VIRGL_CMD0(VIRGL_CCMD_SET_FRAMEBUFFER_STATE, 0, 3),
++			1, 0, surface,
++		VIRGL_CMD0(VIRGL_CCMD_CLEAR, 0, 8),
++			PIPE_CLEAR_COLOR0, float_bits(0.25f), float_bits(0.5f),
++			float_bits(0.75f), float_bits(1.0f), 0, 0, 0,
++	};
++	virtio_gpu_3d_submit submit = {};
++	submit.commands = commands;
++	submit.size = sizeof(commands);
++	if (ioctl(fd, VIRTIO_GPU_3D_SUBMIT, &submit, sizeof(submit)) != 0) {
++		printf("FAIL  SUBMIT: %s\n", strerror(errno));
++		return 1;
++	}
++
++	virtio_gpu_3d_transfer transfer = {};
++	transfer.resource_id = create.resource_id;
++	transfer.stride = kSize * 4;
++	transfer.w = kSize;
++	transfer.h = kSize;
++	transfer.d = 1;
++	if (ioctl(fd, VIRTIO_GPU_3D_TRANSFER_FROM_HOST, &transfer,
++			sizeof(transfer)) != 0) {
++		printf("FAIL  TRANSFER_FROM_HOST: %s\n", strerror(errno));
++		return 1;
++	}
++	uint32 id = create.resource_id;
++	ioctl(fd, VIRTIO_GPU_3D_WAIT, &id, sizeof(id));
++
++	// B8G8R8A8: blue, green, red, alpha
++	int wrong = 0;
++	for (uint32 i = 0; i < kSize * kSize; i++) {
++		const uint8* p = pixels + i * 4;
++		if (abs(p[0] - 191) > 2 || abs(p[1] - 128) > 2 || abs(p[2] - 64) > 2
++				|| p[3] != 255) {
++			if (wrong++ == 0) {
++				printf("pixel %u is b=%u g=%u r=%u a=%u\n", i, p[0], p[1], p[2],
++					p[3]);
++			}
++		}
++	}
++	const uint8* p = pixels;
++	printf("first pixel: b=%u g=%u r=%u a=%u\n", p[0], p[1], p[2], p[3]);
++	if (wrong != 0) {
++		printf("FAIL  %d of %u pixels are not the colour cleared to\n", wrong,
++			kSize * kSize);
++		return 1;
++	}
++
++	if (ioctl(fd, VIRTIO_GPU_3D_RESOURCE_UNREF, &id, sizeof(id)) != 0)
++		printf("RESOURCE_UNREF: %s\n", strerror(errno));
++	delete_area(area);
++	close(fd);
++	printf("ok    the host cleared a render target and it came back\n");
++	return 0;
++}

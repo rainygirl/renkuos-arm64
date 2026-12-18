@@ -319,6 +319,21 @@ PY
 	else
 		fail "virgl: the screen looks blank ($colours)"
 	fi
+	# the guest's half (arm64-patch 0113): a clear on the host, read back
+	rc=0
+	out="$(guest 'virgl_probe 2>&1; echo "exit $?"' 2>&1)" || rc=$?
+	echo "$out" | sed 's/^/      /'
+	case "$(echo "$out" | sed -n 's/^exit //p' | tail -1)" in
+		0)   pass "virgl: virgl_probe -- the host cleared a render target and it came back" ;;
+		127) note "virgl: no virgl_probe in this image (before arm64-patch 0113)" ;;
+		*)   fail "virgl: virgl_probe failed (ssh $rc)"
+		     guest 'grep -h -i -E "virtio_gpu|virgl" /var/log/syslog* 2>/dev/null | tail -20' 2>&1 | sed 's/^/      /' || true ;;
+	esac
+	# E2E_VIRGL_ONLY=1: only that, then the launcher shuts the guest down
+	if [ "${E2E_VIRGL_ONLY:-0}" = 1 ]; then
+		COMPLETED=1
+		exit 0
+	fi
 fi
 dark_mode() { [ "$(guest 'screenmode --dark-mode' 2>/dev/null)" = on ]; }
 wait_for 60 dark_mode && pass "RenkuOS turned dark with the Mac (0090, 0094)" \
