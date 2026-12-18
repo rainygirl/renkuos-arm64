@@ -1,4 +1,4 @@
-From e7a389d5fb22ed13a50708532860f9caec10621d Mon Sep 17 00:00:00 2001
+From 1f396ec4a9433b5ea3ba7c7bd1b5b2a963927ca5 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -26,7 +26,8 @@ LIBGL_ALWAYS_SOFTWARE is set).
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
- 9 files changed, 1052 insertions(+), 7 deletions(-)
+ src/util/libsync.h                            |   4 +
+ 10 files changed, 1056 insertions(+), 7 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -1179,6 +1180,21 @@ index 0000000..9ffbda1
 +
 +
 +#endif	/* VIRTIO_GPU_3D_H */
+diff --git a/src/util/libsync.h b/src/util/libsync.h
+index 0cb895a..a4d7915 100644
+--- a/src/util/libsync.h
++++ b/src/util/libsync.h
+@@ -93,6 +93,10 @@ struct sync_file_info {
+ 	uint64_t	sync_fence_info;
+ };
+ 
++#ifndef _IOWR
++/* (Haiku: no Linux ioctl numbers, and no sync files to use them on) */
++#define _IOWR(type, nr, size)	(((type) << 8) | (nr))
++#endif
+ #define SYNC_IOC_MAGIC		'>'
+ #define SYNC_IOC_MERGE		_IOWR(SYNC_IOC_MAGIC, 3, struct sync_merge_data)
+ #define SYNC_IOC_FILE_INFO	_IOWR(SYNC_IOC_MAGIC, 4, struct sync_file_info)
 -- 
 2.54.0 (Apple Git-157)
 
