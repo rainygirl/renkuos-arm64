@@ -32,10 +32,10 @@ whole screen.
 ---
 diff --git a/headers/private/interface/PrimaryScreen.h b/headers/private/interface/PrimaryScreen.h
 new file mode 100644
-index 00000000..b11545c1
+index 00000000..9d3b66c9
 --- /dev/null
 +++ b/headers/private/interface/PrimaryScreen.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -46,6 +46,7 @@ index 00000000..b11545c1
 +
 +#include <FindDirectory.h>
 +#include <Rect.h>
++#include <StorageDefs.h>
 +
 +#include <stdio.h>
 +
