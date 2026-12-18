@@ -1,0 +1,284 @@
+From: RENKU arm64
+Subject: [PATCH] Haiku virgl: unfenced commands, fences where Mesa waits, and
+ RENKU_VIRGL_STATS
+
+The winsys asks the kernel for unfenced transfers and command streams
+(VIRTIO_GPU_3D_SET_UNFENCED, RenkuOS arm64-patch 0114): each ioctl returns
+once the host has run its command -- the backing read or written -- not
+once the host's GPU is idle, which every command stream waited for
+before. A fence now waits (VIRTIO_GPU_3D_WAIT) where Mesa waits for one:
+glFinish, glClientWaitSync and the like. RENKU_VIRGL_FENCED=1 fences
+every command as before; a kernel without the ioctl leaves it fenced.
+
+RENKU_VIRGL_STATS=1 prints, every two seconds, the frames shown and what
+each took a frame: submits, transfers both ways, resources made and
+released, fence waits, the front buffer's copy into the BBitmap and its
+drawing in the view, and the rest (Mesa and the program itself).
+---
+diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
+index 838cb52..5d97303 100644
+--- a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
++++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
+@@ -27,8 +27,14 @@
+  * backing shared with the host, transfers carry an offset into it, the
+  * front buffer is shown through a sw_winsys display target), with
+  * virtio_gpu's 3D ioctls (virtio_gpu_3d.h) where vtest has its socket.
+- * Every ioctl returns once the host has done the command, so nothing is
+- * ever busy and a fence is only a marker.
++ * Every ioctl returns once the host has run the command, so nothing is
++ * ever busy. Unfenced (VIRTIO_GPU_3D_SET_UNFENCED, unless
++ * RENKU_VIRGL_FENCED=1), the host's GPU may still be drawing then: a fence
++ * waits for it (VIRTIO_GPU_3D_WAIT) where Mesa waits, glFinish and the
++ * like, and nowhere else.
++ *
++ * RENKU_VIRGL_STATS=1: every two seconds, on stderr, the frames shown and
++ * where their time went.
+  */
+ 
+ #include <dirent.h>
+@@ -70,8 +76,47 @@ trace_on(void)
+    return sTrace;
+ }
+ 
++/* what RENKU_VIRGL_STATS counts */
++enum {
++   STAT_SUBMIT,
++   STAT_PUT,
++   STAT_GET,
++   STAT_CREATE,
++   STAT_UNREF,
++   STAT_WAIT,
++   STAT_COPY,        /* the front buffer into the display target */
++   STAT_DISPLAY,     /* the display target to the view */
++   STAT_COUNT
++};
++
++static const char *const sStatNames[STAT_COUNT] = {
++   "submit", "to host", "from host", "create", "unref", "wait",
++   "copy to bitmap", "to the view"
++};
++
++struct virgl_haiku_stat {
++   uint32_t count;
++   bigtime_t time;
++   uint64_t bytes;
++};
++
++static int sStats = -1;
++static int
++stats_on(void)
++{
++   if (sStats < 0) {
++      const char *value = getenv("RENKU_VIRGL_STATS");
++      sStats = value != NULL && strcmp(value, "0") != 0;
++   }
++   return sStats;
++}
++
+ struct virgl_haiku_winsys {
+    struct virgl_winsys base;
++   int unfenced;
++   struct virgl_haiku_stat stats[STAT_COUNT];
++   uint32_t frames;
++   bigtime_t stats_start;
+    struct sw_winsys *sws;
+    int fd;
+    virtio_gpu_3d_info info;
+@@ -124,6 +169,60 @@ virgl_haiku_cmd_buf(struct virgl_cmd_buf *cbuf)
+    return (struct virgl_haiku_cmd_buf *)cbuf;
+ }
+ 
++static inline bigtime_t
++stat_begin(void)
++{
++   return stats_on() ? system_time() : 0;
++}
++
++static inline void
++stat_end(struct virgl_haiku_winsys *hws, int which, bigtime_t start,
++         uint64_t bytes)
++{
++   if (!stats_on())
++      return;
++   hws->stats[which].count++;
++   hws->stats[which].time += system_time() - start;
++   hws->stats[which].bytes += bytes;
++}
++
++/* a frame shown: every two seconds, what the frames since took */
++static void
++stats_frame(struct virgl_haiku_winsys *hws)
++{
++   if (!stats_on())
++      return;
++   bigtime_t now = system_time();
++   if (hws->frames++ == 0) {
++      hws->stats_start = now;
++      memset(hws->stats, 0, sizeof(hws->stats));
++      return;
++   }
++   bigtime_t elapsed = now - hws->stats_start;
++   if (elapsed < 2000000)
++      return;
++   uint32_t frames = hws->frames - 1;
++   double per = 1.0 / frames;
++   bigtime_t counted = 0;
++   fprintf(stderr, "virgl stats: %u frames, %.2f ms a frame (%.1f fps), %s\n",
++           frames, elapsed / 1000.0 * per, frames * 1000000.0 / elapsed,
++           hws->unfenced ? "unfenced" : "fenced");
++   for (int i = 0; i < STAT_COUNT; i++) {
++      const struct virgl_haiku_stat *stat = &hws->stats[i];
++      counted += stat->time;
++      if (stat->count == 0)
++         continue;
++      fprintf(stderr, "virgl stats:   %-14s %6.2f a frame, %6.3f ms a frame,"
++              " %7.1f KB a frame\n", sStatNames[i], stat->count * per,
++              stat->time / 1000.0 * per, stat->bytes / 1024.0 * per);
++   }
++   fprintf(stderr, "virgl stats:   %-14s %6s        %6.3f ms a frame\n",
++           "the rest", "", (elapsed - counted) / 1000.0 * per);
++   hws->frames = 1;
++   hws->stats_start = now;
++   memset(hws->stats, 0, sizeof(hws->stats));
++}
++
+ #define cache_entry_container_res(ptr) \
+     (struct virgl_hw_res*)((char*)ptr - offsetof(struct virgl_hw_res, cache_entry))
+ 
+@@ -215,7 +314,11 @@ haiku_transfer(struct virgl_haiku_winsys *hws, uint32_t op,
+    transfer.h = box->height;
+    transfer.d = box->depth;
+    transfer.offset = offset;
++   bigtime_t start = stat_begin();
+    int ret = ioctl(hws->fd, op, &transfer, sizeof(transfer)) != 0 ? -errno : 0;
++   stat_end(hws, op == VIRTIO_GPU_3D_TRANSFER_TO_HOST ? STAT_PUT : STAT_GET,
++            start, (uint64_t)util_format_get_stride(res->format, box->width)
++               * box->height * box->depth);
+    if (trace_on()) {
+       const uint8_t *p = res->ptr != NULL ? (const uint8_t *)res->ptr + offset : NULL;
+       fprintf(stderr, "virgl: transfer %s res %u level %u box %d,%d,%d %dx%dx%d "
+@@ -259,11 +362,13 @@ virgl_haiku_transfer_get_internal(struct virgl_winsys *vws,
+          return -1;
+       /* the display target is aligned to 64 bytes, the backing is not */
+       uint32_t shm_stride = util_format_get_stride(res->format, res->width);
++      bigtime_t start = stat_begin();
+       void *dt_map = hws->sws->displaytarget_map(hws->sws, res->dt, 0);
+       util_copy_rect(dt_map, res->format, res->stride, box->x, box->y,
+                      box->width, box->height, res->ptr, shm_stride, box->x,
+                      box->y);
+       hws->sws->displaytarget_unmap(hws->sws, res->dt);
++      stat_end(hws, STAT_COPY, start, (uint64_t)shm_stride * box->height);
+    }
+    return 0;
+ }
+@@ -284,7 +389,9 @@ virgl_hw_res_destroy(struct virgl_haiku_winsys *hws, struct virgl_hw_res *res)
+ {
+    if (res->res_handle != 0) {
+       uint32_t id = res->res_handle;
++      bigtime_t start = stat_begin();
+       ioctl(hws->fd, VIRTIO_GPU_3D_RESOURCE_UNREF, &id, sizeof(id));
++      stat_end(hws, STAT_UNREF, start, 0);
+    }
+    if (res->dt)
+       hws->sws->displaytarget_destroy(hws->sws, res->dt);
+@@ -369,8 +476,11 @@ virgl_haiku_winsys_resource_create(struct virgl_winsys *vws,
+    create.last_level = last_level;
+    create.nr_samples = nr_samples;
+    create.size = size;
+-   if (ioctl(hws->fd, VIRTIO_GPU_3D_RESOURCE_CREATE, &create,
+-             sizeof(create)) != 0) {
++   bigtime_t start = stat_begin();
++   int created = ioctl(hws->fd, VIRTIO_GPU_3D_RESOURCE_CREATE, &create,
++                       sizeof(create));
++   stat_end(hws, STAT_CREATE, start, size);
++   if (created != 0) {
+       fprintf(stderr, "virgl: resource create failed: %s\n", strerror(errno));
+       if (res->dt)
+          hws->sws->displaytarget_destroy(hws->sws, res->dt);
+@@ -609,11 +719,13 @@ virgl_haiku_winsys_submit_cmd(struct virgl_winsys *vws,
+    submit.size = cbuf->base.cdw * 4;
+    if (trace_on())
+       fprintf(stderr, "virgl: submit %u bytes\n", submit.size);
++   bigtime_t start = stat_begin();
+    if (ioctl(hws->fd, VIRTIO_GPU_3D_SUBMIT, &submit, sizeof(submit)) != 0) {
+       ret = -errno;
+       fprintf(stderr, "virgl: submit of %u bytes failed: %s\n", submit.size,
+               strerror(errno));
+    }
++   stat_end(hws, STAT_SUBMIT, start, submit.size);
+    if (fence && ret == 0)
+       *fence = virgl_haiku_fence_create(vws);
+ 
+@@ -688,7 +800,17 @@ static bool
+ virgl_haiku_fence_wait(struct virgl_winsys *vws, struct pipe_fence_handle *fence,
+                        uint64_t timeout)
+ {
+-   return TRUE;
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   if (!hws->unfenced)
++      return TRUE;
++   /* one wait for all: the host's GPU done with every command so far,
++    * this fence's too (also when only asked whether it is: an answer of
++    * not yet would have a caller ask again and again) */
++   bigtime_t start = stat_begin();
++   uint32_t id = 0;
++   int ret = ioctl(hws->fd, VIRTIO_GPU_3D_WAIT, &id, sizeof(id));
++   stat_end(hws, STAT_WAIT, start, 0);
++   return ret == 0;
+ }
+ 
+ static void
+@@ -732,8 +854,11 @@ virgl_haiku_flush_frontbuffer(struct virgl_winsys *vws,
+                                      util_format_get_stride(res->format, res->width),
+                                      0, offset, level, true);
+ 
++   bigtime_t start = stat_begin();
+    hws->sws->displaytarget_display(hws->sws, res->dt, winsys_drawable_handle,
+                                    sub_box);
++   stat_end(hws, STAT_DISPLAY, start, 0);
++   stats_frame(hws);
+ }
+ 
+ static void
+@@ -786,6 +911,14 @@ virgl_haiku_winsys_wrap(struct sw_winsys *sws)
+    }
+    hws->sws = sws;
+ 
++   /* unfenced, unless asked not to or the kernel does not know how */
++   const char *fenced = getenv("RENKU_VIRGL_FENCED");
++   if (fenced == NULL || strcmp(fenced, "0") == 0) {
++      uint32_t on = 1;
++      hws->unfenced = ioctl(hws->fd, VIRTIO_GPU_3D_SET_UNFENCED, &on,
++                            sizeof(on)) == 0;
++   }
++
+    virgl_resource_cache_init(&hws->cache, CACHE_TIMEOUT_USEC,
+                              virgl_haiku_resource_cache_entry_is_busy,
+                              virgl_haiku_resource_cache_entry_release,
+diff --git a/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h b/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
+index 9ffbda1..3381e06 100644
+--- a/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
++++ b/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
+@@ -11,7 +11,10 @@
+ 	context of its own (VIRTIO_GPU_3D_CONTEXT_INIT) and owns the resources it
+ 	makes, which go with it when it is closed. Every command is done when its
+ 	ioctl returns: the host has finished it (it is fenced), so
+-	VIRTIO_GPU_3D_WAIT has nothing to wait for.
++	VIRTIO_GPU_3D_WAIT has nothing to wait for. After VIRTIO_GPU_3D_SET_UNFENCED
++	transfers and command streams return once the host has run them: what
++	they read and write in the backing is done, while its GPU may still be
++	drawing; VIRTIO_GPU_3D_WAIT then waits for that.
+ 
+ 	Modelled on Linux's virtgpu_drm.h, without its GEM handles: a resource
+ 	is named by its resource id, and its guest backing is an area to
+@@ -45,7 +48,9 @@ enum {
+ 	VIRTIO_GPU_3D_SUBMIT,
+ 		// virtio_gpu_3d_submit: a virgl command stream
+ 	VIRTIO_GPU_3D_WAIT,
+-		// uint32: a resource id; returns at once (see above)
++		// uint32: a resource id (unused); waits for the host's GPU (see above)
++	VIRTIO_GPU_3D_SET_UNFENCED,
++		// uint32: 1 for transfers and command streams without a fence
+ };
+ 
+ 

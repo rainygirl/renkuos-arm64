@@ -421,17 +421,26 @@ PY
 		guest "test -x $p" 2>/dev/null && { probe="$p"; break; }
 	done
 	if [ -n "$probe" ]; then
-		for mode in virgl software; do
-			env=""
+		# (virgl twice: as it is, unfenced, and with every command fenced as
+		# before; RENKU_VIRGL_STATS: where a frame's time goes, the last
+		# two seconds' of it)
+		for mode in virgl virgl-fenced software; do
+			env="RENKU_VIRGL_STATS=1"
+			[ "$mode" = virgl-fenced ] && env="$env RENKU_VIRGL_FENCED=1"
 			[ "$mode" = software ] && env="LIBGL_ALWAYS_SOFTWARE=1"
 			out="$(guest "rm -f /tmp/glbench.out; ( $env $probe --bench 10 >/tmp/glbench.out 2>&1 ) </dev/null >/dev/null 2>&1 &
 				for i in \$(seq 1 90); do grep -q '^fps: \|FAIL' /tmp/glbench.out 2>/dev/null && break; sleep 1; done
-				sleep 1; grep -E '^(GL_RENDERER|fps):' /tmp/glbench.out; killall -9 glprobe 2>/dev/null; true" 2>&1)" || true
+				sleep 1; grep -E '^(GL_RENDERER|fps|OpenGL add-on registered):' /tmp/glbench.out
+				n=\$(grep -n '^virgl stats: [0-9]* frames' /tmp/glbench.out | tail -1 | cut -d: -f1)
+				[ -n \"\$n\" ] && tail -n +\$n /tmp/glbench.out | grep '^virgl stats'
+				killall -9 glprobe 2>/dev/null; true" 2>&1)" || true
 			fps="$(echo "$out" | sed -n 's/^fps: \([0-9.]*\).*/\1/p' | head -1)"
 			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
+			echo "$out" | grep -v '^fps:\|^GL_RENDERER' | sed 's/^/      /' || true
 			if [ -n "$fps" ]; then
-				pass "virgl: $fps frames a second on $renderer (20000 lit triangles, 512x512)"
+				pass "virgl: $fps frames a second on $renderer, $mode (20000 lit triangles, 512x512)"
 				echo "$mode $fps $renderer" >> "$E2E_DIR/virgl-fps.txt"
+				echo "$out" | grep '^virgl stats:' >> "$E2E_DIR/virgl-stats.txt" || true
 			else
 				note "virgl: no frame rate from glprobe on $mode ($(echo "$out" | tr '\n' ' ' | head -c 200))"
 			fi

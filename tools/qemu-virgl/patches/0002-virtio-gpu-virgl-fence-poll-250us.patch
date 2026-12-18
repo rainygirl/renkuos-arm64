@@ -1,0 +1,49 @@
+From: RenkuOS arm64 <noreply@anthropic.com>
+Subject: [PATCH] virtio-gpu-virgl: poll fences every 250 us, not every 10 ms
+
+virglrenderer's sync thread needs eventfd, which macOS has not, so
+virgl_renderer_init() drops VIRGL_RENDERER_THREAD_SYNC and a fence is
+only seen done when QEMU polls: right after the command (too early for
+the GPU) and then from the fence_poll timer, every 10 ms. Each fenced
+command took 10 ms whatever the GPU's time; RenkuOS measured a fenced
+submit at 10.6 ms a frame on an M4 Pro (docs/virgl-plan.md in
+renku-arm64). Poll every 250 us while a fence or command is pending
+(nothing is polled when none is).
+---
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index b7a2d16..a6613c9 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -1373,6 +1373,8 @@ static void virtio_gpu_print_stats(void *opaque)
+     timer_mod(gl->print_stats, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
+ }
+ 
++#define FENCE_POLL_US 250
++
+ static void virtio_gpu_fence_poll(void *opaque)
+ {
+     VirtIOGPU *g = opaque;
+@@ -1385,7 +1387,13 @@ static void virtio_gpu_fence_poll(void *opaque)
+     virgl_renderer_poll();
+     virtio_gpu_process_cmdq(g);
+     if (!QTAILQ_EMPTY(&g->cmdq) || !QTAILQ_EMPTY(&g->fenceq)) {
+-        timer_mod(gl->fence_poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
++        /*
++         * Without eventfd (macOS) virglrenderer has no sync thread: a fence
++         * is seen done only here. Every 10 ms had each fenced command wait
++         * that long for a GPU done in well under one.
++         */
++        timer_mod(gl->fence_poll,
++                  qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + FENCE_POLL_US);
+     }
+ }
+ 
+@@ -1481,7 +1489,7 @@ static int virtio_gpu_virgl_init(VirtIOGPU *g)
+         return ret;
+     }
+ 
+-    gl->fence_poll = timer_new_ms(QEMU_CLOCK_VIRTUAL,
++    gl->fence_poll = timer_new_us(QEMU_CLOCK_VIRTUAL,
+                                   virtio_gpu_fence_poll, g);
+ 
+     if (virtio_gpu_stats_enabled(g->parent_obj.conf)) {
