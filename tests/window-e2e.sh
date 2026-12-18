@@ -531,7 +531,7 @@ fi
 guest 'open /boot/home' || true
 home=""
 for _ in $(seq 1 20); do
-	home="$(guest_windows 2>/dev/null | awk 'NR > 1 && $2 == 1' | head -1)"
+	home="$(guest_windows 2>/dev/null | awk 'NR > 1 && $2 == 1 && !/x-vnd\.Be-TSKB/' | head -1)"
 	[ -n "$home" ] && break
 	sleep 2
 done
@@ -737,7 +737,7 @@ fi
 
 # a new RenkuOS window gets a Mac window; a click on the one behind it
 # gives that one the focus, and the Mac's key window follows
-home_token="$(awk 'NR > 1 && $2 == 1 {print $1; exit}' < <(guest_windows))"
+home_token="$(awk 'NR > 1 && $2 == 1 && !/x-vnd\.Be-TSKB/ {print $1; exit}' < <(guest_windows))"
 guest 'open /boot/system' || true
 sleep 6
 after="$(notch windows | head -1 | cut -d' ' -f2)"
@@ -1070,7 +1070,7 @@ if [ "$(notch fullscreen on)" = ok ]; then
 		# home volume's name)
 		guest 'open /boot/home' || true
 		sleep 4
-		home="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
+		home="$(guest_windows | awk 'NR > 1 && $2 == 1 && !/x-vnd\.Be-TSKB/ {print $1; exit}')"
 		home_title="$(guest_windows | awk -F'\t' -v t="$home" '{split($1, f, " ")} f[1] == t {print $4; exit}')"
 		l=$(( ox + 60 )); t=$(( oy + 80 )); r=$(( l + 300 )); b=$(( t + 200 ))
 		guest "hey Tracker set Frame of Window '$home_title' to 'BRect($l,$t,$r,$b)'" >/dev/null 2>&1 || true
