@@ -268,6 +268,38 @@ the next speed-ups. The image's own software renderer would be llvmpipe
 ("Software Pipe", `mesa_swpipe`), which it does not ship; softpipe is
 what draws without virgl.
 
+### Where a frame's time goes
+
+`RENKU_VIRGL_STATS=1` has the winsys print, every two seconds, what each
+frame took ioctl by ioctl; window-e2e's benchmark prints it for virgl
+unfenced, virgl fenced (`RENKU_VIRGL_FENCED=1`) and softpipe. One frame
+of `glprobe --bench`, run 50296457781 (a CI runner, TCG):
+
+| a frame | unfenced | fenced |
+|---------|----------|--------|
+| submit (1, 9.5 KB) | 3.5 ms | 21.7 ms |
+| from host (the front buffer, 1 MB) | 10.4 ms | 8.6 ms |
+| copy into the BBitmap | 1.1 ms | 1.4 ms |
+| the BBitmap to the view (DrawBitmap) | 17.3 ms | 17.0 ms |
+| the rest: glprobe and Mesa | 169.5 ms | 164.8 ms |
+| frame rate | 5.4 fps | 3.9 fps |
+
+That runner was slow; another (run 50292570729) measured 21.6 fps
+unfenced and 14.3 fenced. What the numbers say:
+
+- One submit a frame, 9.5 KB: Mesa batches the whole frame already. The
+  vertices (half a megabyte a frame) never go through an ioctl: they are
+  written into resource backings the host reads when it runs the stream.
+- Fenced, the submit waited for the host's GPU to finish the frame.
+  Unfenced (arm64-patch 0114's `VIRTIO_GPU_3D_SET_UNFENCED`, the winsys's
+  default now) it returns once the host has decoded it, and the GPU's
+  time moves to the front buffer's readback, which has to wait for it
+  anyway. Mesa's own waits (glFinish, glClientWaitSync) send an empty
+  fenced stream (`VIRTIO_GPU_3D_WAIT`).
+- Under TCG the guest's CPU is most of a frame. Under hvf it is not, and
+  what is left is serial: submit, readback, copy, DrawBitmap, one after
+  another, with the guest waiting on each.
+
 ## Order, each step green on CI before the next
 
 1. **Host QEMU** -- `qemu-virgl.yml` builds the bundle (ANGLE cached by its
