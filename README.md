@@ -345,6 +345,21 @@ measured into a file, not yet through the Mac's speakers, which is why HDA
 is still the default. It has no volume of its own; RenkuOS's mixer sets
 it. The microphone works the same way as with HDA.
 
+## OpenGL on the Mac's GPU
+
+RenkuOS's OpenGL (`0113`-`0115`: Mesa's "Virgl" renderer, GLTeapot in
+Deskbar's Demos) draws in software by default. `RENKU_GPU=virgl` has the
+Mac's GPU draw it instead -- through virtio-gpu's virgl and ANGLE over
+Metal -- with a QEMU of this repository's own, which Homebrew's cannot do:
+tools/qemu-virgl/build.sh builds it (the QEMU with virgl workflow keeps
+one), and the launcher takes it from `RENKU_QEMU_DIR` (default
+`./qemu-virgl`). The screen stays the usual one; nothing else changes. A
+virgl session is not saved on quitting (QEMU cannot save virgl's state):
+closing the window shuts RenkuOS down. Without that QEMU, or with
+`--headless`, the launcher says so and goes on as usual. In RenkuOS,
+`glprobe` shows which renderer draws; `LIBGL_ALWAYS_SOFTWARE=1` asks for
+software. Details: [docs/virgl-plan.md](docs/virgl-plan.md).
+
 ## Shared folder
 
 While the guest runs, its home folder (`/boot/home`) is mounted on the Mac

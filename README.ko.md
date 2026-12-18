@@ -322,6 +322,20 @@ HDA는 258 ms), 게스트가 바쁠 때도 잡음이 없으며, 소리를 낼 �
 기본값은 HDA입니다. 자체 음량 조절은 없고 RenkuOS의 믹서가 음량을 정합니다.
 마이크는 HDA와 똑같이 동작합니다.
 
+## Mac GPU로 OpenGL
+
+RenkuOS의 OpenGL(`0113`-`0115`: Mesa의 "Virgl" 렌더러, Deskbar의 Demos에 있는
+GLTeapot)은 기본적으로 소프트웨어로 그립니다. `RENKU_GPU=virgl`이면 virtio-gpu의
+virgl과 Metal 위의 ANGLE을 거쳐 Mac의 GPU가 그립니다. 이를 위해서는 Homebrew의
+QEMU로는 안 되고 이 저장소 자체의 QEMU가 필요합니다. tools/qemu-virgl/build.sh가
+빌드하며(QEMU with virgl 워크플로가 하나 보관합니다), 런처는 `RENKU_QEMU_DIR`
+(기본값 `./qemu-virgl`)에서 가져옵니다. 화면은 평소와 같은 장치에 그대로 있고,
+그 밖에 달라지는 것은 없습니다. virgl 세션은 종료할 때 저장되지 않으므로(QEMU가
+virgl 상태를 저장하지 못합니다) 창을 닫으면 RenkuOS가 종료됩니다. 그 QEMU가 없거나
+`--headless`이면 런처가 그렇다고 알리고 평소처럼 실행합니다. RenkuOS 안에서
+`glprobe`로 어느 렌더러가 그리는지 볼 수 있고, `LIBGL_ALWAYS_SOFTWARE=1`이면
+소프트웨어로 그립니다. 자세한 내용: [docs/virgl-plan.md](docs/virgl-plan.md).
+
 ## 공유 폴더
 
 게스트가 실행되는 동안 게스트의 홈 폴더(`/boot/home`)가 맥에 **RenkuOS**라는
