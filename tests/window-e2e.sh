@@ -431,12 +431,12 @@ PY
 			out="$(guest "rm -f /tmp/glbench.out; ( $env $probe --bench 10 >/tmp/glbench.out 2>&1 ) </dev/null >/dev/null 2>&1 &
 				for i in \$(seq 1 90); do grep -q '^fps: \|FAIL' /tmp/glbench.out 2>/dev/null && break; sleep 1; done
 				sleep 1; grep -E '^(GL_RENDERER|fps|OpenGL add-on registered):' /tmp/glbench.out
-				grep -c . /tmp/glbench.out; grep -v '^virgl stats' /tmp/glbench.out | tail -5
-				awk '/^virgl stats: [0-9]+ frames/ {n = NR} {line[NR] = \$0} END {if (n) for (i = n; i <= NR; i++) if (line[i] ~ /^virgl stats:/) print line[i]}' /tmp/glbench.out
+				n=\$(grep -n '^virgl stats: [0-9]* frames' /tmp/glbench.out | tail -1 | cut -d: -f1)
+				[ -n \"\$n\" ] && tail -n +\$n /tmp/glbench.out | grep '^virgl stats'
 				killall -9 glprobe 2>/dev/null; true" 2>&1)" || true
 			fps="$(echo "$out" | sed -n 's/^fps: \([0-9.]*\).*/\1/p' | head -1)"
 			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
-			echo "$out" | grep -v '^fps:' | sed 's/^/      /' || true
+			echo "$out" | grep -v '^fps:\|^GL_RENDERER' | sed 's/^/      /' || true
 			if [ -n "$fps" ]; then
 				pass "virgl: $fps frames a second on $renderer, $mode (20000 lit triangles, 512x512)"
 				echo "$mode $fps $renderer" >> "$E2E_DIR/virgl-fps.txt"
