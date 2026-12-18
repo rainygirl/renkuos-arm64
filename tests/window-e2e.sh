@@ -738,6 +738,7 @@ fi
 # a new RenkuOS window gets a Mac window; a click on the one behind it
 # gives that one the focus, and the Mac's key window follows
 home_token="$(awk 'NR > 1 && $2 == 1 && !/x-vnd\.Be-TSKB/ {print $1; exit}' < <(guest_windows))"
+home_title0="$(guest_windows | awk -F'\t' -v t="$home_token" '{split($1, f, " ")} f[1] == t {print $4; exit}')"
 guest 'open /boot/system' || true
 sleep 6
 after="$(notch windows | head -1 | cut -d' ' -f2)"
@@ -774,6 +775,15 @@ guest '(sleep 1; shutdown -r) </dev/null >/dev/null 2>&1 &' || true
 if wait_for 120 seam_gone; then
 	if wait_for 900 seam_back && wait_for 300 desktop_up; then
 		pass "after a restart RenkuOS's windows are the Mac's again ($(seam_count) of them)"
+		# the windows are new ones after a restart, with new tokens: the home
+		# folder's is found again by its title
+		if [ -n "${home_title0:-}" ]; then
+			for _ in 1 2 3 4 5 6 7 8 9 10; do
+				t="$(guest_windows | awk -F'\t' -v n="$home_title0" '{split($1, f, " ")} $4 == n {print f[1]; exit}')"
+				[ -n "$t" ] && { home_token="$t"; break; }
+				sleep 3
+			done
+		fi
 	else
 		fail "seamless mode did not come back after a restart: $(notch windows | head -1)"
 	fi
