@@ -213,11 +213,38 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   view's points in GL mode and draws the whole surface whatever the bounds
   say; our QEMU patch is to keep them as upstream does and blit only the
   bounds' part.
-- **Next: milestone 4**, applications: GLTeapot built onto the image (from
-  the tree, against `mesa_devel`), drawn on the host's GPU, with a pixel
-  test in window-e2e (its window from a screendump: not blank, not the
-  software picture), and its frame rate against softpipe's; then larger GL
-  programs as far as they go.
+- **The dylib with the GL view, fixed.** Our QEMU patch keeps the view's
+  bounds in the guest's pixels in GL mode, has `glDraw` blit only the
+  bounds' part, draws again when they change, and adds the
+  `-updateBounds` the dylib replaces (upstream 11.1 has it; the fork, from
+  11.0, set the bounds inside `-updateScale`, so the dylib said "no full
+  screen across displays here"). The window test's GL section closes its
+  windows before the tests that pick windows by their flags.
+- **Milestone 4.** 0115 builds GLTeapot into the image's demos (with glu).
+  window-e2e starts it with `RENKU_GPU=virgl`, checks its command streams
+  go to the host and that its window in a screendump is a shaded picture
+  (300-odd colours), not an empty view.
+
+### Frame rates
+
+`glprobe --bench 10`: a lit sphere of 20000 triangles in immediate mode,
+spinning, 512x512, swapped every frame (the GL kit's front buffer copy
+included), on GitHub's macos-15 runner (Apple's paravirtual GPU):
+
+| run | virgl (ANGLE on Metal) | softpipe (same add-on, `LIBGL_ALWAYS_SOFTWARE=1`) |
+|-----|------------------------|------------------------|
+| 50236139934 | 11.0 fps | 1.5 fps |
+| 50239411013 | 15.4 fps | 1.3 fps |
+
+Seven to twelve times softpipe, on a runner's GPU; a real Mac's should do
+better. What limits virgl here is the transport more than the GPU: every
+command waits for its fence (one virtqueue round trip and a host
+fence poll each), and the front buffer goes back to the guest each frame
+(`TRANSFER_FROM_HOST_3D`, then a copy into the BGLView's bitmap). Batched
+submits without a wait, and fences that only block where Mesa waits, are
+the next speed-ups. The image's own software renderer would be llvmpipe
+("Software Pipe", `mesa_swpipe`), which it does not ship; softpipe is
+what draws without virgl.
 
 ## Order, each step green on CI before the next
 
