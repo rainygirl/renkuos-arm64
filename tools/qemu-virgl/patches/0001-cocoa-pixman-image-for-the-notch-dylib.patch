@@ -1,4 +1,4 @@
-From 9b77066d915aff11386e2a062e58c05ed166003d Mon Sep 17 00:00:00 2001
+From 2f81182b5bff6ec361c1c5769fea08028e2321e5 Mon Sep 17 00:00:00 2001
 From: RenkuOS arm64 <noreply@anthropic.com>
 Date: Fri, 18 Dec 2026 11:10:47 +0900
 Subject: [PATCH] ui/cocoa: in GL mode, bounds in the guest's pixels,
@@ -17,12 +17,17 @@ with upstream QEMU's cocoa:
   shows: GL mode now keeps the bounds at the guest's size as without GL,
   glDraw blits only the bounds' part of the surface, and a change of the
   bounds draws again.
+
+- it replaces -[QemuCocoaView updateBounds] (upstream QEMU 11.1's) to
+  set those bounds: the fork, from 11.0, has the bounds set in
+  -updateScale; an -updateBounds of the same is there now, which
+  -updateScale calls.
 ---
- ui/cocoa.m | 106 ++++++++++++++++++++++++++++++++++++++++++++++++-----
- 1 file changed, 96 insertions(+), 10 deletions(-)
+ ui/cocoa.m | 112 ++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 102 insertions(+), 10 deletions(-)
 
 diff --git a/ui/cocoa.m b/ui/cocoa.m
-index b3a0174..f05c49e 100644
+index b3a0174..a93a440 100644
 --- a/ui/cocoa.m
 +++ b/ui/cocoa.m
 @@ -118,6 +118,8 @@ @interface QemuCGLLayer : CAOpenGLLayer
@@ -142,23 +147,33 @@ index b3a0174..f05c49e 100644
      }
  
      cocoa_gl_scanout_acquire();
-@@ -621,9 +687,13 @@ - (void) updateScale
+@@ -617,13 +683,23 @@ - (void) resizeWindow
+     }
+ }
+ 
++/*
++ * The bounds are the guest's pixels, in GL mode too: code injected into QEMU
++ * (RenkuOS's qemu-notch dylib) works in them, and, as with upstream QEMU's
++ * -updateBounds, replaces this to show a part of the screen (glDraw draws
++ * the bounds' part).
++ */
++- (void) updateBounds
++{
++    [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
++}
++
+ - (void) updateScale
  {
      if (display_opengl) {
          [[self layer] setContentsScale:[[self window] backingScaleFactor]];
 -    } else {
 -        [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
      }
-+    /*
-+     * The bounds are the guest's pixels in GL mode too, as without GL: code
-+     * injected into QEMU (RenkuOS's qemu-notch dylib) works in them, and
-+     * sets them to a part of the screen to show only that part (glDraw).
-+     */
-+    [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
++    [self updateBounds];
  
      [self updateCursorLayout];
  }
-@@ -2016,15 +2086,21 @@ static void cocoa_update(DisplayChangeListener *dcl,
+@@ -2016,15 +2092,21 @@ static void cocoa_update(DisplayChangeListener *dcl,
  static void cocoa_switch(DisplayChangeListener *dcl,
                           DisplaySurface *new_surface)
  {
@@ -180,7 +195,7 @@ index b3a0174..f05c49e 100644
          [cocoaView updateScreenWidth:w height:h];
      });
  }
-@@ -2250,6 +2326,8 @@ static void cocoa_gl_dispatch_display(void)
+@@ -2250,6 +2332,8 @@ static void cocoa_gl_dispatch_display(void)
  static void cocoa_gl_update(DisplayChangeListener *dcl,
                              int x, int y, int w, int h)
  {
@@ -189,7 +204,7 @@ index b3a0174..f05c49e 100644
      with_gl_ctx(^{
          cocoa_gl_scanout_acquire();
          surface_gl_update_texture(surface, x, y, w, h);
-@@ -2257,6 +2335,14 @@ static void cocoa_gl_update(DisplayChangeListener *dcl,
+@@ -2257,6 +2341,14 @@ static void cocoa_gl_update(DisplayChangeListener *dcl,
      });
  
      cocoa_gl_dispatch_display();

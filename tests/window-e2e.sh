@@ -436,7 +436,9 @@ PY
 	# GLTeapot (arm64-patch 0115), on the host's GPU: its window, from a
 	# screendump, is a picture, not an empty view
 	if guest 'test -x /boot/system/demos/GLTeapot' 2>/dev/null; then
-		guest 'rm -f /tmp/teapot.out; /boot/system/demos/GLTeapot </dev/null >/tmp/teapot.out 2>&1 &' || true
+		# (RENKU_VIRGL_TRACE: the winsys's lines on stderr, which is not
+		# buffered, say it is virgl that draws)
+		guest 'rm -f /tmp/teapot.out; RENKU_VIRGL_TRACE=1 /boot/system/demos/GLTeapot </dev/null >/tmp/teapot.out 2>&1 &' || true
 		teapot=""
 		for _ in $(seq 1 30); do
 			teapot="$(guest_windows 2>/dev/null | grep -i 'teapot' | head -1 || true)"
@@ -445,7 +447,7 @@ PY
 		done
 		sleep 8
 		qmp screendump "$E2E_DIR/virgl-teapot.ppm" || true
-		echo "      GLTeapot: $(guest 'cat /tmp/teapot.out' 2>&1 | tr '\n' ' ' | head -c 300)"
+		echo "      GLTeapot: $(guest 'grep -v "^virgl: " /tmp/teapot.out; grep -c "^virgl: " /tmp/teapot.out' 2>&1 | tr '\n' ' ' | head -c 300)"
 		if [ -n "$teapot" ]; then
 			read -r _ _ l t r b _ <<<"$teapot"
 			result="$(python3 -I - "$E2E_DIR/virgl-teapot.ppm" "$l" "$t" "$r" "$b" <<'PY' 2>&1
@@ -476,12 +478,18 @@ PY
 		else
 			fail "virgl: no GLTeapot window ($(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300))"
 		fi
-		guest 'grep -q "Using virgl" /tmp/teapot.out' && pass "virgl: GLTeapot on virgl" \
+		guest 'grep -q "^virgl: submit" /tmp/teapot.out' && pass "virgl: GLTeapot on virgl (its command streams go to the host)" \
 			|| fail "virgl: GLTeapot not on virgl: $(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300)"
-		guest 'killall GLTeapot 2>/dev/null; true' || true
 	else
 		note "virgl: no GLTeapot on this image (before arm64-patch 0115)"
 	fi
+	# no GL window left for the tests below, which take windows by their
+	# flags (the first folder window, the minimized one)
+	guest 'killall -9 GLTeapot glprobe 2>/dev/null; true' || true
+	for _ in $(seq 1 20); do
+		guest_windows 2>/dev/null | grep -qiE 'teapot|glprobe' || break
+		sleep 1
+	done
 	# E2E_VIRGL_ONLY=1: only that, then the launcher shuts the guest down
 	if [ "${E2E_VIRGL_ONLY:-0}" = 1 ]; then
 		COMPLETED=1
