@@ -308,11 +308,55 @@ static void FollowDisplay(void) {
     Refresh(gView);
 }
 
+// Leaving full screen, QEMU's window gets its size from before back.
+// QEMU's resizeWindow (zoom-to-fit) fits the window to a new shape of the
+// guest's screen by shrinking it, and the guest (renku_resize) follows the
+// window's size: full screen ending with the guest at the screen's shape --
+// across displays a far wider one -- shrank the window, and the guest with it,
+// each time, down to 640x480 pixels (a window of 267x200 points after a few
+// rounds). So until the guest is at the window's shape again (15 s at most)
+// the window keeps that size, and the guest is told it.
+static NSWindow* gRestoreWindow;
+static NSSize gWindowedSize, gRestoreSize;
+static CFAbsoluteTime gRestoreUntil;
+
+static NSSize ContentSize(NSWindow* window) {
+    return [window contentRectForFrameRect:window.frame].size;
+}
+
+static BOOL Restoring(NSWindow* window, NSSize* size) {
+    if (window == nil || window != gRestoreWindow)
+        return NO;
+    if (CFAbsoluteTimeGetCurrent() > gRestoreUntil
+        || (window.styleMask & NSWindowStyleMaskFullScreen) != 0 || size->height <= 0
+        || fabs(size->width / size->height - gRestoreSize.width / gRestoreSize.height) < 0.01) {
+        gRestoreWindow = nil;           // the guest has the window's shape again
+        return NO;
+    }
+    *size = gRestoreSize;
+    return YES;
+}
+
+static void RestoreWindowed(NSWindow* window, NSView* view) {
+    if (window == nil || gWindowedSize.width <= 0 || gWindowedSize.height <= 0
+        || (window.styleMask & NSWindowStyleMaskFullScreen) != 0)
+        return;
+    gRestoreWindow = window;
+    gRestoreSize = gWindowedSize;
+    gRestoreUntil = CFAbsoluteTimeGetCurrent() + 15;
+    if (!NSEqualSizes(ContentSize(window), gRestoreSize))
+        ((void (*)(id, SEL, NSSize))gSetContentSize)(window, @selector(setContentSize:), gRestoreSize);
+    Refresh(view);
+    fprintf(stderr, "qemu-notch: out of full screen, the window back at %.0fx%.0f points\n",
+        gRestoreSize.width, gRestoreSize.height);
+}
+
 static void SetContentSize(NSWindow* self, SEL _cmd, NSSize size) {
     if (IsOverlay(self)) {
         [self setFrame:ScreenFrame(self) display:YES];
         return;
     }
+    Restoring(self, &size);
     ((void (*)(id, SEL, NSSize))gSetContentSize)(self, _cmd, size);
 }
 
@@ -422,6 +466,10 @@ static void EnterOverlay(NSWindow* full) {
     NSView* view = full.contentView;
     if (gOverlay != nil || view == nil || ![view isKindOfClass:objc_getClass("QemuCocoaView")])
         return;
+    // (macOS's full screen: its size was taken when it began)
+    if ((full.styleMask & NSWindowStyleMaskFullScreen) == 0)
+        gWindowedSize = ContentSize(full);
+    gRestoreWindow = nil;
     NSRect frame = ScreenFrame(full);
     QNOverlay* overlay = [[QNOverlay alloc]
         initWithContentRect:frame
@@ -468,6 +516,8 @@ static void LeaveOverlay(NSWindow* full) {
     [full makeKeyAndOrderFront:nil];
     [full makeFirstResponder:view];
     Refresh(view);
+    // (macOS's full screen: once it has ended, NSWindowDidExitFullScreen)
+    RestoreWindowed(full, view);
 }
 
 // See "Quitting" at the top.
@@ -3915,17 +3965,26 @@ static NSString* TestCommand(NSString* line) {
         }
         if ([words[1] isEqual:@"on"] && gOverlay == nil && window != nil)
             EnterOverlay(window);
-        else if ([words[1] isEqual:@"off"] && gOverlay != nil)
-            LeaveOverlay(gOverlay.fullScreenWindow);
+        else if ([words[1] isEqual:@"off"] && gOverlay != nil) {
+            NSWindow* full = gOverlay.fullScreenWindow;
+            LeaveOverlay(full);
+            // what QEMU does as macOS's full screen ends (resizeWindow, to
+            // the guest's screen as it still is), as that would
+            id<NSWindowDelegate> delegate = full.delegate;
+            if ([delegate respondsToSelector:@selector(windowDidExitFullScreen:)])
+                [delegate windowDidExitFullScreen:[NSNotification
+                    notificationWithName:NSWindowDidExitFullScreenNotification object:full]];
+        }
         return (gOverlay != nil) == [words[1] isEqual:@"on"] ? @"ok" : @"no";
     }
     if ([command isEqual:@"fsinfo"]) {     // what the windows are, for a test's log
         NSMutableString* out = [NSMutableString stringWithFormat:@"ok active=%d overlay=%d span=%d",
             NSApp.active ? 1 : 0, gOverlay != nil ? 1 : 0, gSpanOn ? 1 : 0];
         for (NSWindow* window in NSApp.windows) {
-            [out appendFormat:@" | %@ content=%@ mask=0x%lx visible=%d frame=%@ screen=%@",
+            NSSize size = ContentSize(window);
+            [out appendFormat:@" | %@ content=%@ size=%.0fx%.0f mask=0x%lx visible=%d frame=%@ screen=%@",
                 NSStringFromClass(window.class), NSStringFromClass(window.contentView.class),
-                (unsigned long)window.styleMask, window.visible ? 1 : 0,
+                size.width, size.height, (unsigned long)window.styleMask, window.visible ? 1 : 0,
                 NSStringFromRect(window.frame), NSStringFromRect(window.screen.frame)];
         }
         return out;
@@ -4290,6 +4349,22 @@ __attribute__((constructor)) static void Init(void) {
                     usingBlock:^(NSNotification* note) { EnterOverlay(note.object); }];
     [center addObserverForName:NSWindowWillExitFullScreenNotification object:nil queue:nil
                     usingBlock:^(NSNotification* note) { LeaveOverlay(note.object); }];
+    // QEMU's window's size before full screen, and back to it after
+    [center addObserverForName:NSWindowWillEnterFullScreenNotification object:nil queue:nil
+                    usingBlock:^(NSNotification* note) {
+                        NSWindow* window = note.object;
+                        if ([window.contentView isKindOfClass:objc_getClass("QemuCocoaView")])
+                            gWindowedSize = ContentSize(window);
+                    }];
+    [center addObserverForName:NSWindowDidExitFullScreenNotification object:nil queue:nil
+                    usingBlock:^(NSNotification* note) {
+                        NSWindow* window = note.object;
+                        // after QEMU's own windowDidExitFullScreen: resizeWindow
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if ([window.contentView isKindOfClass:objc_getClass("QemuCocoaView")])
+                                RestoreWindowed(window, window.contentView);
+                        });
+                    }];
     [center addObserverForName:NSWindowDidResizeNotification object:nil queue:nil
                     usingBlock:^(NSNotification* note) {
                         if (IsOverlay(note.object)) Refresh(gView);

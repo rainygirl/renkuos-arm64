@@ -1044,6 +1044,8 @@ guest_size() { guest_windows | head -1 | awk '{print $3 "x" $4}'; }
 one_size="$(guest_size)"
 HAS_0112=0
 guest 'grep -qs renku_primary_screen /bin/renku_windows' && HAS_0112=1
+qemu_window_size() { notch fsinfo | grep -o 'content=QemuCocoaView size=[0-9]*x[0-9]*' | head -1 | sed 's/.*size=//'; }
+window_before="$(qemu_window_size)"
 notch displays host right:800x600 >/dev/null
 if [ "$(notch fullscreen on)" = ok ]; then
 	SPAN="$(notch span)"
@@ -1134,6 +1136,14 @@ if [ "$(notch fullscreen on)" = ok ]; then
 			|| fail "renku_windows still has the main display's part: $(guest 'cat ~/config/settings/renku_primary_screen' 2>&1)"
 	fi
 	[ "$(notch fullscreen off)" = ok ] || fail "QEMU's view did not leave the overlay"
+	# QEMU fits its window to the guest's screen by shrinking it, and the
+	# guest follows the window: out of full screen, both as they were
+	back_as_before() { [ "$(qemu_window_size)" = "$window_before" ] && [ "$(guest_size)" = "$one_size" ]; }
+	if [ -n "$window_before" ] && wait_for 60 back_as_before; then
+		pass "out of full screen, QEMU's window is its size from before ($window_before points), and RenkuOS's screen too ($one_size)"
+	else
+		fail "out of full screen, QEMU's window is $(qemu_window_size) points (before: ${window_before:-?}), RenkuOS's screen $(guest_size) (before: $one_size)"
+	fi
 else
 	fail "QEMU's view did not go into the overlay"
 fi
