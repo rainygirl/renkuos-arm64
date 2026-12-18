@@ -244,8 +244,22 @@ included), on GitHub's macos-15 runner (Apple's paravirtual GPU):
 | 50262148072 | 11.2 fps | 1.5 fps |
 | 50267644423 | 13.4 fps | 1.9 fps |
 
-Five to twelve times softpipe, on a runner's GPU (they share it with other jobs: the same build measures 11 to 16); a real Mac's should do
-better. What limits virgl here is the transport more than the GPU: every
+Five to twelve times softpipe, on a runner's GPU (they share it with other jobs: the same build measures 11 to 16).
+
+On a real Mac the picture is different. With the same ISO (release
+2026.12.18.1) and QEMU (run 50241628887), `tests/window-e2e.sh` with
+`E2E_VIRGL_ONLY=1` under hvf on an M4 Pro (ANGLE on the M4 Pro's own
+Metal) passed every virgl check and measured:
+
+| where | virgl | softpipe |
+|-------|-------|----------|
+| M4 Pro, hvf (2026-12-18) | 72.5 fps | 81.6 fps |
+
+The runners use TCG, which emulates the guest's CPU. That makes softpipe
+slow there, and is most of the five to twelve times. Under hvf the
+guest's CPU runs natively, and softpipe keeps up with virgl on this
+scene. So virgl on a real Mac is bound by the transport, not the GPU.
+What limits virgl here is the transport more than the GPU: every
 command waits for its fence (one virtqueue round trip and a host
 fence poll each), and the front buffer goes back to the guest each frame
 (`TRANSFER_FROM_HOST_3D`, then a copy into the BGLView's bitmap). Batched
