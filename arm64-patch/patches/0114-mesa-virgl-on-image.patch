@@ -45,7 +45,7 @@ index e08312d8..77673dc3 100644
 +	# OpenGL on the host's GPU through virtio_gpu's virgl: Mesa's virgl
 +	# renderer add-on, built by renku-arm64's tools/mesa-virgl and staged
 +	# from arm64-patch/packages.
-+	mesa_virgl-22.0.5-2
++	mesa_virgl-22.0.5-3
  	# R Chromium -- published in RENKU Apps, re-vendored to "Haiku Project"
  	# at build time (see build-renku-arm64-iso.sh); only pulled onto the
  	# image when RENKU_LIVE_BUILD=1 (see DefaultBuildProfiles).
