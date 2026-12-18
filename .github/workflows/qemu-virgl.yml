@@ -66,7 +66,8 @@ jobs:
         run: |
           rev() { sed -n "s/^$1=\([0-9a-f]*\).*/\1/p" tools/qemu-virgl/build.sh; }
           echo "angle=$(rev ANGLE_REV)-$(rev DEPOT_REV)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: angle-cache
         with:
           path: qv/angle-prefix
           key: angle-metal-${{ steps.pins.outputs.angle }}-1
@@ -81,6 +82,12 @@ jobs:
           tools/qemu-virgl/build.sh angle
           rm -rf qv/src/angle    # (gigabytes; the install is what is kept)
           df -h /
+      # (saved now: a later step failing must not lose an hour of ANGLE)
+      - uses: actions/cache/save@v4
+        if: steps.angle-cache.outputs.cache-hit != 'true'
+        with:
+          path: qv/angle-prefix
+          key: angle-metal-${{ steps.pins.outputs.angle }}-1
       - name: libepoxy, virglrenderer, QEMU, the bundle
         run: tools/qemu-virgl/build.sh epoxy virgl qemu bundle
       - uses: actions/upload-artifact@v4

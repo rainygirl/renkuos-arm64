@@ -95,7 +95,10 @@ stage_angle() {
 			install_prefix=\"$ANGLE_PREFIX\""
 		ninja -C out/rel install_angle
 	)
-	# for libepoxy's headers check and QEMU's has_header: pkg-config files
+	# for libepoxy's headers check and QEMU's has_header: pkg-config files.
+	# EGL_NO_PLATFORM_SPECIFIC_TYPES: eglplatform.h's __APPLE__ case makes
+	# EGLNativeDisplayType an int, which QEMU's egl-helpers.c passes as a
+	# pointer (an error with today's clang); ANGLE takes void * anyway.
 	mkdir -p "$ANGLE_PREFIX/lib/pkgconfig"
 	for pc in egl:EGL glesv2:GLESv2; do
 		cat > "$ANGLE_PREFIX/lib/pkgconfig/${pc%%:*}.pc" <<-EOF
@@ -104,7 +107,7 @@ stage_angle() {
 		Description: ANGLE's ${pc#*:}
 		Version: 1.5
 		Libs: -L\${prefix}/lib -l${pc#*:}
-		Cflags: -I\${prefix}/include
+		Cflags: -I\${prefix}/include -DEGL_NO_PLATFORM_SPECIFIC_TYPES
 		EOF
 	done
 	echo "$ANGLE_REV" > "$ANGLE_PREFIX/.rev"
@@ -113,6 +116,7 @@ stage_angle() {
 stage_epoxy() {
 	log "libepoxy $EPOXY_REV"
 	fetch "$SRC/libepoxy" "$EPOXY_URL" "$EPOXY_REV"
+	git -C "$SRC/libepoxy" checkout -q -- .
 	# libepoxy dlopens ANGLE by bare name; look next to libepoxy instead
 	# (@rpath = the bundle's lib/), so no DYLD_* variable is needed
 	sed -i '' -e 's|"libEGL.dylib"|"@rpath/libEGL.dylib"|' \
@@ -139,6 +143,8 @@ stage_virgl() {
 stage_qemu() {
 	log "QEMU $QEMU_REV"
 	fetch "$SRC/qemu" "$QEMU_URL" "$QEMU_REV"
+	git -C "$SRC/qemu" reset -q --hard
+	git -C "$SRC/qemu" clean -qfdx
 	for p in "$HERE"/patches/*.patch; do
 		[ -f "$p" ] || continue
 		echo "applying $(basename "$p")"
@@ -150,7 +156,7 @@ stage_qemu() {
 		cd "$WORK/build/qemu"
 		"$SRC/qemu/configure" --prefix="$PREFIX" --target-list=aarch64-softmmu \
 			--disable-werror --disable-docs --disable-gtk --disable-sdl --disable-gnutls \
-			--disable-libssh --disable-curl --disable-dbus-display \
+			--disable-libssh --disable-curl --disable-dbus-display --disable-pvg \
 			--enable-cocoa --enable-hvf --enable-opengl --enable-virglrenderer \
 			--enable-slirp --enable-coreaudio --enable-libusb --enable-vmnet --enable-zstd
 		make -j"$JOBS"
