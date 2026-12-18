@@ -1,0 +1,126 @@
+From 1c9499d344d48dd583414f7a73a4e5c1fa87f621 Mon Sep 17 00:00:00 2001
+From: RenkuOS arm64 <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 11:10:47 +0900
+Subject: [PATCH] ui/cocoa: keep pixman_image and the damage rectangles in GL
+ mode
+
+RenkuOS's qemu-notch dylib (tools/qemu-notch in renku-arm64) reads the
+guest's 2D surface through QemuCocoaView's pixman_image ivar, as upstream
+QEMU's cocoa has it, and learns what changed from
+-[QemuCocoaView setNeedsDisplayInRect:]. The virgl-on-macOS cocoa keeps
+the surface in a static instead and, in GL mode, never calls that method.
+Keep a referenced pixman_image ivar again, and in GL mode pass each
+update's rectangle (in the view's bounds) to setNeedsDisplayInRect:,
+which does nothing more there than let observers see it.
+---
+ ui/cocoa.m | 53 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/ui/cocoa.m b/ui/cocoa.m
+index b3a0174..f8e4f5b 100644
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -237,7 +237,14 @@ @interface QemuCocoaView : NSView
+     int mouseX;
+     int mouseY;
+     bool mouseOn;
++    /*
++     * The current 2D surface's image, referenced: not used here, but read
++     * by code injected into QEMU (RenkuOS's qemu-notch dylib) that upstream
++     * QEMU's QemuCocoaView lets find it under this name.
++     */
++    pixman_image_t *pixman_image;
+ }
++- (void) setPixmanImage:(pixman_image_t *)image;
+ - (void) grabMouse;
+ - (void) ungrabMouse;
+ - (void) setFullGrab:(id)sender;
+@@ -334,9 +341,35 @@ - (void) dealloc
+     CGColorSpaceRelease(colorspace);
+     [cursorLayer release];
+     cursor_unref(cursor);
++    if (pixman_image) {
++        pixman_image_unref(pixman_image);
++    }
+     [super dealloc];
+ }
+ 
++/* Takes over the caller's reference to image. */
++- (void) setPixmanImage:(pixman_image_t *)image
++{
++    if (pixman_image) {
++        pixman_image_unref(pixman_image);
++    }
++    pixman_image = image;
++}
++
++- (void) setNeedsDisplayInRect:(NSRect)rect
++{
++#ifdef CONFIG_OPENGL
++    /*
++     * The GL path draws whole frames into its layer; the rectangles still
++     * arrive here (cocoa_gl_update) for whoever watches this method.
++     */
++    if (display_opengl) {
++        return;
++    }
++#endif
++    [super setNeedsDisplayInRect:rect];
++}
++
+ - (BOOL) isOpaque
+ {
+     return YES;
+@@ -2016,15 +2049,21 @@ static void cocoa_update(DisplayChangeListener *dcl,
+ static void cocoa_switch(DisplayChangeListener *dcl,
+                          DisplaySurface *new_surface)
+ {
++    pixman_image_t *image = new_surface->image;
++
+     COCOA_DEBUG("qemu_cocoa: cocoa_switch\n");
+ 
+     surface = new_surface;
++    if (image) {
++        pixman_image_ref(image);
++    }
+ 
+     dispatch_async(dispatch_get_main_queue(), ^{
+         BQL_LOCK_GUARD();
+         int w = surface_width(surface);
+         int h = surface_height(surface);
+ 
++        [cocoaView setPixmanImage:image];
+         [cocoaView updateScreenWidth:w height:h];
+     });
+ }
+@@ -2250,6 +2289,8 @@ static void cocoa_gl_dispatch_display(void)
+ static void cocoa_gl_update(DisplayChangeListener *dcl,
+                             int x, int y, int w, int h)
+ {
++    int sw, sh;
++
+     with_gl_ctx(^{
+         cocoa_gl_scanout_acquire();
+         surface_gl_update_texture(surface, x, y, w, h);
+@@ -2257,6 +2298,18 @@ static void cocoa_gl_update(DisplayChangeListener *dcl,
+     });
+ 
+     cocoa_gl_dispatch_display();
++
++    sw = surface_width(surface);
++    sh = surface_height(surface);
++    dispatch_async(dispatch_get_main_queue(), ^{
++        NSSize b = [cocoaView bounds].size;
++        if (sw <= 0 || sh <= 0) {
++            return;
++        }
++        CGFloat fx = b.width / sw, fy = b.height / sh;
++        [cocoaView setNeedsDisplayInRect:NSMakeRect(x * fx, (sh - y - h) * fy,
++                                                    w * fx, h * fy)];
++    });
+ }
+ 
+ static void cocoa_gl_switch(DisplayChangeListener *dcl,
+-- 
+2.54.0 (Apple Git-157)
+

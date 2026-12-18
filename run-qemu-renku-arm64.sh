@@ -110,6 +110,21 @@
 #   The guest's bridged IP is DHCP-assigned and not predictable from the
 #   host side -- check it in the guest's own Network preferences after boot.
 #
+# OpenGL in the guest (RENKU_GPU=virgl; docs/virgl-plan.md):
+#   RENKU_GPU=virgl gives the guest virtio-gpu-gl-pci, whose 3D commands
+#   virglrenderer replays on the Mac's GPU (ANGLE over Metal), shown by
+#   QEMU's window with -display cocoa,gl=es (RENKU_GPU_GL=core: through
+#   OpenGL.framework instead). Homebrew's QEMU cannot: it takes a QEMU built
+#   by tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR (default
+#   ./qemu-virgl), whose bin/ goes first on PATH for the whole run and
+#   whose firmware is used. A guest without virgl support uses the same
+#   device in 2D. Without that QEMU, with --headless (no OpenGL display
+#   without a window on a Mac) or on Linux without a render node for
+#   egl-headless, the run goes on in 2D and says so. A virgl session is
+#   never saved on quitting (QEMU cannot migrate virgl state): closing the
+#   window shuts the guest down. RENKU_QEMU_DIR on its own (without
+#   RENKU_GPU) runs that QEMU with the usual 2D device.
+#
 # Full screen and the notch:
 #   macOS keeps a native full-screen window below a MacBook's camera notch,
 #   which left a black strip across the top of the guest. The cocoa display
@@ -409,6 +424,41 @@ for a in "$@"; do
 done
 [ "$OS" = "Darwin" ] || HEADLESS=1
 
+# Which GPU, and which QEMU (see "OpenGL in the guest" above)
+GPU_MODE="${RENKU_GPU:-2d}"
+GPU_GL="${RENKU_GPU_GL:-es}"
+case "$GPU_MODE" in 2d|virgl) ;; *) echo "RENKU_GPU is 2d or virgl, not $GPU_MODE" >&2; exit 1 ;; esac
+case "$GPU_GL" in es|core) ;; *) echo "RENKU_GPU_GL is es or core, not $GPU_GL" >&2; exit 1 ;; esac
+QEMU_DIR="${RENKU_QEMU_DIR:-}"
+[ -z "$QEMU_DIR" ] && [ "$GPU_MODE" = virgl ] && QEMU_DIR="$DIR/qemu-virgl"
+if [ -n "$QEMU_DIR" ] && [ ! -x "$QEMU_DIR/bin/qemu-system-aarch64" ]; then
+	echo "gpu:      no QEMU at $QEMU_DIR (tools/qemu-virgl/build.sh makes one) -- the QEMU on PATH, in 2D" >&2
+	QEMU_DIR=""
+	GPU_MODE=2d
+fi
+if [ -n "$QEMU_DIR" ]; then
+	QEMU_DIR="$(cd "$QEMU_DIR" && pwd)"
+	PATH="$QEMU_DIR/bin:$PATH"
+	export PATH
+fi
+RENDER_NODE=""
+if [ "$GPU_MODE" = virgl ]; then
+	if [ "$OS" = Darwin ] && [ "$HEADLESS" = 1 ]; then
+		echo "gpu:      virgl needs QEMU's window on a Mac (no OpenGL display without one) -- 2D" >&2
+		GPU_MODE=2d
+	elif [ "$OS" != Darwin ]; then
+		for RENDER_NODE in /dev/dri/renderD*; do [ -r "$RENDER_NODE" ] && [ -w "$RENDER_NODE" ] && break; RENDER_NODE=""; done
+		if [ -z "$RENDER_NODE" ]; then
+			echo "gpu:      virgl headless needs a render node (/dev/dri/renderD*) for egl-headless -- 2D" >&2
+			GPU_MODE=2d
+		fi
+	fi
+	if [ "$GPU_MODE" = virgl ] && ! qemu-system-aarch64 -device help 2>/dev/null | grep -q '"virtio-gpu-gl-pci"'; then
+		echo "gpu:      $(command -v qemu-system-aarch64) has no virtio-gpu-gl-pci -- 2D" >&2
+		GPU_MODE=2d
+	fi
+fi
+
 # kill -0 fails on a process this user may not signal -- QEMU under sudo
 # (--bridged) -- though it runs; ps does not care whose it is.
 alive() {
@@ -506,6 +556,7 @@ fi
 RESUME="${RENKU_RESUME:-1}"
 [ "$INSTALL" = "1" ] && RESUME=0    # the installer's overlay is made anew
 [ "$BRIDGED" = "1" ] && RESUME=0    # QEMU under sudo, and vmnet does not migrate
+[ "$GPU_MODE" = virgl ] && RESUME=0  # virgl's state does not migrate
 STATE="$BOOT_IMAGE.vmstate"
 STATE_IMAGES=("${SNAPSHOT_IMAGES[@]}")
 [ "$LIVE" = "1" ] && STATE_IMAGES+=("$ISO")
@@ -1015,7 +1066,8 @@ if [ "$LIVE" = "0" ] && [ ! -f "$DISK" ]; then
 fi
 
 FW="${RENKU_FIRMWARE:-}"
-for c in /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
+for c in ${QEMU_DIR:+"$QEMU_DIR/share/qemu/edk2-aarch64-code.fd"} \
+         /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
          /usr/local/share/qemu/edk2-aarch64-code.fd \
          /usr/share/qemu/edk2-aarch64-code.fd \
          /usr/share/qemu-efi-aarch64/QEMU_EFI.fd; do
@@ -1152,6 +1204,7 @@ case "$RES" in
 	*) RES=2560x1600 ;;
 esac
 GPU=(-device virtio-gpu-pci,xres="${RES%x*}",yres="${RES#*x}")
+[ "$GPU_MODE" = virgl ] && GPU=(-device virtio-gpu-gl-pci,xres="${RES%x*}",yres="${RES#*x}")
 # What full screen offers the guest (with the notch dylib): the panel times
 # RENKU_GUEST_SCALE each way, 1 by default -- the panel's own 2560x1664.
 # RenkuOS chooses its UI scale from the pixel density (R Retina, UI scale
@@ -1173,6 +1226,7 @@ fi
 ENV_ARGS=()
 if [ "$HEADLESS" = "1" ]; then
 	DISPLAY_ARGS=(-display none "${GPU[@]}" "${SERIAL_ARGS[@]}")
+	[ "$GPU_MODE" = virgl ] && DISPLAY_ARGS=(-display egl-headless,rendernode="$RENDER_NODE" "${GPU[@]}" "${SERIAL_ARGS[@]}")
 	[ -n "${RENKU_VNC:-}" ] && DISPLAY_ARGS+=(-vnc "$RENKU_VNC")
 	# Memory the guest gives back (0061) leaves QEMU's footprint on macOS
 	# only through the dylib's madvise (see "virtio-balloon" below): loaded
@@ -1190,6 +1244,7 @@ else
 	# QEMU's default nearest-neighbour scaling dithers; smooth it instead
 	COCOA=cocoa,zoom-to-fit=on,zoom-interpolation=on
 	[ "$FULLSCREEN" = "1" ] && COCOA="$COCOA,full-screen=on"
+	[ "$GPU_MODE" = virgl ] && COCOA="$COCOA,gl=$GPU_GL"
 	# Command works as on the Mac: QEMU hands the guest Command as Alt,
 	# RenkuOS's shortcut key (Cmd-C copies, Cmd-Q quits the app in front),
 	# and Option as the Windows key. Without it Command reached the guest as
@@ -1284,6 +1339,8 @@ echo "serial:   $SERIAL"
 [ -z "$FORWARDS" ] || echo "forward:  $FORWARDS"
 echo "qmp:      $QMP"
 echo "screen:   $RES"
+[ -z "$QEMU_DIR" ] || echo "qemu:     $QEMU_DIR ($(qemu-system-aarch64 --version 2>/dev/null | head -1))"
+[ "$GPU_MODE" = 2d ] || echo "gpu:      virgl ($([ "$OS" = Darwin ] && echo "cocoa, gl=$GPU_GL" || echo "egl-headless, $RENDER_NODE"))"
 [ -z "$MAC_FOLDER" ] || echo "folder:   $MAC_FOLDER, /Mac in RenkuOS"
 
 AUDIO="${RENKU_AUDIO:-coreaudio}"

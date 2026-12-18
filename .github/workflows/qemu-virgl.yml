@@ -1,0 +1,167 @@
+# A QEMU for Macs with virtio-gpu-gl (virgl), and a boot of RenkuOS with it
+# (docs/virgl-plan.md), by hand (Actions > QEMU with virgl > Run workflow).
+#
+#   build  tools/qemu-virgl/build.sh on a macOS runner: ANGLE (cached by its
+#          pin), libepoxy, virglrenderer, QEMU, bundled into
+#          qemu-virgl-macos-arm64.tar.gz, kept as a workflow artifact
+#   boot   that QEMU on another macOS runner: does -display cocoa,gl=es (and
+#          gl=core) start there at all, then tests/window-e2e.sh on a live
+#          ISO with RENKU_GPU=virgl -- TCG, as a macOS runner offers no
+#          hypervisor to a guest of its own
+#
+# No release is made from here.
+name: QEMU with virgl
+
+on:
+  workflow_dispatch:
+    inputs:
+      qemu_run:
+        description: "Only boot, with the QEMU of this earlier run (its id)"
+        required: false
+        default: ""
+      iso_run:
+        description: "Boot the live ISO of this Build ISO run (its id) instead of the latest release's"
+        required: false
+        default: ""
+      skip_boot:
+        description: "Build only"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    if: inputs.qemu_run == ''
+    runs-on: macos-15
+    timeout-minutes: 330
+    env:
+      QV_WORK: ${{ github.workspace }}/qv
+    steps:
+      - uses: actions/checkout@v4
+      - name: The runner
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          xcodebuild -version
+          df -h /
+      - name: Make room
+        run: |
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet ~/.dotnet \
+            /Users/runner/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h /
+      - name: Pins
+        id: pins
+        run: |
+          rev() { sed -n "s/^$1=\([0-9a-f]*\).*/\1/p" tools/qemu-virgl/build.sh; }
+          echo "angle=$(rev ANGLE_REV)-$(rev DEPOT_REV)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: qv/angle-prefix
+          key: angle-metal-${{ steps.pins.outputs.angle }}-1
+      - name: Tools
+        run: |
+          brew install meson ninja pkg-config glib pixman libslirp libusb zstd libpng jpeg-turbo
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: ANGLE
+        run: |
+          tools/qemu-virgl/build.sh angle
+          rm -rf qv/src/angle    # (gigabytes; the install is what is kept)
+          df -h /
+      - name: libepoxy, virglrenderer, QEMU, the bundle
+        run: tools/qemu-virgl/build.sh epoxy virgl qemu bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu-virgl-macos-arm64
+          path: qv/out/qemu-virgl-macos-arm64.tar.gz
+          retention-days: 30
+      - name: Keep the build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-virgl-build-logs
+          path: |
+            qv/build/*/meson-logs/
+            qv/build/qemu/config.log
+          if-no-files-found: ignore
+
+  boot:
+    needs: build
+    if: always() && !inputs.skip_boot && (needs.build.result == 'success' || inputs.qemu_run != '')
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.qemu_run == ''
+        with:
+          name: qemu-virgl-macos-arm64
+          path: qv-dl
+      - name: The QEMU of run ${{ inputs.qemu_run }}
+        if: inputs.qemu_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ inputs.qemu_run }}" -R "${{ github.repository }}" -n qemu-virgl-macos-arm64 -D qv-dl
+      - name: Unpack it
+        run: |
+          tar -C "$RUNNER_TEMP" -xzf qv-dl/qemu-virgl-macos-arm64.tar.gz
+          echo "RENKU_QEMU_DIR=$RUNNER_TEMP/qemu-virgl" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/qemu-virgl/bin" >> "$GITHUB_PATH"
+          cat "$RUNNER_TEMP/qemu-virgl/SOURCES"
+      - name: The runner's GPU, and whether QEMU's GL display starts on it
+        run: |
+          system_profiler SPDisplaysDataType || true
+          qemu-system-aarch64 --version
+          for gl in es core; do
+            rm -f "$RUNNER_TEMP/probe.qmp"
+            qemu-system-aarch64 -M virt -cpu max -m 256 -nodefaults \
+              -device virtio-gpu-gl-pci -display "cocoa,gl=$gl" -S \
+              -qmp "unix:$RUNNER_TEMP/probe.qmp,server=on,wait=off" \
+              > "$RUNNER_TEMP/probe-$gl.log" 2>&1 &
+            pid=$!
+            sleep 15
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "gl=$gl: QEMU runs"
+              kill "$pid"; wait "$pid" 2>/dev/null || true
+            else
+              wait "$pid" && rc=0 || rc=$?
+              echo "gl=$gl: QEMU exited ($rc)"
+            fi
+            sed 's/^/    /' "$RUNNER_TEMP/probe-$gl.log"
+          done
+      - uses: actions/download-artifact@v4
+        if: inputs.iso_run != ''
+        with:
+          name: renku-arm64-iso
+          path: out
+          run-id: ${{ inputs.iso_run }}
+          github-token: ${{ github.token }}
+      - name: The latest release's live ISO
+        if: inputs.iso_run == ''
+        run: |
+          mkdir -p out
+          curl -fL --retry 3 -o out/renku-arm64-live.iso \
+            "https://github.com/${{ github.repository }}/releases/latest/download/renku-arm64-live-current.iso"
+      - name: QEMU's window with virgl, end to end
+        timeout-minutes: 90
+        env:
+          E2E_DIR: ${{ runner.temp }}/window
+          E2E_WINDOWS: "1"
+          BOOT_TIMEOUT: "1500"
+          RENKU_GPU: virgl
+        run: tests/window-e2e.sh out/renku-arm64-live.iso
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-virgl-boot-logs
+          path: |
+            ${{ runner.temp }}/probe-*.log
+            ${{ runner.temp }}/window/*.log
+            ${{ runner.temp }}/window/*.ppm
+            ${{ runner.temp }}/window/reports/
+          if-no-files-found: ignore

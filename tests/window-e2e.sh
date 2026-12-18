@@ -296,6 +296,30 @@ ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1 \
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
+# RENKU_GPU=virgl (docs/virgl-plan.md): the QEMU of RENKU_QEMU_DIR, its GL
+# display and device, and a picture that is not blank
+if [ "${RENKU_GPU:-2d}" = virgl ]; then
+	if grep -q -- 'virtio-gpu-gl-pci' "$RENKU_SERIAL.qemu-args" 2>/dev/null \
+			&& grep -q -- ',gl=' "$RENKU_SERIAL.qemu-args"; then
+		pass "virgl: virtio-gpu-gl-pci on a GL display ($(head -1 "$RENKU_SERIAL.qemu-args"))"
+	else
+		fail "virgl: not in QEMU's arguments: $(grep -h '^gpu:' "$E2E_DIR"/launcher-*.log | tr '\n' ' ')"
+	fi
+	qmp screendump "$E2E_DIR/virgl-screen.ppm" || true
+	colours="$(python3 -I - "$E2E_DIR/virgl-screen.ppm" <<'PY' 2>&1
+import sys
+data = open(sys.argv[1], "rb").read()
+parts = data.split(b"\n", 3)    # P6, size, max, pixels
+pixels = parts[3]
+print(len(set(pixels[i:i + 3] for i in range(0, len(pixels), 3 * 97))))
+PY
+)"
+	if [ "${colours:-0}" -gt 8 ] 2>/dev/null; then
+		pass "virgl: the screen shows the desktop ($colours colours in a sample)"
+	else
+		fail "virgl: the screen looks blank ($colours)"
+	fi
+fi
 dark_mode() { [ "$(guest 'screenmode --dark-mode' 2>/dev/null)" = on ]; }
 wait_for 60 dark_mode && pass "RenkuOS turned dark with the Mac (0090, 0094)" \
 	|| fail "RenkuOS is not dark: screenmode says '$(guest 'screenmode --dark-mode' 2>&1 | head -c 200)'"
