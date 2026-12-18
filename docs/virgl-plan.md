@@ -300,6 +300,29 @@ unfenced and 14.3 fenced. What the numbers say:
   what is left is serial: submit, readback, copy, DrawBitmap, one after
   another, with the guest waiting on each.
 
+On a real Mac (M4 Pro, hvf; ISO of run 50288372097, Mesa of run
+50296457781, QEMU of run 50241628887, every virgl check passed):
+
+| a frame | unfenced | fenced |
+|---------|----------|--------|
+| submit (1, 9.5 KB) | 0.257 ms | 10.644 ms |
+| from host (1 MB) | 0.804 ms | 0.588 ms |
+| copy into the BBitmap | 0.021 ms | 0.023 ms |
+| to the view | 0.133 ms | 0.146 ms |
+| the rest | 2.586 ms | 1.419 ms |
+| a frame | 3.80 ms | 12.82 ms |
+| frame rate (glprobe) | 254.0 fps | 78.6 fps |
+
+softpipe: 82.3 fps. Unfenced, virgl is three times softpipe on the
+Mac's own GPU; fenced it was a little slower than softpipe, the 72.5 fps
+measured before. The fenced submit's 10.6 ms was no GPU time: macOS has
+no eventfd, so virglrenderer runs without its sync thread and a fence is
+seen done only when QEMU's fence_poll timer polls, every 10 ms.
+tools/qemu-virgl/patches/0002 polls every 250 us while anything is
+pending, for what still waits on a fence (glFinish, glClientWaitSync,
+`RENKU_VIRGL_FENCED=1`). The image's mesa_virgl is 22.0.5-4, with the
+unfenced winsys.
+
 ## Order, each step green on CI before the next
 
 1. **Host QEMU** -- `qemu-virgl.yml` builds the bundle (ANGLE cached by its
