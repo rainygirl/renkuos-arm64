@@ -1,26 +1,40 @@
-From 1c9499d344d48dd583414f7a73a4e5c1fa87f621 Mon Sep 17 00:00:00 2001
+From 9b77066d915aff11386e2a062e58c05ed166003d Mon Sep 17 00:00:00 2001
 From: RenkuOS arm64 <noreply@anthropic.com>
 Date: Fri, 18 Dec 2026 11:10:47 +0900
-Subject: [PATCH] ui/cocoa: keep pixman_image and the damage rectangles in GL
- mode
+Subject: [PATCH] ui/cocoa: in GL mode, bounds in the guest's pixels,
+ pixman_image, damage
 
-RenkuOS's qemu-notch dylib (tools/qemu-notch in renku-arm64) reads the
-guest's 2D surface through QemuCocoaView's pixman_image ivar, as upstream
-QEMU's cocoa has it, and learns what changed from
--[QemuCocoaView setNeedsDisplayInRect:]. The virgl-on-macOS cocoa keeps
-the surface in a static instead and, in GL mode, never calls that method.
-Keep a referenced pixman_image ivar again, and in GL mode pass each
-update's rectangle (in the view's bounds) to setNeedsDisplayInRect:,
-which does nothing more there than let observers see it.
+RenkuOS's qemu-notch dylib (tools/qemu-notch in renku-arm64) works as
+with upstream QEMU's cocoa:
+- it reads the guest's 2D surface through QemuCocoaView's pixman_image
+  ivar, which the virgl-on-macOS cocoa had replaced by a static: keep a
+  referenced pixman_image again;
+- it learns what changed from -[QemuCocoaView setNeedsDisplayInRect:],
+  which GL mode never called: pass each update's rectangle to it, where
+  in GL mode it only lets observers see it;
+- it takes the view's bounds as the guest's pixels and, for full screen
+  across several displays, sets them to the part of the screen the view
+  shows: GL mode now keeps the bounds at the guest's size as without GL,
+  glDraw blits only the bounds' part of the surface, and a change of the
+  bounds draws again.
 ---
- ui/cocoa.m | 53 +++++++++++++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 53 insertions(+)
+ ui/cocoa.m | 106 ++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 96 insertions(+), 10 deletions(-)
 
 diff --git a/ui/cocoa.m b/ui/cocoa.m
-index b3a0174..f8e4f5b 100644
+index b3a0174..f05c49e 100644
 --- a/ui/cocoa.m
 +++ b/ui/cocoa.m
-@@ -237,7 +237,14 @@ @interface QemuCocoaView : NSView
+@@ -118,6 +118,8 @@ @interface QemuCGLLayer : CAOpenGLLayer
+ static QEMUGLContext gl_view_ctx;
+ #endif
+ 
++static void cocoa_gl_dispatch_display(void);
++
+ static bool cocoa_gl_is_compatible_dcl(DisplayGLCtx *dgc,
+                                        DisplayChangeListener *dcl);
+ 
+@@ -237,7 +239,14 @@ @interface QemuCocoaView : NSView
      int mouseX;
      int mouseY;
      bool mouseOn;
@@ -35,7 +49,7 @@ index b3a0174..f8e4f5b 100644
  - (void) grabMouse;
  - (void) ungrabMouse;
  - (void) setFullGrab:(id)sender;
-@@ -334,9 +341,35 @@ - (void) dealloc
+@@ -334,9 +343,63 @@ - (void) dealloc
      CGColorSpaceRelease(colorspace);
      [cursorLayer release];
      cursor_unref(cursor);
@@ -54,6 +68,34 @@ index b3a0174..f8e4f5b 100644
 +    pixman_image = image;
 +}
 +
++#ifdef CONFIG_OPENGL
++/* in GL mode a change of the bounds shows another part: draw again */
++- (void) glBoundsChanged
++{
++    if (display_opengl && gl_ctx) {
++        cocoa_gl_dispatch_display();
++    }
++}
++
++- (void) setBounds:(NSRect)rect
++{
++    [super setBounds:rect];
++    [self glBoundsChanged];
++}
++
++- (void) setBoundsOrigin:(NSPoint)origin
++{
++    [super setBoundsOrigin:origin];
++    [self glBoundsChanged];
++}
++
++- (void) setBoundsSize:(NSSize)size
++{
++    [super setBoundsSize:size];
++    [self glBoundsChanged];
++}
++#endif
++
 +- (void) setNeedsDisplayInRect:(NSRect)rect
 +{
 +#ifdef CONFIG_OPENGL
@@ -71,7 +113,52 @@ index b3a0174..f8e4f5b 100644
  - (BOOL) isOpaque
  {
      return YES;
-@@ -2016,15 +2049,21 @@ static void cocoa_update(DisplayChangeListener *dcl,
+@@ -354,17 +417,20 @@ - (void)glDraw
+     GLint filter = zoom_interpolation ? GL_LINEAR : GL_NEAREST;
+     NSSize frame = [self convertSizeToBacking:[self frame].size];
+     GLuint fb;
+-    GLuint x1 = gl_scanout_x;
+-    GLuint y1;
+-    GLuint x2 = gl_scanout_x + surface_width(surface);
+-    GLuint y2;
++    /* the part of the surface the bounds show (y up), all of it by default */
++    NSRect part = [self bounds];
++    GLint height = surface_height(surface);
++    GLint x1 = gl_scanout_x + (GLint)part.origin.x;
++    GLint y1;
++    GLint x2 = x1 + (GLint)part.size.width;
++    GLint y2;
+ 
+     if (gl_scanout_y_flip) {
+-        y1 = gl_scanout_y + surface_height(surface);
+-        y2 = gl_scanout_y;
++        y1 = gl_scanout_y + height - (GLint)part.origin.y;
++        y2 = gl_scanout_y + height - (GLint)(part.origin.y + part.size.height);
+     } else {
+-        y1 = gl_scanout_y;
+-        y2 = gl_scanout_y + surface_height(surface);
++        y1 = gl_scanout_y + (GLint)part.origin.y;
++        y2 = y1 + (GLint)part.size.height;
+     }
+ 
+     cocoa_gl_scanout_acquire();
+@@ -621,9 +687,13 @@ - (void) updateScale
+ {
+     if (display_opengl) {
+         [[self layer] setContentsScale:[[self window] backingScaleFactor]];
+-    } else {
+-        [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
+     }
++    /*
++     * The bounds are the guest's pixels in GL mode too, as without GL: code
++     * injected into QEMU (RenkuOS's qemu-notch dylib) works in them, and
++     * sets them to a part of the screen to show only that part (glDraw).
++     */
++    [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
+ 
+     [self updateCursorLayout];
+ }
+@@ -2016,15 +2086,21 @@ static void cocoa_update(DisplayChangeListener *dcl,
  static void cocoa_switch(DisplayChangeListener *dcl,
                           DisplaySurface *new_surface)
  {
@@ -93,7 +180,7 @@ index b3a0174..f8e4f5b 100644
          [cocoaView updateScreenWidth:w height:h];
      });
  }
-@@ -2250,6 +2289,8 @@ static void cocoa_gl_dispatch_display(void)
+@@ -2250,6 +2326,8 @@ static void cocoa_gl_dispatch_display(void)
  static void cocoa_gl_update(DisplayChangeListener *dcl,
                              int x, int y, int w, int h)
  {
@@ -102,21 +189,17 @@ index b3a0174..f8e4f5b 100644
      with_gl_ctx(^{
          cocoa_gl_scanout_acquire();
          surface_gl_update_texture(surface, x, y, w, h);
-@@ -2257,6 +2298,18 @@ static void cocoa_gl_update(DisplayChangeListener *dcl,
+@@ -2257,6 +2335,14 @@ static void cocoa_gl_update(DisplayChangeListener *dcl,
      });
  
      cocoa_gl_dispatch_display();
 +
 +    sw = surface_width(surface);
 +    sh = surface_height(surface);
++    (void)sw;
++    /* (the bounds are the guest's pixels, y up, as cocoa_update has them) */
 +    dispatch_async(dispatch_get_main_queue(), ^{
-+        NSSize b = [cocoaView bounds].size;
-+        if (sw <= 0 || sh <= 0) {
-+            return;
-+        }
-+        CGFloat fx = b.width / sw, fy = b.height / sh;
-+        [cocoaView setNeedsDisplayInRect:NSMakeRect(x * fx, (sh - y - h) * fy,
-+                                                    w * fx, h * fy)];
++        [cocoaView setNeedsDisplayInRect:NSMakeRect(x, sh - y - h, w, h)];
 +    });
  }
  
