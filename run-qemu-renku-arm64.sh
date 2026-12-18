@@ -138,6 +138,13 @@
 #   display (a monitor plugged in or out, the lid closed) proposes that
 #   display's own resolution and size, and RenkuOS's UI scale follows its
 #   pixel density (renku_resize, arm64-patch 0068) -- unless RENKU_RES is set.
+#   With more than one display, full screen spans them all (as seamless mode
+#   does): RenkuOS's screen is their union, the full-screen display shows
+#   its part through QEMU's view and every other one through a window of the
+#   dylib's; centered windows, alerts and the Deskbar go to the main
+#   display's part (arm64-patch 0112). A display plugged in or out spans
+#   again, or goes back to one. RENKU_DISPLAYS=1 keeps full screen on one
+#   display; it needs seamless's channel (not with RENKU_SEAMLESS=0).
 #
 # Seamless (--seamless, or View > Seamless / Control-Command-S any time):
 #   each of RenkuOS's windows -- its yellow tab and border included, nothing
@@ -1278,6 +1285,8 @@ else
 		# (it used the points alone before), so the dylib proposes points there.
 		QEMU_MAJOR="$(qemu-system-aarch64 --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -1)"
 		[ -f "$NOTCH" ] && [ "${QEMU_MAJOR:-0}" -ge 11 ] && ENV_ARGS+=(QEMU_NOTCH_POINTS=1)
+		# full screen across every display (see "Full screen and the notch")
+		[ -f "$NOTCH" ] && [ "${RENKU_DISPLAYS:-}" = "1" ] && ENV_ARGS+=(QEMU_NOTCH_DISPLAYS=1)
 		# Hold the guest (-S) until full screen has offered the panel's size:
 		# app_server picks the UI scale once, at boot, and a guest that booted
 		# while QEMU was still a small window kept the largest scale. The

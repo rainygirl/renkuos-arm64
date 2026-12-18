@@ -20,6 +20,9 @@
 #     a window another covers in RenkuOS shows its own pixels there (0095);
 #     with two displays RenkuOS's screen spans both; leaving
 #     seamless puts QEMU's window back;
+#   - full screen with a second display (0112): RenkuOS's screen spans both,
+#     the second display's window shows its part and passes a click on, the
+#     Deskbar stays on the main display's part; unplugged, one display again;
 #   - closing the window saves the session, and the next start picks it up;
 #     the power button then shuts the guest down.
 #
@@ -156,7 +159,7 @@ print(first)
 # "windows", "dock" and "menubar" say how many lines follow
 parts = first.split()
 command = sys.argv[2].split()[0]
-if parts and parts[0] == "ok" and command in ("windows", "dock", "menubar"):
+if parts and parts[0] == "ok" and command in ("windows", "dock", "menubar", "displays", "span"):
     for _ in range(int(parts[3] if command == "dock" else parts[1])):
         print(f.readline().decode().rstrip("\n"))
 PY
@@ -769,6 +772,140 @@ if [ "$(notch seamless off)" = ok ] && [ "$(notch windows | head -1 | cut -d' ' 
 else
 	fail "seamless did not end"
 fi
+
+section "full screen across two displays"
+# --- full screen across displays (0112) --------------------------------------
+# CI's runner has one display: the dylib is told of a second, 800x600
+# points to the right of the real one, and QEMU's view goes into the
+# overlay as full screen does (no Space of its own here). RenkuOS's screen
+# spans both: the real display's part the size full screen proposes there
+# (RENKU_RES), the other at that scale; the other display's window shows its
+# part, a click in it lands there, and the Deskbar stays on the main one.
+# Then the second display is unplugged.
+ppm_diff() {	# $1 = screen, $2 = window, $3 $4 = where the window is: mean difference
+	python3 -I - "$@" <<'PY'
+import sys
+def ppm(path):
+    data = open(path, "rb").read()
+    fields, pos = [], 0
+    while len(fields) < 4:
+        while data[pos:pos+1].isspace(): pos += 1
+        end = pos
+        while not data[end:end+1].isspace(): end += 1
+        fields.append(int(data[pos:end]) if fields else data[pos:end]); pos = end
+    return fields[1], fields[2], data[pos+1:]
+sw, sh, screen = ppm(sys.argv[1])
+ww, wh, window = ppm(sys.argv[2])
+gx, gy = int(float(sys.argv[3])), int(float(sys.argv[4]))
+total = count = 0
+for y in range(0, wh, 5):
+    for x in range(0, ww, 5):
+        if not (0 <= gx + x < sw and 0 <= gy + y < sh): continue
+        a = window[(y * ww + x) * 3:(y * ww + x) * 3 + 3]
+        b = screen[((gy + y) * sw + gx + x) * 3:((gy + y) * sw + gx + x) * 3 + 3]
+        total += sum(abs(p - q) for p, q in zip(a, b)); count += 3
+print(round(total / max(count, 1), 1) if count else 999)
+PY
+}
+guest_size() { guest_windows | head -1 | awk '{print $3 "x" $4}'; }
+one_size="$(guest_size)"
+HAS_0112=0
+guest 'grep -qs renku_primary_screen /bin/renku_windows' && HAS_0112=1
+notch displays host right:800x600 >/dev/null
+if [ "$(notch fullscreen on)" = ok ]; then
+	SPAN="$(notch span)"
+	read -r _ n span_w span_h hx hy hw hh <<<"$(head -1 <<<"$SPAN")"
+	read -r _ ox oy ow oh <<<"$(sed -n 2p <<<"$SPAN")"
+	if [ "${n:-0}" = 1 ] && [ "${hx:-}" = 0 ] && [ "${ox:-}" = "${hw:-}" ] \
+		&& [ "$span_w" = $(( hw + ow )) ]; then
+		pass "full screen spans a second display: RenkuOS's screen ${span_w}x${span_h}, the main display's part ${hw}x${hh}, the other's ${ow}x${oh} at $ox,$oy"
+	else
+		fail "full screen did not span a second display: $(tr '\n' '|' <<<"$SPAN")"
+	fi
+	spans_now() { [ "$(guest_size)" = "${span_w}x${span_h}" ]; }
+	if [ "${n:-0}" = 1 ] && wait_for 120 spans_now; then
+		pass "RenkuOS's screen switched to span both (${span_w}x${span_h})"
+		sleep 5
+		# the other display's window shows its part of the screen
+		qmp screendump "$E2E_DIR/span-screen.ppm" || true
+		sleep 1
+		if [ "$(notch spanpicture 0 "$E2E_DIR/span-window.ppm" | cut -d' ' -f1)" = ok ]; then
+			diff="$(ppm_diff "$E2E_DIR/span-screen.ppm" "$E2E_DIR/span-window.ppm" "$ox" "$oy")"
+			if python3 -c "import sys; sys.exit(0 if $diff < 12 else 1)"; then
+				pass "the second display's window shows its part of RenkuOS's screen (differs by $diff on average)"
+			else
+				fail "the second display's window does not show its part of RenkuOS's screen (differs by $diff on average)"
+			fi
+		else
+			fail "the second display's window shows nothing: $(notch spanpicture 0 "$E2E_DIR/span-window.ppm")"
+		fi
+		if [ "$HAS_0112" = 1 ]; then
+			# renku_windows was told where the main display is, and the
+			# Deskbar went there (its corner would be the other display's)
+			want="$span_w $span_h $hx $hy $(( hx + hw - 1 )) $(( hy + hh - 1 ))"
+			told() { [ "$(guest 'cat ~/config/settings/renku_primary_screen' 2>/dev/null)" = "$want" ]; }
+			deskbar_home() {
+				guest_windows | awk -F'\t' -v l="$hx" -v t="$hy" -v r="$(( hx + hw - 1 ))" -v b="$(( hy + hh - 1 ))" \
+					'$2 == "application/x-vnd.Be-TSKB" {split($1, f, " "); if (f[3] >= l && f[5] <= r && f[4] >= t && f[6] <= b) found = 1} END {exit !found}'
+			}
+			if wait_for 30 told && wait_for 60 deskbar_home; then
+				pass "the Deskbar is on the main display's part ($(guest_windows | awk -F'\t' '$2 == "application/x-vnd.Be-TSKB" {split($1, f, " "); print f[3], f[4], f[5], f[6]; exit}'))"
+			else
+				fail "the Deskbar is not on the main display's part: told '$(guest 'cat ~/config/settings/renku_primary_screen' 2>&1)', want '$want'; Deskbar at $(guest_windows | awk -F'\t' '$2 == "application/x-vnd.Be-TSKB" {split($1, f, " "); print f[3], f[4], f[5], f[6]; exit}')"
+			fi
+		else
+			echo "skip  the Deskbar on the main display's part (0112) -- an image from before it"
+		fi
+		# a click in the other display's window lands there: on a folder
+		# window put there, which another window had the focus from
+		# (the home folder's window, in front once opened: its title is the
+		# home volume's name)
+		guest 'open /boot/home' || true
+		sleep 4
+		home="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
+		home_title="$(guest_windows | awk -F'\t' -v t="$home" '{split($1, f, " ")} f[1] == t {print $4; exit}')"
+		l=$(( ox + 60 )); t=$(( oy + 80 )); r=$(( l + 300 )); b=$(( t + 200 ))
+		guest "hey Tracker set Frame of Window '$home_title' to 'BRect($l,$t,$r,$b)'" >/dev/null 2>&1 || true
+		guest 'open /boot/system' || true
+		sleep 4
+		moved="$(guest_windows | awk -F'\t' -v t="$home" '{split($1, f, " ")} f[1] == t {print f[3], f[4], f[5], f[6]; exit}')"
+		read -r ml mt mr mb <<<"${moved:-0 0 0 0}"
+		if [ -n "$home" ] && [ "$ml" -ge "$ox" ] 2>/dev/null; then
+			fx="$(python3 -c "print((($ml + $mr) / 2 - $ox) / $ow)")"
+			fy="$(python3 -c "print((($mt + $mb) / 2 - $oy) / $oh)")"
+			sent="$(notch spanclick 0 "$fx" "$fy")"
+			sleep 4
+			focused="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
+			if [ "$focused" = "$home" ]; then
+				pass "a click in the second display's window reached the window there ($sent, the window at $ml,$mt-$mr,$mb)"
+			else
+				fail "a click in the second display's window did not reach the window there: $sent, focus ${focused:-none}, wanted $home at $ml,$mt-$mr,$mb"
+			fi
+		else
+			fail "no folder window on the second display's part (home ${home:-none} '${home_title:-}' at ${moved:-nowhere}, the part at $ox,$oy)"
+		fi
+	else
+		fail "RenkuOS's screen did not switch to span both: $(guest_size), wanted ${span_w:-?}x${span_h:-?}"
+	fi
+	# the second display unplugged: back to one
+	back="$(notch displays host | cut -d' ' -f1-2)"
+	one_again() { [ "$(guest_size)" != "${span_w}x${span_h}" ]; }
+	if [ "$back" = "ok 0" ] && wait_for 120 one_again; then
+		pass "the second display unplugged, full screen is on one display again ($(guest_size))"
+	else
+		fail "full screen did not go back to one display: '$back', RenkuOS's screen $(guest_size)"
+	fi
+	if [ "$HAS_0112" = 1 ]; then
+		forgotten() { guest 'test ! -e ~/config/settings/renku_primary_screen'; }
+		wait_for 30 forgotten && pass "renku_windows forgot the main display's part" \
+			|| fail "renku_windows still has the main display's part: $(guest 'cat ~/config/settings/renku_primary_screen' 2>&1)"
+	fi
+	[ "$(notch fullscreen off)" = ok ] || fail "QEMU's view did not leave the overlay"
+else
+	fail "QEMU's view did not go into the overlay"
+fi
+notch displays >/dev/null
+note "(before: RenkuOS's screen $one_size)"
 
 section "closing the window"
 # --- closing the window saves the session -------------------------------------

@@ -562,9 +562,9 @@ fi
 # for the trend (see metric())
 METRIC_MEMORY="$(guest 'sysinfo -mem' 2>/dev/null | python3 -I -c '
 import re, sys
-m = {k.strip(): int(v) for k, v in re.findall(r"^\s*([a-z ]+) memory:\s+(\d+)", sys.stdin.read(), re.M)}
-if "max" in m and "free" in m:
-    print((m["max"] - m["free"]) // 1048576)
+m = re.search(r"used/max\s+(\d+)\s*/\s*\d+", sys.stdin.read())
+if m:
+    print(int(m.group(1)) // 1048576)
 ' 2>/dev/null || true)"
 
 # The desktop as it looked when it was right (tests/baselines/, see

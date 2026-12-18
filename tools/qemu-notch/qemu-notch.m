@@ -37,6 +37,24 @@
 // with it. Back on the first display, the launcher's size again. In a window
 // QEMU passes a new display's size on by itself.
 //
+// Several displays: full screen on a Mac with more than one display spans
+// them all, as seamless mode does (below): RenkuOS's screen is the union of
+// the displays' frames, the full-screen display's part of it the size full
+// screen proposes there (so in its pixels), the others at the same scale,
+// and the gaps between displays unseen -- 7680x4320 at most, virtio_gpu's
+// largest mode. QEMU's view still shows the full-screen display's part (its
+// bounds are that part of the guest's screen, and the pointer QEMU passes on
+// is put back into the whole screen's coordinates); every other display
+// gets a borderless window of this dylib's, over its menu bar, showing its
+// part of QEMU's picture of the screen, repainted where QEMU marks changes,
+// and passing the pointer on over QMP (QEMU_SEAMLESS_QMP) -- keys go to
+// QEMU's view as ever, the windows never being key. They hide while QEMU
+// is not the active app. renku_windows is told which part is the main
+// display's ("displays", arm64-patch 0112): centered windows, alerts and
+// the Deskbar go there. A display plugged in or out spans again, or goes
+// back to one. Needs seamless's channel (QEMU_SEAMLESS_PORT and _QMP);
+// QEMU_NOTCH_DISPLAYS=1 keeps full screen on one display.
+//
 // app_server picks that scale once, when it starts, and the guest reaches it
 // in a few seconds - sooner than a QEMU started from a background shell gets
 // into full screen, if it does at all (macOS ignores the full-screen request
@@ -77,6 +95,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -219,6 +238,18 @@ static int gGuestScale = 1;
 static CGDirectDisplayID gFirstDisplay;    // full screen's, when it was entered
 static NSSize gFirstSize;                  // what was proposed there
 
+// full screen across displays (see "Several displays" at the top)
+static BOOL gSpanOff;                      // QEMU_NOTCH_DISPLAYS=1
+static BOOL gSpanOn;                       // main thread
+static NSSize gSpanSize;                   // RenkuOS's screen, pixels
+static NSSize gSpanScreenFactor = {1, 1};  // as gSeamScreenFactor, for the overlay
+static NSString* gSpanHint;                // on gSeamQueue: "displays ..." for renku_windows
+static void SpanUpdate(void);
+static void SpanStop(void);
+static BOOL SpanShown(NSView* view);
+static void SpanInvalidate(CGRect guest);
+static void SetUpSpan(void);
+
 static CGDirectDisplayID DisplayOf(NSScreen* screen) {
     return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 }
@@ -312,7 +343,8 @@ static BOOL Proposing(NSWindow* window) {
 }
 
 static NSSize ProposedSize(NSWindow* window) {
-    NSSize size = window != nil && window == gSeamHost ? gSeamSize : gSize;
+    NSSize size = window != nil && window == gSeamHost ? gSeamSize
+        : gSpanOn && IsOverlay(window) ? gSpanSize : gSize;
     if (!gPoints)
         return size;
     CGFloat scale = window.backingScaleFactor > 0 ? window.backingScaleFactor : 1;
@@ -337,8 +369,14 @@ static NSRect ViewFrame(NSView* self, SEL _cmd) {
 
 static NSRect ScreenFrameOverride(NSScreen* self, SEL _cmd) {
     NSRect frame = ((NSRect (*)(id, SEL))gScreenFrame)(self, _cmd);
-    if (gOverlay != nil && Proposing(gOverlay) && self == gOverlay.screen)
+    if (gOverlay != nil && Proposing(gOverlay) && self == gOverlay.screen) {
         frame.size = ProposedSize(gOverlay);
+        // (across displays: the physical size of the full-screen one's
+        // part stays that display's, and with it the pixel density)
+        if (gSpanOn)
+            frame.size = NSMakeSize(frame.size.width * gSpanScreenFactor.width,
+                frame.size.height * gSpanScreenFactor.height);
+    }
     else if (gSeamHost != nil && Proposing(gSeamHost) && self == gSeamHost.screen) {
         // RenkuOS's screen spans every display (seamless); the physical
         // size QEMU works out for it (view / screen * the panel's) keeps the
@@ -411,6 +449,7 @@ static void EnterOverlay(NSWindow* full) {
         gFirstDisplay = DisplayOf(full.screen ?: overlay.screen);
         gFirstSize = gSize;
     }
+    SpanUpdate();
     // the guest's first look at the display is the panel's size
     StartGuest();
 }
@@ -418,6 +457,7 @@ static void EnterOverlay(NSWindow* full) {
 static void LeaveOverlay(NSWindow* full) {
     if (gOverlay == nil)
         return;
+    SpanStop();
     NSView* view = gView;
     QNOverlay* overlay = gOverlay;
     gOverlay = nil;
@@ -620,6 +660,9 @@ static BOOL PerformDragOperation(NSView* self, SEL _cmd, id<NSDraggingInfo> info
     // where, as fractions of the view, which shows the guest's whole screen
     NSPoint point = [self convertPoint:info.draggingLocation fromView:nil];
     NSRect bounds = self.bounds;
+    // (across displays it shows a part: its bounds are that part's pixels)
+    if (SpanShown(self))
+        bounds = NSMakeRect(0, 0, gSpanSize.width, gSpanSize.height);
     double x = bounds.size.width > 0 ? point.x / bounds.size.width : -1;
     double y = bounds.size.height > 0 ? point.y / bounds.size.height : -1;
     if (!self.isFlipped && y >= 0)
@@ -1955,6 +1998,12 @@ static void SetNeedsDisplayInRect(NSView* self, SEL _cmd, NSRect rect) {
     // (QEMU may mark more than the view: only what is in it counts)
     NSRect inside = NSIntersectionRect(rect, self.bounds);
     gDamageArea += inside.size.width * inside.size.height;
+    if (SpanShown(self)) {
+        // (bounds: the guest's pixels, bottom left origin)
+        SpanInvalidate(CGRectInset(CGRectMake(rect.origin.x,
+            gSpanSize.height - NSMaxY(rect), rect.size.width, rect.size.height), -2, -2));
+        return;
+    }
     if (!gSeamOn || self != gSeamView)
         return;
     // QEMU marks in its view's bounds, which it sizes to the guest's screen
@@ -3076,6 +3125,9 @@ static void SeamConnect(void) {            // on gSeamQueue
     gSeamFd = fd;
     [NSThread detachNewThreadWithBlock:^{ SeamRead(fd); }];
     SeamSendAppearance(fd);
+    // (0112: where the main display is, or that there is one)
+    NSData* hint = [(gSpanHint ?: @"displays none\n") dataUsingEncoding:NSUTF8StringEncoding];
+    send(fd, hint.bytes, hint.length, 0);
 }
 
 // --- in and out
@@ -3303,6 +3355,448 @@ static void SetUpSeamless(void) {
         }];
 }
 
+// --- full screen across displays ---------------------------------------------
+// (see "Several displays" at the top)
+
+@interface QNSpanWindow : NSWindow
+@property CGRect guestRect;                // its part of RenkuOS's screen, pixels (top left)
+@end
+@implementation QNSpanWindow
+// keys stay QEMU's view's: it takes them whichever window the pointer is in
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+static NSMutableArray<QNSpanWindow*>* gSpanWindows;    // main thread
+static NSRect gSpanUnion;                  // every display, the Mac's points
+static NSSize gSpanScale;                  // RenkuOS's pixels a point
+static CGRect gSpanHost;                   // the full-screen display's part, pixels (top left)
+static CGRect gSpanDirty;                  // main thread, guest pixels
+static BOOL gSpanPaintPending;
+static NSArray<NSString*>* gSpanFake;      // a test's displays ("displays" below)
+static IMP gUpdateBounds, gHandleMouseEvent, gMouseExited;
+static Ivar gScreenIvar, gAbsoluteIvar;
+
+// The guest's screen as QEMU has it (its QEMUScreen: width, height)
+static NSSize GuestScreen(NSView* view) {
+    if (view == nil || gScreenIvar == NULL)
+        return NSZeroSize;
+    const int* screen = (const int*)((char*)(__bridge void*)view + ivar_getOffset(gScreenIvar));
+    return NSMakeSize(screen[0], screen[1]);
+}
+
+// Whether QEMU's view shows its display's part: spanning, and the guest's
+// screen already the size proposed for that (until it switches, the view
+// shows all of it, as on one display)
+static BOOL SpanShown(NSView* view) {
+    return gSpanOn && view != nil && view == gView && NSEqualSizes(GuestScreen(view), gSpanSize);
+}
+
+// The displays' frames, points, the full-screen one's first: a test's
+// ("host": the real one; "right:<w>x<h>": one to the right of the one
+// before, their tops level; "<x>,<y>,<w>,<h>"), or the real ones.
+static NSArray<NSValue*>* SpanScreens(void) {
+    NSScreen* host = gOverlay.fullScreenWindow.screen ?: gOverlay.screen ?: NSScreen.mainScreen;
+    NSMutableArray<NSValue*>* out = [NSMutableArray array];
+    if (gSpanFake != nil) {
+        for (NSString* entry in gSpanFake) {
+            NSRect frame = NSZeroRect;
+            int w, h;
+            NSArray<NSString*>* v = [entry componentsSeparatedByString:@","];
+            if ([entry isEqual:@"host"])
+                frame = host.frame;
+            else if (sscanf(entry.UTF8String, "right:%dx%d", &w, &h) == 2 && out.count > 0) {
+                NSRect before = out.lastObject.rectValue;
+                frame = NSMakeRect(NSMaxX(before), NSMaxY(before) - h, w, h);
+            } else if (v.count == 4)
+                frame = NSMakeRect(v[0].doubleValue, v[1].doubleValue, v[2].doubleValue,
+                    v[3].doubleValue);
+            if (!NSIsEmptyRect(frame))
+                [out addObject:[NSValue valueWithRect:frame]];
+        }
+        return out;
+    }
+    if (host != nil)
+        [out addObject:[NSValue valueWithRect:host.frame]];
+    for (NSScreen* screen in NSScreen.screens) {
+        if (screen != host)
+            [out addObject:[NSValue valueWithRect:screen.frame]];
+    }
+    return out;
+}
+
+// A display's frame (points) as its part of RenkuOS's screen (pixels, top
+// left), rounded so that neighbours meet
+static CGRect SpanGuestRect(NSRect frame) {
+    double x0 = round((NSMinX(frame) - NSMinX(gSpanUnion)) * gSpanScale.width);
+    double x1 = round((NSMaxX(frame) - NSMinX(gSpanUnion)) * gSpanScale.width);
+    double y0 = round((NSMaxY(gSpanUnion) - NSMaxY(frame)) * gSpanScale.height);
+    double y1 = round((NSMaxY(gSpanUnion) - NSMinY(frame)) * gSpanScale.height);
+    return CGRectMake(x0, y0, x1 - x0, y1 - y0);
+}
+
+// A point of the Mac's screen (any display's) on RenkuOS's screen
+static NSPoint SpanToGuest(NSPoint screen) {
+    return NSMakePoint((screen.x - NSMinX(gSpanUnion)) * gSpanScale.width,
+        (NSMaxY(gSpanUnion) - screen.y) * gSpanScale.height);
+}
+
+static void SpanSendHint(NSString* line) {
+    if (gSeamQueue == nil)
+        return;
+    dispatch_async(gSeamQueue, ^{
+        gSpanHint = line;
+        NSData* data = [(line ?: @"displays none\n") dataUsingEncoding:NSUTF8StringEncoding];
+        if (gSeamFd >= 0)
+            send(gSeamFd, data.bytes, data.length, 0);
+    });
+}
+
+static CGImageRef SpanCrop(void* image, CGRect crop) {
+    int width = gPixmanWidth(image), height = gPixmanHeight(image);
+    int stride = gPixmanStride(image);
+    crop = CGRectIntersection(crop, CGRectMake(0, 0, width, height));
+    if (CGRectIsEmpty(crop))
+        return NULL;
+    size_t x = crop.origin.x, y = crop.origin.y, w = crop.size.width, h = crop.size.height;
+    char* data = (char*)gPixmanData(image) + y * stride + x * 4;
+    CGDataProviderRef provider = CGDataProviderCreateWithData(gPixmanRef(image), data,
+        (h - 1) * stride + w * 4, SeamReleaseImage);
+    static CGColorSpaceRef space;
+    if (space == NULL)
+        space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef picture = CGImageCreate(w, h, 8, 32, stride, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, NO,
+        kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    return picture;
+}
+
+static void SpanPaint(void) {
+    gSpanPaintPending = NO;
+    CGRect dirty = gSpanDirty;
+    gSpanDirty = CGRectNull;
+    if (!gSpanOn || CGRectIsNull(dirty) || gView == nil)
+        return;
+    void* image = *(void**)((char*)(__bridge void*)gView + ivar_getOffset(gPixmanIvar));
+    BOOL whole = image != NULL && gPixmanWidth(image) == gSpanSize.width
+        && gPixmanHeight(image) == gSpanSize.height;
+    for (QNSpanWindow* window in gSpanWindows) {
+        if (!CGRectIntersectsRect(window.guestRect, dirty))
+            continue;
+        // (not yet RenkuOS's screen across displays: nothing to show here)
+        CGImageRef picture = whole ? SpanCrop(image, window.guestRect) : NULL;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        window.contentView.layer.contents = (__bridge id)picture;
+        [CATransaction commit];
+        if (picture != NULL)
+            CGImageRelease(picture);
+    }
+}
+
+static void SpanInvalidate(CGRect guest) {
+    gSpanDirty = CGRectUnion(gSpanDirty, guest);
+    if (gSpanPaintPending)
+        return;
+    gSpanPaintPending = YES;
+    // at most 60 times a second
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60),
+        dispatch_get_main_queue(), ^{ SpanPaint(); });
+}
+
+// QEMU's mouse grab: the pointer goes to the guest and Command combinations
+// with it, and the Mac's pointer is hidden -- over every display RenkuOS
+// covers, not only the one QEMU's view is on
+static BOOL SpanGrabbed(void) {
+    return gView != nil && [gView respondsToSelector:@selector(isMouseGrabbed)]
+        && ((BOOL (*)(id, SEL))objc_msgSend)(gView, @selector(isMouseGrabbed));
+}
+
+static void SpanGrab(void) {
+    // (an absolute pointer only, the tablet's: a relative one QEMU would
+    // hold in place)
+    BOOL absolute = gView != nil && gAbsoluteIvar != NULL
+        && *(BOOL*)((char*)(__bridge void*)gView + ivar_getOffset(gAbsoluteIvar));
+    if (absolute && !SpanGrabbed() && [gView respondsToSelector:@selector(grabMouse)])
+        ((void (*)(id, SEL))objc_msgSend)(gView, @selector(grabMouse));
+}
+
+// Whether the pointer is over RenkuOS: one of these windows, or QEMU's
+static BOOL SpanPointerInside(void) {
+    NSPoint at = NSEvent.mouseLocation;
+    if (gOverlay != nil && NSPointInRect(at, gOverlay.frame))
+        return YES;
+    for (QNSpanWindow* window in gSpanWindows) {
+        if (NSPointInRect(at, window.frame))
+            return YES;
+    }
+    return NO;
+}
+
+static NSString* SpanPointerEvents(NSPoint screen) {
+    NSPoint guest = SpanToGuest(screen);
+    long x = gSpanSize.width > 1 ? lround(guest.x * 0x7fff / (gSpanSize.width - 1)) : 0;
+    long y = gSpanSize.height > 1 ? lround(guest.y * 0x7fff / (gSpanSize.height - 1)) : 0;
+    x = MAX(0, MIN(0x7fff, x));
+    y = MAX(0, MIN(0x7fff, y));
+    return [NSString stringWithFormat:
+        @"{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":%ld}},"
+        @"{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":%ld}}", x, y];
+}
+
+@interface QNSpanView : NSView
+@end
+@implementation QNSpanView
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)updateTrackingAreas {
+    for (NSTrackingArea* area in self.trackingAreas)
+        [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+        options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+            | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+    [super updateTrackingAreas];
+}
+- (void)pointer:(NSEvent*)event button:(const char*)button down:(BOOL)down {
+    if (!gSpanOn)
+        return;
+    SpanGrab();
+    NSPoint screen = [self.window convertPointToScreen:event.locationInWindow];
+    NSString* events = SpanPointerEvents(screen);
+    if (button != NULL)
+        events = [events stringByAppendingFormat:
+            @",{\"type\":\"btn\",\"data\":{\"down\":%s,\"button\":\"%s\"}}",
+            down ? "true" : "false", button];
+    SeamSendEvents(events);
+}
+- (void)mouseEntered:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseExited:(NSEvent*)event {
+    // (a drag goes on; over QEMU's view or another of these the grab stays)
+    if (NSEvent.pressedMouseButtons == 0 && !SpanPointerInside() && SpanGrabbed()
+        && [gView respondsToSelector:@selector(ungrabMouse)])
+        ((void (*)(id, SEL))objc_msgSend)(gView, @selector(ungrabMouse));
+}
+- (void)mouseMoved:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)rightMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)otherMouseDragged:(NSEvent*)event { [self pointer:event button:NULL down:NO]; }
+- (void)mouseDown:(NSEvent*)event { [self pointer:event button:"left" down:YES]; }
+- (void)mouseUp:(NSEvent*)event { [self pointer:event button:"left" down:NO]; }
+- (void)rightMouseDown:(NSEvent*)event { [self pointer:event button:"right" down:YES]; }
+- (void)rightMouseUp:(NSEvent*)event { [self pointer:event button:"right" down:NO]; }
+- (void)otherMouseDown:(NSEvent*)event { [self pointer:event button:"middle" down:YES]; }
+- (void)otherMouseUp:(NSEvent*)event { [self pointer:event button:"middle" down:NO]; }
+// (scrolling: QEMU takes the wheel whichever window it is over, at the
+// guest's pointer, which these windows have moved there)
+- (void)magnifyWithEvent:(NSEvent*)event {
+    [self pointer:event button:NULL down:NO];
+    GestureMagnify(event);
+}
+- (void)smartMagnifyWithEvent:(NSEvent*)event {
+    [self pointer:event button:NULL down:NO];
+    GestureSmartMagnify(event);
+}
+- (void)swipeWithEvent:(NSEvent*)event { GestureSwipe(event); }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    return DraggingEntered(self, _cmd, info);
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    return DraggingEntered(self, _cmd, info);
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSArray<NSURL*>* files = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (files.count == 0 || !gSpanOn || gSpanSize.width <= 0 || gSpanSize.height <= 0)
+        return NO;
+    NSPoint guest = SpanToGuest([self.window convertPointToScreen:info.draggingLocation]);
+    DropFiles(files, guest.x / gSpanSize.width, guest.y / gSpanSize.height);
+    return YES;
+}
+@end
+
+static QNSpanWindow* SpanNewWindow(void) {
+    QNSpanWindow* window = [[QNSpanWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 480)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    window.level = NSMainMenuWindowLevel + 1;
+    window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+        | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary
+        | NSWindowCollectionBehaviorIgnoresCycle;
+    window.hidesOnDeactivate = YES;
+    window.backgroundColor = NSColor.blackColor;
+    window.hasShadow = NO;
+    window.acceptsMouseMovedEvents = YES;
+    window.title = @"RenkuOS";
+    QNSpanView* view = [[QNSpanView alloc] initWithFrame:NSMakeRect(0, 0, 640, 480)];
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = NSColor.blackColor.CGColor;
+    view.layer.contentsGravity = kCAGravityResize;
+    view.layer.magnificationFilter = kCAFilterLinear;
+    view.layer.minificationFilter = kCAFilterLinear;
+    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    window.contentView = view;
+    return window;
+}
+
+// Stops spanning: the other displays' windows go, QEMU's view shows all of
+// the guest's screen again, renku_windows hears there is one display. (The
+// caller proposes the size again.)
+static void SpanStop(void) {
+    if (!gSpanOn)
+        return;
+    gSpanOn = NO;
+    for (QNSpanWindow* window in gSpanWindows)
+        [window orderOut:nil];
+    [gSpanWindows removeAllObjects];
+    gSpanScreenFactor = NSMakeSize(1, 1);
+    if (gView != nil && gUpdateBounds != NULL)
+        ((void (*)(id, SEL))gUpdateBounds)(gView, @selector(updateBounds));
+    [gView setNeedsDisplay:YES];
+    SpanSendHint(nil);
+    fprintf(stderr, "qemu-notch: full screen on one display\n");
+}
+
+// Spans every display in full screen, again with the displays there are
+// now; or goes back to one.
+static void SpanUpdate(void) {
+    if (gOverlay == nil || gSpanOff || gSize.width <= 0 || gUpdateBounds == NULL
+        || gSeamPort <= 0 || gSeamQMPPath == NULL) {
+        if (gSpanOn) {
+            SpanStop();
+            Refresh(gView);
+        }
+        return;
+    }
+    NSArray<NSValue*>* screens = SpanScreens();
+    if (screens.count < 2) {
+        if (gSpanOn) {
+            SpanStop();
+            Refresh(gView);
+        }
+        return;
+    }
+    NSRect host = screens[0].rectValue;
+    NSRect all = host;
+    for (NSValue* screen in screens)
+        all = NSUnionRect(all, screen.rectValue);
+    // the full-screen display's part the size proposed there; the rest at
+    // that scale, as large as virtio_gpu goes (0099: 7680x4320)
+    double sx = gSize.width / host.size.width, sy = gSize.height / host.size.height;
+    double cap = MIN(1, MIN(7680 / (all.size.width * sx), 4320 / (all.size.height * sy)));
+    sx *= cap;
+    sy *= cap;
+    NSSize size = NSMakeSize(round(all.size.width * sx), round(all.size.height * sy));
+    gSpanUnion = all;
+    gSpanScale = NSMakeSize(sx, sy);
+    CGRect hostRect = SpanGuestRect(host);
+    BOOL same = gSpanOn && NSEqualSizes(size, gSpanSize) && CGRectEqualToRect(hostRect, gSpanHost)
+        && gSpanWindows.count == screens.count - 1;
+    for (NSUInteger i = 1; same && i < screens.count; i++) {
+        same = NSEqualRects(gSpanWindows[i - 1].frame, screens[i].rectValue)
+            && CGRectEqualToRect(gSpanWindows[i - 1].guestRect, SpanGuestRect(screens[i].rectValue));
+    }
+    if (same)
+        return;
+
+    gSpanOn = YES;
+    gSpanSize = size;
+    gSpanHost = hostRect;
+    gSpanScreenFactor = NSMakeSize(hostRect.size.width / size.width,
+        hostRect.size.height / size.height);
+    gSpanWindows = gSpanWindows ?: [NSMutableArray array];
+    while (gSpanWindows.count > screens.count - 1) {
+        [gSpanWindows.lastObject orderOut:nil];
+        [gSpanWindows removeLastObject];
+    }
+    while (gSpanWindows.count < screens.count - 1)
+        [gSpanWindows addObject:SpanNewWindow()];
+    for (NSUInteger i = 1; i < screens.count; i++) {
+        QNSpanWindow* window = gSpanWindows[i - 1];
+        window.guestRect = SpanGuestRect(screens[i].rectValue);
+        window.contentView.layer.contents = nil;
+        [window setFrame:screens[i].rectValue display:NO];
+        [window orderFront:nil];
+    }
+    SpanSendHint([NSString stringWithFormat:@"displays %.0f %.0f %.0f %.0f %.0f %.0f\n",
+        size.width, size.height, hostRect.origin.x, hostRect.origin.y,
+        CGRectGetMaxX(hostRect) - 1, CGRectGetMaxY(hostRect) - 1]);
+    Refresh(gView);
+    SpanInvalidate(CGRectInfinite);
+    fprintf(stderr, "qemu-notch: full screen across %lu displays, RenkuOS's screen %.0fx%.0f, "
+        "the full-screen display's part %.0fx%.0f at %.0f,%.0f\n", (unsigned long)screens.count,
+        size.width, size.height, hostRect.size.width, hostRect.size.height,
+        hostRect.origin.x, hostRect.origin.y);
+}
+
+// QEMU sizes its view's bounds to the guest's screen; across displays they
+// are its display's part of it (bottom left origin), and QEMU draws that part
+static void UpdateBounds(NSView* self, SEL _cmd) {
+    if (SpanShown(self)) {
+        [self setBounds:NSMakeRect(gSpanHost.origin.x,
+            gSpanSize.height - CGRectGetMaxY(gSpanHost), gSpanHost.size.width,
+            gSpanHost.size.height)];
+        [self setNeedsDisplay:YES];
+        SpanInvalidate(CGRectInfinite);
+        return;
+    }
+    ((void (*)(id, SEL))gUpdateBounds)(self, _cmd);
+}
+
+// QEMU's pointer: where in its window, scaled by the guest's screen over its
+// view's height, which across displays leaves out where its part is: passed
+// as the point that comes to the same pixel of the whole screen
+static void HandleMouseEvent(NSView* self, SEL _cmd, NSEvent* event) {
+    BOOL absolute = gAbsoluteIvar != NULL
+        && *(BOOL*)((char*)(__bridge void*)self + ivar_getOffset(gAbsoluteIvar));
+    NSRect frame = ((NSRect (*)(id, SEL))gViewFrame)(self, @selector(frame));
+    if (absolute && SpanShown(self) && frame.size.height > 0) {
+        NSPoint guest = [self convertPoint:event.locationInWindow fromView:nil];
+        double d = gSpanSize.height / frame.size.height;
+        @try {
+            // (a move has no number, clicks or pressure to ask it for)
+            BOOL move = event.type == NSEventTypeMouseMoved;
+            NSEvent* moved = [NSEvent mouseEventWithType:event.type
+                location:NSMakePoint(guest.x / d, guest.y / d) modifierFlags:event.modifierFlags
+                timestamp:event.timestamp windowNumber:event.windowNumber context:nil
+                eventNumber:move ? 0 : event.eventNumber clickCount:move ? 0 : event.clickCount
+                pressure:move ? 0 : event.pressure];
+            if (moved != nil)
+                event = moved;
+        } @catch (NSException* exception) {
+        }
+    }
+    ((void (*)(id, SEL, NSEvent*))gHandleMouseEvent)(self, _cmd, event);
+}
+
+// QEMU lets go of the pointer when it leaves the view; across displays not
+// for another display's window, nor in a drag going on to one
+static void MouseExited(NSView* self, SEL _cmd, NSEvent* event) {
+    if (gSpanOn && self == gView && (NSEvent.pressedMouseButtons != 0 || SpanPointerInside()))
+        return;
+    ((void (*)(id, SEL, NSEvent*))gMouseExited)(self, _cmd, event);
+}
+
+static void SetUpSpan(void) {
+    Class view = objc_getClass("QemuCocoaView");
+    Method bounds = view ? class_getInstanceMethod(view, @selector(updateBounds)) : NULL;
+    Method mouse = view ? class_getInstanceMethod(view, @selector(handleMouseEvent:)) : NULL;
+    Method exited = view ? class_getInstanceMethod(view, @selector(mouseExited:)) : NULL;
+    gScreenIvar = view ? class_getInstanceVariable(view, "screen") : NULL;
+    gAbsoluteIvar = view ? class_getInstanceVariable(view, "isAbsoluteEnabled") : NULL;
+    if (gSpanOff || bounds == NULL || mouse == NULL || exited == NULL || gScreenIvar == NULL
+        || gViewFrame == NULL || gPixmanIvar == NULL || gPixmanData == NULL) {
+        if (!gSpanOff)
+            fprintf(stderr, "qemu-notch: no full screen across displays here\n");
+        gSpanOff = YES;
+        return;
+    }
+    // (QemuCocoaView's own methods: no other view changes)
+    gUpdateBounds = method_setImplementation(bounds, (IMP)UpdateBounds);
+    gHandleMouseEvent = method_setImplementation(mouse, (IMP)HandleMouseEvent);
+    gMouseExited = method_setImplementation(exited, (IMP)MouseExited);
+}
+
 // --- test hook -------------------------------------------------------------
 // QEMU_NOTCH_TEST=<unix socket>: tests/window-e2e.sh drives what a person
 // would do with the window, a command a line, each answered with a line
@@ -3341,9 +3835,101 @@ static void SetUpSeamless(void) {
 //   menubar                  "ok <n>", then the menu bar's titles a line
 //                            each, RenkuOS's marked "* " (0080)
 //   choose <menu>/<item>     that item of RenkuOS's menu chosen, by titles
+//   fullscreen on|off        QEMU's view into the overlay and out, as entering
+//                            and leaving full screen do (no Space of its own)
+//   displays [<display> ...] full screen as if these were the displays
+//                            (points, the full-screen one first: "host" the
+//                            real one, "right:<w>x<h>" one to the right of
+//                            the one before, tops level, or "<x>,<y>,<w>,<h>";
+//                            none: the real ones), answered as "span"
+//   span                     "ok <n> <guest w> <guest h> <x> <y> <w> <h>": the
+//                            other displays' windows, RenkuOS's screen, the
+//                            full-screen display's part of it (pixels, top
+//                            left); then a line a window "<i> <x> <y> <w> <h>",
+//                            its part (n 0: on one display)
+//   spanpicture <i> <ppm>    what window i shows, as a PPM (P6) file
+//   spanclick <i> <x> <y>    a click in window i, at fractions of it, as the
+//                            Mac would pass it: "ok <guest x> <guest y>"
+static NSString* SpanState(void) {
+    if (!gSpanOn)
+        return @"ok 0 0 0 0 0 0 0";
+    NSMutableString* out = [NSMutableString stringWithFormat:@"ok %lu %.0f %.0f %.0f %.0f %.0f %.0f",
+        (unsigned long)gSpanWindows.count, gSpanSize.width, gSpanSize.height,
+        gSpanHost.origin.x, gSpanHost.origin.y, gSpanHost.size.width, gSpanHost.size.height];
+    for (NSUInteger i = 0; i < gSpanWindows.count; i++) {
+        CGRect r = gSpanWindows[i].guestRect;
+        [out appendFormat:@"\n%lu %.0f %.0f %.0f %.0f", (unsigned long)i, r.origin.x, r.origin.y,
+            r.size.width, r.size.height];
+    }
+    return out;
+}
+
+static BOOL WritePPM(CGImageRef picture, NSString* path) {
+    size_t w = CGImageGetWidth(picture), h = CGImageGetHeight(picture);
+    NSMutableData* rgba = [NSMutableData dataWithLength:w * h * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(rgba.mutableBytes, w, h, 8, w * 4, space,
+        kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (context == NULL)
+        return NO;
+    CGContextDrawImage(context, CGRectMake(0, 0, w, h), picture);
+    CGContextRelease(context);
+    NSMutableData* ppm = [[[NSString stringWithFormat:@"P6\n%zu %zu\n255\n", w, h]
+        dataUsingEncoding:NSASCIIStringEncoding] mutableCopy];
+    const uint8_t* pixel = rgba.bytes;
+    for (size_t i = 0; i < w * h; i++)
+        [ppm appendBytes:pixel + i * 4 length:3];
+    return [ppm writeToFile:path atomically:YES];
+}
+
 static NSString* TestCommand(NSString* line) {
     NSArray<NSString*>* words = [line componentsSeparatedByString:@" "];
     NSString* command = words.firstObject;
+    if ([command isEqual:@"fullscreen"] && words.count >= 2) {
+        NSWindow* window = SeamQemuWindow();
+        if ([words[1] isEqual:@"on"] && gOverlay == nil && window != nil)
+            EnterOverlay(window);
+        else if ([words[1] isEqual:@"off"] && gOverlay != nil)
+            LeaveOverlay(gOverlay.fullScreenWindow);
+        return (gOverlay != nil) == [words[1] isEqual:@"on"] ? @"ok" : @"no";
+    }
+    if ([command isEqual:@"displays"]) {
+        gSpanFake = words.count > 1 ? [words subarrayWithRange:NSMakeRange(1, words.count - 1)] : nil;
+        SpanUpdate();
+        return SpanState();
+    }
+    if ([command isEqual:@"span"])
+        return SpanState();
+    if ([command isEqual:@"spanpicture"] && words.count >= 3) {
+        NSUInteger i = (NSUInteger)words[1].integerValue;
+        if (!gSpanOn || i >= gSpanWindows.count)
+            return @"no such window";
+        CGImageRef picture = (__bridge CGImageRef)gSpanWindows[i].contentView.layer.contents;
+        if (picture == NULL)
+            return @"no picture";
+        return WritePPM(picture, words[2]) ? [NSString stringWithFormat:@"ok %zux%zu",
+            CGImageGetWidth(picture), CGImageGetHeight(picture)] : @"no";
+    }
+    if ([command isEqual:@"spanclick"] && words.count >= 4) {
+        NSUInteger i = (NSUInteger)words[1].integerValue;
+        if (!gSpanOn || i >= gSpanWindows.count)
+            return @"no such window";
+        QNSpanWindow* window = gSpanWindows[i];
+        NSView* view = window.contentView;
+        NSPoint at = NSMakePoint(view.bounds.size.width * words[2].doubleValue,
+            view.bounds.size.height * (1 - words[3].doubleValue));
+        NSPoint inWindow = [view convertPoint:at toView:nil];
+        NSEvent* (^event)(NSEventType) = ^(NSEventType type) {
+            return [NSEvent mouseEventWithType:type location:inWindow modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+        };
+        [view mouseDown:event(NSEventTypeLeftMouseDown)];
+        [view mouseUp:event(NSEventTypeLeftMouseUp)];
+        NSPoint guest = SpanToGuest([window convertPointToScreen:inWindow]);
+        return [NSString stringWithFormat:@"ok %.0f %.0f", guest.x, guest.y];
+    }
     if ([command isEqual:@"close"]) {
         NSWindow* window = SeamQemuWindow();
         if (window == nil)
@@ -3634,6 +4220,9 @@ __attribute__((constructor)) static void Init(void) {
         gGuestScale = atoi(guestScale);
 
     InstallSizing();
+    const char* displays = getenv("QEMU_NOTCH_DISPLAYS");
+    gSpanOff = displays != NULL && strcmp(displays, "1") == 0;
+    SetUpSpan();
 
     NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
     if (getenv("QEMU_NOTCH_QMP") != NULL) {
@@ -3673,15 +4262,20 @@ __attribute__((constructor)) static void Init(void) {
     [center addObserverForName:NSWindowDidChangeScreenNotification object:nil queue:nil
                     usingBlock:^(NSNotification* note) {
                         if (gOverlay != nil && (note.object == gOverlay
-                                || note.object == gOverlay.fullScreenWindow))
+                                || note.object == gOverlay.fullScreenWindow)) {
                             FollowDisplay();
+                            SpanUpdate();
+                        }
                     }];
     [center addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
                          queue:nil
                     usingBlock:^(NSNotification* note) {
                         // after macOS has moved the windows
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
-                            dispatch_get_main_queue(), ^{ FollowDisplay(); });
+                            dispatch_get_main_queue(), ^{
+                                FollowDisplay();
+                                SpanUpdate();
+                            });
                     }];
     // QEMU releases held keys and the mouse grab when its window loses focus.
     [center addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil

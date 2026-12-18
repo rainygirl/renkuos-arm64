@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0111
+### 오디오 너머: 0005-0112
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -170,6 +170,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0108-boot-loader-system-driver-settings` | `renku_grow_boot`(0046)이 파티션을 늘린 뒤에도 라이브 디스크의 `/boot`가 이미지 크기(약 450 MiB)에 머물러, gcc나 rust_bin 같은 큰 패키지를 설치할 공간이 모자랐습니다. BFS는 `bfs` 드라이버 설정에 `grow_to_partition`이 있을 때만 마운트하면서 파티션 크기로 커지는데, 그 시점의 커널에는 부트 로더가 넘겨준 설정밖에 없고, 부트 로더는 부트 볼륨의 `home/config/settings/kernel/drivers`에서 읽습니다. 0048 이후 라이브의 홈 폴더는 그 디렉터리 위에 마운트되는 별도 볼륨이라, `renku_grow_boot`가 쓴 설정은 부트 로더가 보지 않는 홈 볼륨에 들어갔습니다. 이제 부트 로더가 부트 볼륨의 `system/settings/kernel/drivers`도 읽고(홈 폴더보다 먼저 읽어, 같은 이름이면 홈 폴더의 파일이 이깁니다) 이때 연 디스크립터를 닫습니다. `renku_grow_boot`는 설정을 그곳에 쓰고, 파일 시스템이 파티션보다 작은 동안은 설정을 남겨 두며, 볼륨이 파티션을 채우면 지워 다른 BFS 볼륨에는 적용되지 않게 합니다. 예전 이미지가 홈 폴더에 남긴 설정도 지웁니다. `tests/desktop-e2e.sh`는 늘어난 overlay로 한 번 더 부팅해 `/boot`가 overlay를 채우는지, 홈 폴더가 그대로인지, `renku_grow_boot`가 더 할 일이 없는지 확인합니다. |
 | `0109-early-power-button` | 로그인 직후 몇 초 안에 QEMU 전원 버튼을 누르면(TCG에서는 sshd가 답한 뒤에도 한동안 데스크톱이 아직 뜨지 않은 때) 아무것도 꺼지지 않았습니다. 화면은 검은 채로, Tracker와 Deskbar, 로그인 스크립트(`hey`에 머문 renku-mac-printers)가 계속 남았습니다. registrar가 자기 루퍼에서 도는 `ShutdownProcess::Init()`에서 app server 연결을 맺었는데, 연결은 app server에 데스크톱을 요청하고, 데스크톱을 만들 때 app server는 BRoster로, 곧 그 루퍼를 거쳐 input_server를 띄웁니다. 그래서 둘이 서로를 끝없이 기다렸습니다. 이제 연결은 종료 작업 스레드가 맺고, 그 스레드가 기다리는 동안 뜬 애플리케이션은 `GetShutdownApps()`가 넣었을 목록에 들어갑니다. 그 첫 데스크톱을 위해 뜨는 input_server는 종료 때 끝나기를 거부하므로, 사용자 애플리케이션으로 취급되면 종료를 취소했습니다. renku-mac-printers는 `hey`와 `launch_roster`마다 `timeout`으로 시간을 한정하고, 종료가 `hey`를 죽이면 종료가 또 기다릴 다음 `hey`를 띄우지 않고 끝납니다. `tests/desktop-e2e.sh`는 따로 한 번 부팅해 로그인 직후 전원 버튼을 누르고, 커진 볼륨 부팅에서도 로그인이 가라앉기를 기다리지 않습니다. |
 | `0111-mac-camera` | Mac의 카메라를 비디오 입력으로 줍니다. Mac 내장 카메라는 QEMU가 가져갈 수 있는 USB 장치가 아니어서 게스트에 넘길 수 없습니다. `mac_camera.media_addon`("Mac Camera")은 물리 비디오 입력이라 media_addon_server가 시작할 때 노드를 만들고 기본 비디오 입력이 됩니다. 시작되면 10.0.2.100:2287에 연결해 소비자가 정한 크기(따로 요청이 없으면 640x480, 30fps)를 요청하고, 돌아오는 YUYV 프레임을 B_RGB32로 바꿔 보냅니다. 멈추면 연결을 끊습니다. 런처는 그 연결마다 QEMU가 `tools/qemu-notch/camera`(AVFoundation)를 띄우게 하는데, macOS가 터미널에 카메라를 이미 허용했을 때만 그렇게 합니다(`RENKU_MIC`와 같은 방식의 `RENKU_CAMERA`). `RENKU_CAMERA=test`이면 `tools/camera-test.pl`의 컬러 바를 주고, 그 밖에는 카메라가 없는 이유를 한 줄 보내며 애드온은 이를 syslog에 남깁니다. 카메라를 볼 수 있도록 CodyCam을 이미지와 Deskbar에 넣었습니다. 구조는 `video_producer_demo`(Be Sample Code License)와 `usb_webcam`을 따랐습니다. `tests/desktop-e2e.sh`는 CodyCam으로 테스트 패턴을 띄워 화면에서 컬러 바를 찾고, CodyCam을 끄면 카메라를 놓는지 확인합니다. |
+| `0112-full-screen-across-displays` | 모니터가 여럿인 Mac에서 전체 화면은 모든 모니터에 걸칩니다(qemu-notch dylib: 전체 화면 모니터 부분은 QEMU의 뷰가, 다른 모니터는 각각 dylib의 창이 보여 줌). 그런데 RenkuOS는 모니터를 몰라서 가운데로 놓이는 창이 두 모니터 사이 틈에 걸리고 Deskbar는 맨 끝 구석에 갔습니다. renku_windows(0067)가 `displays <w> <h> <l> <t> <r> <b>`(w x h 화면에서 주 모니터 부분)를 받아 `~/config/settings/renku_primary_screen`에 쓰고(`displays none`이면 지움) Deskbar를 다시 배치합니다. `BPrivate::primary_screen_frame()`(`PrimaryScreen.h`)은 같은 크기의 화면일 때만 그 값을 읽어 `BWindow::CenterOnScreen()`, `BAlert`의 위치, Deskbar의 크기·위치·드래그 영역·전환기에 씁니다. Deskbar 배치는 (0, 0) 대신 그 영역의 왼쪽 위에서 시작합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
