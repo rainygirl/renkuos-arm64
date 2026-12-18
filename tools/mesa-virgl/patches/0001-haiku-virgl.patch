@@ -1,4 +1,4 @@
-From d73601cba84ae6882c5630ecb18e6083159b12da Mon Sep 17 00:00:00 2001
+From 418aa1b846e1a4af8e63c7786a02d49e4940a674 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -29,6 +29,10 @@ virgl_driinfo.h.in's defaults: a GLES host (ANGLE) needs BGRA emulated.
 hgl's visual takes the first depth/stencil format the screen renders to:
 it named Z24_UNORM_S8_UINT, which virglrenderer has not (its is
 S8_UINT_Z24_UNORM), and the host's context failed on that depth buffer.
+
+Front-buffer transfers use the backing's packed stride, not the display
+target's 64-byte-aligned one, which had the host write past the backing
+of any window whose width in bytes is not a multiple of 64.
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
  src/gallium/drivers/virgl/virgl_screen.c      |  16 +-
@@ -40,10 +44,10 @@ S8_UINT_Z24_UNORM), and the host's context failed on that depth buffer.
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
- .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 810 ++++++++++++++++++
+ .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 814 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 13 files changed, 1145 insertions(+), 14 deletions(-)
+ 13 files changed, 1149 insertions(+), 14 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -434,10 +438,10 @@ index 0000000..e39fb23
 +#endif
 diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
 new file mode 100644
-index 0000000..9e7c414
+index 0000000..f49ba74
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
-@@ -0,0 +1,810 @@
+@@ -0,0 +1,814 @@
 +/*
 + * Copyright 2014, 2015 Red Hat.
 + * Copyright 2026, RenkuOS.
@@ -851,7 +855,8 @@ index 0000000..9e7c414
 +
 +      struct pipe_box box;
 +      u_box_2d(0, 0, res->width, res->height, &box);
-+      virgl_haiku_transfer_put(vws, res, &box, res->stride, 0, 0, 0);
++      /* (the backing's own stride: the display target's is aligned) */
++      virgl_haiku_transfer_put(vws, res, &box, shm_stride, 0, 0, 0);
 +   }
 +
 +   virgl_resource_cache_entry_init(&res->cache_entry, params);
@@ -1162,8 +1167,11 @@ index 0000000..9e7c414
 +      box.depth = 1;
 +   }
 +
-+   virgl_haiku_transfer_get_internal(vws, res, &box, res->stride, 0, offset,
-+                                     level, true);
++   /* the backing's own stride, packed: the display target's (res->stride)
++    * is aligned to 64 bytes, and the host would write past the backing */
++   virgl_haiku_transfer_get_internal(vws, res, &box,
++                                     util_format_get_stride(res->format, res->width),
++                                     0, offset, level, true);
 +
 +   hws->sws->displaytarget_display(hws->sws, res->dt, winsys_drawable_handle,
 +                                   sub_box);
