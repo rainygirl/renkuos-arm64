@@ -31,9 +31,17 @@ virgl_probe (in /bin) checks it end to end: the capsets, a context, a
 64x64 render target the host clears to a known colour through a
 hand-encoded command stream, read back and compared. Exit 2 when no
 device offers 3D.
+
+A handle may ask for its transfers and command streams unfenced
+(VIRTIO_GPU_3D_SET_UNFENCED): the host answers once it has run them --
+what they read from and write to the backing is done -- rather than once
+its GPU has finished drawing, and VIRTIO_GPU_3D_WAIT then sends an empty
+command stream, fenced, to wait for the GPU. Fenced, every command
+stream waited for the host's GPU to go idle before the guest could
+encode the next one.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 02dfd953..20139344 100644
+index f3067772..0cdd4453 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
 @@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
@@ -46,10 +54,10 @@ index 02dfd953..20139344 100644
  	vm_cliptool
 diff --git a/headers/private/graphics/virtio/virtio_gpu_3d.h b/headers/private/graphics/virtio/virtio_gpu_3d.h
 new file mode 100644
-index 00000000..9ffbda15
+index 00000000..3381e06e
 --- /dev/null
 +++ b/headers/private/graphics/virtio/virtio_gpu_3d.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,126 @@
 +/*
 + * Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
 + */
@@ -63,7 +71,10 @@ index 00000000..9ffbda15
 +	context of its own (VIRTIO_GPU_3D_CONTEXT_INIT) and owns the resources it
 +	makes, which go with it when it is closed. Every command is done when its
 +	ioctl returns: the host has finished it (it is fenced), so
-+	VIRTIO_GPU_3D_WAIT has nothing to wait for.
++	VIRTIO_GPU_3D_WAIT has nothing to wait for. After VIRTIO_GPU_3D_SET_UNFENCED
++	transfers and command streams return once the host has run them: what
++	they read and write in the backing is done, while its GPU may still be
++	drawing; VIRTIO_GPU_3D_WAIT then waits for that.
 +
 +	Modelled on Linux's virtgpu_drm.h, without its GEM handles: a resource
 +	is named by its resource id, and its guest backing is an area to
@@ -97,7 +108,9 @@ index 00000000..9ffbda15
 +	VIRTIO_GPU_3D_SUBMIT,
 +		// virtio_gpu_3d_submit: a virgl command stream
 +	VIRTIO_GPU_3D_WAIT,
-+		// uint32: a resource id; returns at once (see above)
++		// uint32: a resource id (unused); waits for the host's GPU (see above)
++	VIRTIO_GPU_3D_SET_UNFENCED,
++		// uint32: 1 for transfers and command streams without a fence
 +};
 +
 +
@@ -172,7 +185,7 @@ index 00000000..9ffbda15
 +
 +#endif	/* VIRTIO_GPU_3D_H */
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index 3d71cfa3..af8a01ea 100644
+index 3d71cfa3..b2e0edca 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 @@ -9,6 +9,7 @@
@@ -191,7 +204,7 @@ index 3d71cfa3..af8a01ea 100644
  
  
  #define VIRTIO_GPU_DRIVER_MODULE_NAME "drivers/graphics/virtio_gpu/driver_v1"
-@@ -71,11 +73,36 @@ typedef struct {
+@@ -71,11 +73,37 @@ typedef struct {
  	mutex					openLock;
  	int32					openCount;
  	char					deviceName[64];	// as published, for clones
@@ -225,10 +238,11 @@ index 3d71cfa3..af8a01ea 100644
 +	uint32						contextId;	// 0 until VIRTIO_GPU_3D_CONTEXT_INIT
 +	virtio_gpu_3d_resource*		resources;
 +	uint32						resourceCount;
++	bool						unfenced;	// VIRTIO_GPU_3D_SET_UNFENCED
  } virtio_gpu_handle;
  
  
-@@ -109,6 +136,17 @@ static const uint32 kMaxFramebufferHeight = 4320;
+@@ -109,6 +137,17 @@ static const uint32 kMaxFramebufferHeight = 4320;
  
  static device_manager_info* sDeviceManager;
  
@@ -246,12 +260,13 @@ index 3d71cfa3..af8a01ea 100644
  
  static void virtio_gpu_vqwait(void* driverCookie, void* cookie);
  
-@@ -151,27 +189,31 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
+@@ -151,27 +190,39 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
  */
  status_t
  virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, void *response,
 -    size_t responseSize, const physical_entry* payload = NULL)
-+    size_t responseSize, const physical_entry* payload = NULL, uint32 payloadCount = 1)
++    size_t responseSize, const physical_entry* payload = NULL, uint32 payloadCount = 1,
++    bool fence = true)
  {
  	struct virtio_gpu_ctrl_hdr *hdr = (struct virtio_gpu_ctrl_hdr *)info->commandBuffer;
  	struct virtio_gpu_ctrl_hdr *responseHdr = (struct virtio_gpu_ctrl_hdr *)response;
@@ -261,8 +276,17 @@ index 3d71cfa3..af8a01ea 100644
 +
  	memcpy((void*)info->commandBuffer, cmd, cmdSize);
  	memset((void*)(info->commandBuffer + cmdSize), 0, responseSize);
- 	hdr->flags |= VIRTIO_GPU_FLAG_FENCE;
- 	hdr->fence_id = ++info->fenceId;
+-	hdr->flags |= VIRTIO_GPU_FLAG_FENCE;
+-	hdr->fence_id = ++info->fenceId;
++	// (unfenced, the host answers once it has run the command, not once
++	// its GPU has finished what the command asked of it)
++	if (fence) {
++		hdr->flags |= VIRTIO_GPU_FLAG_FENCE;
++		hdr->fence_id = ++info->fenceId;
++	} else {
++		hdr->flags &= ~VIRTIO_GPU_FLAG_FENCE;
++		hdr->fence_id = 0;
++	}
  
 -	physical_entry entries[] {
 -		{ info->commandPhysAddr, cmdSize },
@@ -288,7 +312,16 @@ index 3d71cfa3..af8a01ea 100644
  	if (!info->virtio->queue_is_empty(info->controlQueue))
  		return B_ERROR;
  
-@@ -695,6 +737,421 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
+@@ -190,7 +241,7 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
+ 
+ 	memcpy(response, (void*)(info->commandBuffer + cmdSize), responseSize);
+ 
+-	if (responseHdr->fence_id != info->fenceId) {
++	if (fence && responseHdr->fence_id != info->fenceId) {
+ 		ERROR("response fence id not right\n");
+ 	}
+ 	return B_OK;
+@@ -695,6 +746,448 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
  }
  
  
@@ -336,11 +369,12 @@ index 3d71cfa3..af8a01ea 100644
 +
 +static status_t
 +virtio_gpu_3d_simple_cmd(virtio_gpu_driver_info* info, void* cmd, size_t size,
-+	const physical_entry* payload = NULL, uint32 payloadCount = 1)
++	const physical_entry* payload = NULL, uint32 payloadCount = 1,
++	bool fence = true)
 +{
 +	struct virtio_gpu_ctrl_hdr response = {};
 +	status_t status = virtio_gpu_send_cmd(info, cmd, size, &response,
-+		sizeof(response), payload, payloadCount);
++		sizeof(response), payload, payloadCount, fence);
 +	if (status != B_OK)
 +		return status;
 +	if (response.type != VIRTIO_GPU_RESP_OK_NODATA) {
@@ -661,7 +695,8 @@ index 3d71cfa3..af8a01ea 100644
 +			transfer.level = request.level;
 +			transfer.stride = request.stride;
 +			transfer.layer_stride = request.layer_stride;
-+			return virtio_gpu_3d_simple_cmd(info, &transfer, sizeof(transfer));
++			return virtio_gpu_3d_simple_cmd(info, &transfer, sizeof(transfer),
++				NULL, 1, !handle->unfenced);
 +		}
 +
 +		case VIRTIO_GPU_3D_SUBMIT:
@@ -696,11 +731,36 @@ index 3d71cfa3..af8a01ea 100644
 +			submit.hdr.ctx_id = handle->contextId;
 +			submit.size = request.size;
 +			return virtio_gpu_3d_simple_cmd(info, &submit, sizeof(submit),
-+				payload, payloadCount);
++				payload, payloadCount, !handle->unfenced);
 +		}
 +
 +		case VIRTIO_GPU_3D_WAIT:
++		{
++			// unfenced, the host's GPU may still be at work: an empty
++			// command stream, fenced, returns once it is done with all of
++			// this context's
++			if (!handle->unfenced)
++				return B_OK;
++			if (handle->contextId == 0)
++				return B_NO_INIT;
++			struct virtio_gpu_cmd_submit submit = {};
++			submit.hdr.type = VIRTIO_GPU_CMD_SUBMIT_3D;
++			submit.hdr.ctx_id = handle->contextId;
++			submit.size = 0;
++			MutexLocker commandLocker(&info->commandLock);
++			return virtio_gpu_3d_simple_cmd(info, &submit, sizeof(submit));
++		}
++
++		case VIRTIO_GPU_3D_SET_UNFENCED:
++		{
++			uint32 unfenced;
++			if (length != sizeof(unfenced))
++				return B_BAD_VALUE;
++			if (user_memcpy(&unfenced, buffer, sizeof(unfenced)) != B_OK)
++				return B_BAD_ADDRESS;
++			handle->unfenced = unfenced != 0;
 +			return B_OK;
++		}
 +	}
 +
 +	return B_DEV_INVALID_IOCTL;
@@ -710,7 +770,7 @@ index 3d71cfa3..af8a01ea 100644
  //	#pragma mark - device module API
  
  
-@@ -704,13 +1161,19 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -704,13 +1197,19 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
  
@@ -732,7 +792,7 @@ index 3d71cfa3..af8a01ea 100644
  
  	// TODO read config
  
-@@ -720,6 +1183,7 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -720,6 +1219,7 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  		virtioQueues, NULL);
  	if (status != B_OK) {
  		ERROR("queue allocation failed (%s)\n", strerror(status));
@@ -740,7 +800,7 @@ index 3d71cfa3..af8a01ea 100644
  		return status;
  	}
  
-@@ -766,6 +1230,9 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -766,6 +1266,9 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  		goto err5;
  	}
  
@@ -750,7 +810,7 @@ index 3d71cfa3..af8a01ea 100644
  	*_cookie = info;
  	return B_OK;
  
-@@ -781,6 +1248,7 @@ err2:
+@@ -781,6 +1284,7 @@ err2:
  	info->commandArea = -1;
  err1:
  	info->virtio->free_queues(info->virtio_device);
@@ -758,7 +818,7 @@ index 3d71cfa3..af8a01ea 100644
  	return status;
  }
  
-@@ -791,8 +1259,18 @@ virtio_gpu_uninit_device(void* _cookie)
+@@ -791,8 +1295,18 @@ virtio_gpu_uninit_device(void* _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
  
@@ -777,7 +837,7 @@ index 3d71cfa3..af8a01ea 100644
  	delete_sem(info->commandDone);
  	info->commandDone = -1;
  	mutex_destroy(&info->commandLock);
-@@ -934,11 +1412,29 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
+@@ -934,11 +1448,29 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
  
@@ -808,7 +868,7 @@ index 3d71cfa3..af8a01ea 100644
  
  	// app_server opens the device once; accelerant clones (BWindowScreen)
  	// open it again and must share the display, not set up a new one
-@@ -975,6 +1471,12 @@ virtio_gpu_free(void* cookie)
+@@ -975,6 +1507,12 @@ virtio_gpu_free(void* cookie)
  	virtio_gpu_handle* handle = (virtio_gpu_handle*)cookie;
  	virtio_gpu_driver_info* info = handle->info;
  
@@ -821,7 +881,7 @@ index 3d71cfa3..af8a01ea 100644
  	MutexLocker openLocker(&info->openLock);
  	// app_server gone: the whole screen again, as nothing says what changes
  	if (info->damageOwner == handle) {
-@@ -1026,6 +1528,9 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+@@ -1026,6 +1564,9 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  
  	// TRACE("ioctl(op = %lx)\n", op);
  
@@ -831,7 +891,7 @@ index 3d71cfa3..af8a01ea 100644
  	switch (op) {
  		case B_GET_ACCELERANT_SIGNATURE:
  			dprintf(DEVICE_NAME ": acc: %s\n", ACCELERANT_NAME);
-@@ -1209,7 +1714,9 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
+@@ -1209,7 +1750,9 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
  	info->commandDone = -1;
  	info->updateThread = -1;
  	info->damageSem = -1;
@@ -841,7 +901,7 @@ index 3d71cfa3..af8a01ea 100644
  
  	info->node = node;
  
-@@ -1223,6 +1730,7 @@ virtio_gpu_uninit_driver(void* _cookie)
+@@ -1223,6 +1766,7 @@ virtio_gpu_uninit_driver(void* _cookie)
  {
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
@@ -849,7 +909,7 @@ index 3d71cfa3..af8a01ea 100644
  	mutex_destroy(&info->openLock);
  	free(info);
  }
-@@ -1247,9 +1755,19 @@ virtio_gpu_register_child_devices(void* _cookie)
+@@ -1247,9 +1791,19 @@ virtio_gpu_register_child_devices(void* _cookie)
  	if (status != B_OK) {
  		sDeviceManager->free_id(VIRTIO_GPU_DEVICE_ID_GENERATOR, id);
  		info->deviceName[0] = '\0';
