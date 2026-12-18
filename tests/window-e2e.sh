@@ -411,6 +411,77 @@ PY
 		sleep 4
 		qmp screendump "$E2E_DIR/virgl-glprobe.ppm" || true
 	fi
+	# Frame rates: glprobe --bench, on the host's GPU and in software
+	probe=""
+	for p in '~/config/non-packaged/bin/glprobe' /boot/system/bin/glprobe; do
+		guest "test -x $p" 2>/dev/null && { probe="$p"; break; }
+	done
+	if [ -n "$probe" ]; then
+		for mode in virgl software; do
+			env=""
+			[ "$mode" = software ] && env="LIBGL_ALWAYS_SOFTWARE=1"
+			out="$(guest "rm -f /tmp/glbench.out; ( $env $probe --bench 10 >/tmp/glbench.out 2>&1 ) </dev/null >/dev/null 2>&1 &
+				for i in \$(seq 1 90); do grep -q '^fps: \|FAIL' /tmp/glbench.out 2>/dev/null && break; sleep 1; done
+				sleep 1; grep -E '^(GL_RENDERER|fps):' /tmp/glbench.out; killall -9 glprobe 2>/dev/null; true" 2>&1)" || true
+			fps="$(echo "$out" | sed -n 's/^fps: \([0-9.]*\).*/\1/p' | head -1)"
+			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
+			if [ -n "$fps" ]; then
+				pass "virgl: $fps frames a second on $renderer (20000 lit triangles, 512x512)"
+				echo "$mode $fps $renderer" >> "$E2E_DIR/virgl-fps.txt"
+			else
+				note "virgl: no frame rate from glprobe on $mode ($(echo "$out" | tr '\n' ' ' | head -c 200))"
+			fi
+		done
+	fi
+	# GLTeapot (arm64-patch 0115), on the host's GPU: its window, from a
+	# screendump, is a picture, not an empty view
+	if guest 'test -x /boot/system/demos/GLTeapot' 2>/dev/null; then
+		guest 'rm -f /tmp/teapot.out; /boot/system/demos/GLTeapot </dev/null >/tmp/teapot.out 2>&1 &' || true
+		teapot=""
+		for _ in $(seq 1 30); do
+			teapot="$(guest_windows 2>/dev/null | grep -i 'teapot' | head -1)"
+			[ -n "$teapot" ] && break
+			sleep 2
+		done
+		sleep 8
+		qmp screendump "$E2E_DIR/virgl-teapot.ppm" || true
+		echo "      GLTeapot: $(guest 'cat /tmp/teapot.out' 2>&1 | tr '\n' ' ' | head -c 300)"
+		if [ -n "$teapot" ]; then
+			read -r _ _ l t r b _ <<<"$teapot"
+			result="$(python3 -I - "$E2E_DIR/virgl-teapot.ppm" "$l" "$t" "$r" "$b" <<'PY' 2>&1
+import sys
+data = open(sys.argv[1], "rb").read()
+head = data.split(b"\n", 3)
+w, h = map(int, head[1].split())
+pixels = head[3]
+l, t, r, b = (int(float(v)) for v in sys.argv[2:6])
+# inside the window, below its title bar
+colours, warm = set(), 0
+for y in range(max(t + 30, 0), min(b - 5, h), 3):
+    for x in range(max(l + 5, 0), min(r - 5, w), 3):
+        p = pixels[(y * w + x) * 3:(y * w + x) * 3 + 3]
+        colours.add(p)
+        if p[0] > 120 and p[0] > p[2] + 40:
+            warm += 1
+print(len(colours), warm)
+PY
+)"
+			colours="${result% *}"; warm="${result#* }"
+			# (a shaded teapot is many colours; an empty view is one)
+			if [ "${colours:-0}" -gt 30 ] 2>/dev/null; then
+				pass "virgl: GLTeapot draws its teapot on the host's GPU ($colours colours, $warm warm pixels in its window)"
+			else
+				fail "virgl: GLTeapot's window looks empty ($result)"
+			fi
+		else
+			fail "virgl: no GLTeapot window ($(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300))"
+		fi
+		guest 'grep -q "Using virgl" /tmp/teapot.out' && pass "virgl: GLTeapot on virgl" \
+			|| fail "virgl: GLTeapot not on virgl: $(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300)"
+		guest 'killall GLTeapot 2>/dev/null; true' || true
+	else
+		note "virgl: no GLTeapot on this image (before arm64-patch 0115)"
+	fi
 	# E2E_VIRGL_ONLY=1: only that, then the launcher shuts the guest down
 	if [ "${E2E_VIRGL_ONLY:-0}" = 1 ]; then
 		COMPLETED=1

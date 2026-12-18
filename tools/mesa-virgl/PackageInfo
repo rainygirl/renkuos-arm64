@@ -1,5 +1,5 @@
 name			mesa_virgl
-version			22.0.5-1
+version			22.0.5-2
 architecture		arm64
 summary			"OpenGL on the host's GPU, through virtio_gpu's virgl"
 description		"Mesa's virgl driver as an OpenGL renderer add-on (\"Virgl\"): \
@@ -19,7 +19,7 @@ licenses		{
 	"MIT"
 }
 provides		{
-	mesa_virgl = 22.0.5-1
+	mesa_virgl = 22.0.5-2
 	cmd:glprobe
 }
 requires		{

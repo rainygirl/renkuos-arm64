@@ -1,0 +1,37 @@
+From: RENKU arm64
+Subject: [PATCH] OpenGL: GLTeapot on the image
+
+The minimum profile has no demos. OpenGL draws now (mesa_virgl, 0114): on
+the host's GPU with RENKU_GPU=virgl (0113), with Mesa's softpipe
+otherwise. GLTeapot, Haiku's own OpenGL demo (built against mesa_devel
+and glu_devel, which the RenkuPorts repository has), shows it, in
+Deskbar's Demos menu; glu, which it needs, comes onto the image with it.
+---
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index 4cbc3e66..7a1baff3 100644
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -310,6 +310,7 @@ rule DefineDefaultBuildProfiles
+ 			if $(TARGET_PACKAGING_ARCH) = arm64 {
+ 				AddHaikuImageSystemPackages
+ 					mesa_virgl
++					glu
+ 					;
+ 			}
+ 
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 0cdd4453..3950b408 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -242,6 +242,11 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
+ ] ;
+ 
+ SYSTEM_DEMOS = ;
++# OpenGL's demo, GLTeapot: drawn by the host's GPU with RENKU_GPU=virgl
++# (0113, mesa_virgl of 0114), by Mesa's softpipe otherwise
++if $(TARGET_PACKAGING_ARCH) = arm64 {
++	SYSTEM_DEMOS = [ FFilterByBuildFeatures GLTeapot@mesa ] ;
++}
+ 
+ 
+ rule HaikuImageGetSystemLibs
