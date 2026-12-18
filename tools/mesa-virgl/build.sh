@@ -108,10 +108,19 @@ meson setup "$BUILD" "$SRC" --cross-file "$WORK/cross.ini" \
 	-Dglx=disabled -Dgbm=disabled -Dzstd=disabled -Dvalgrind=disabled \
 	-Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false \
 	-Dshared-glapi=enabled -Dgles1=disabled -Dgles2=enabled
-ninja -C "$BUILD" src/gallium/targets/haiku-softpipe/libvirglhgl.so src/hgl/libGL.so
+# (the add-on and libGL, which it links against: their target names as
+# this meson writes them)
+targets="$(ninja -C "$BUILD" -t targets all | cut -d: -f1 \
+	| grep -E '^src/(gallium/targets/haiku-softpipe/libvirglhgl|hgl/libGL)\.so[.0-9]*$' | sort -u)"
+echo "targets: $targets"
+[ -n "$targets" ] || { echo "no libvirglhgl/libGL targets" >&2; exit 1; }
+# shellcheck disable=SC2086
+ninja -C "$BUILD" $targets
 
 ADDON="$(find "$BUILD/src/gallium/targets/haiku-softpipe" -maxdepth 1 -name 'libvirglhgl.so*' -type f | head -1)"
 LIBGL_DIR="$BUILD/src/hgl"
+ls -l "$LIBGL_DIR"/libGL* "$ADDON"
+[ -e "$LIBGL_DIR/libGL.so" ] || ln -sf "$(basename "$(ls "$LIBGL_DIR"/libGL.so* | head -1)")" "$LIBGL_DIR/libGL.so"
 "$CROSS-strip" -o "$OUT/Virgl" "$ADDON"
 
 "$CROSS-g++" --sysroot="$SYSROOT" -O2 -o "$OUT/glprobe" "$HERE/glprobe.cpp" \
