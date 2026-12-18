@@ -174,6 +174,32 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   undo that, and is not planned.
 - WebKit's accelerated compositing is out of scope until GL apps are solid.
 
+## Status
+
+- **Milestone 1 done.** QEMU with virgl run 50210250768 built the bundle
+  (ANGLE cached) and booted the release ISO with it. GitHub's macos-15
+  runner has a Metal device: `-display cocoa,gl=es` (ANGLE) and `gl=core`
+  both start there. Build ISO run 50215063506 (virgl-e2e, `virgl_full`) ran
+  the whole of `tests/window-e2e.sh` with `RENKU_GPU=virgl` on a new image
+  and passed: desktop, damage, drop, clipboard, seamless (pixels, menus,
+  drag out, two displays), close = clean shutdown, power button.
+- **Milestone 2 done.** 0113 in Build ISO run 50210271066 (boot-smoke,
+  desktop-e2e and window-e2e green: nothing changed for 2D); `virgl_probe`
+  in the guest on the Mac runner: capsets 1 (v1, 308 bytes) and 2 (v2, 1408
+  bytes), a 64x64 render target cleared on the host through ANGLE/Metal
+  read back as b=191 g=128 r=64 a=255 (runs 50213562711, 50215063506).
+- **Next: milestone 3**, Mesa. The image's Mesa is 22.0.5 (RenkuPorts:
+  `mesa`, `mesa_devel`, `mesa_swpipe`). Its virgl `vtest` winsys already
+  works the way the kernel interface does (protocol 2: a shared backing per
+  resource, transfers with an offset, presentation through a `sw_winsys`
+  displaytarget), so the Haiku winsys is that winsys with
+  `virgl_vtest_socket.c` replaced by the ioctls, and the add-on is
+  `targets/haiku-softpipe` creating `virgl_create_screen()` over it,
+  wrapping `hgl_create_sw_winsys()`, falling back to softpipe. Built by
+  cross-compiling Mesa 22.0.5 with the HaikuPorts patchset in Build ISO's
+  build job (the cross tools are there), tried first by copying the add-on
+  into a running guest, then packaged onto the image.
+
 ## Order, each step green on CI before the next
 
 1. **Host QEMU** -- `qemu-virgl.yml` builds the bundle (ANGLE cached by its
