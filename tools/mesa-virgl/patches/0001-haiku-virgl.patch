@@ -1,4 +1,4 @@
-From c5c8ea57e69409be9b9ef65c22dff6b8bcd0100a Mon Sep 17 00:00:00 2001
+From 2387b576c8f8a84954d064c286314fa53878a583 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -37,6 +37,10 @@ of any window whose width in bytes is not a multiple of 64.
 The Virgl add-on never draws in direct mode: frames go through app_server
 (DrawBitmap), which a virtio_gpu screen needs to know what changed, rather
 than into the screen's memory (GLTeapot, a BDirectWindow, crashed there).
+
+Display targets with alignment 4: hgl's BBitmap keeps width * 4 bytes a
+row whatever it is told, and a 64-byte stride ran copies past its end for
+widths that are not a multiple of 16.
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
  src/gallium/drivers/virgl/virgl_screen.c      |  16 +-
@@ -48,10 +52,10 @@ than into the screen's memory (GLTeapot, a BDirectWindow, crashed there).
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
- .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 814 ++++++++++++++++++
+ .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 817 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 13 files changed, 1158 insertions(+), 14 deletions(-)
+ 13 files changed, 1161 insertions(+), 14 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -459,10 +463,10 @@ index 0000000..e39fb23
 +#endif
 diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
 new file mode 100644
-index 0000000..f49ba74
+index 0000000..838cb52
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,817 @@
 +/*
 + * Copyright 2014, 2015 Red Hat.
 + * Copyright 2026, RenkuOS.
@@ -813,8 +817,11 @@ index 0000000..f49ba74
 +   res->area = -1;
 +
 +   if (bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) {
++      /* alignment 4: hgl's display target is a BBitmap made with its own
++       * bytes per row (width * 4), whatever alignment it is told, so a
++       * larger one had copies run past the bitmap's end */
 +      res->dt = hws->sws->displaytarget_create(hws->sws, bind, format,
-+                                               width, height, 64,
++                                               width, height, 4,
 +                                               map_front_private,
 +                                               &res->stride);
 +   }
