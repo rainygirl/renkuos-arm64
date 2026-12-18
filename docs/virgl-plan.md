@@ -188,17 +188,27 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   in the guest on the Mac runner: capsets 1 (v1, 308 bytes) and 2 (v2, 1408
   bytes), a 64x64 render target cleared on the host through ANGLE/Metal
   read back as b=191 g=128 r=64 a=255 (runs 50213562711, 50215063506).
-- **Next: milestone 3**, Mesa. The image's Mesa is 22.0.5 (RenkuPorts:
-  `mesa`, `mesa_devel`, `mesa_swpipe`). Its virgl `vtest` winsys already
-  works the way the kernel interface does (protocol 2: a shared backing per
-  resource, transfers with an offset, presentation through a `sw_winsys`
-  displaytarget), so the Haiku winsys is that winsys with
-  `virgl_vtest_socket.c` replaced by the ioctls, and the add-on is
-  `targets/haiku-softpipe` creating `virgl_create_screen()` over it,
-  wrapping `hgl_create_sw_winsys()`, falling back to softpipe. Built by
-  cross-compiling Mesa 22.0.5 with the HaikuPorts patchset in Build ISO's
-  build job (the cross tools are there), tried first by copying the add-on
-  into a running guest, then packaged onto the image.
+- **Milestone 3 done.** `tools/mesa-virgl/build.sh` cross-compiles Mesa
+  22.0.5 (the image's mesa) with HaikuPorts' patchset and
+  `tools/mesa-virgl/patches/0001-haiku-virgl.patch` in Build ISO's
+  `mesa-virgl` job (cross tools from the build's cache, `haiku_devel` from
+  its `haiku-sdk` artifact): the Haiku virgl winsys is vtest's with the
+  0113 ioctls for its socket, and the "Virgl" add-on is
+  `targets/haiku-softpipe` with virgl's screen (softpipe without a device,
+  or the system's "Software Pipe" when there is one). What it took beyond
+  the winsys: hgl passing its context to `flush_frontbuffer`, a
+  depth/stencil format the host has (`S8_UINT_Z24_UNORM`), virgl's GLES
+  tweaks at driconf's defaults, no shader disk cache without build ids.
+  Run 50230104358: `glprobe` (a BGLView, a clear and a triangle) got
+  `GL_RENDERER` "virgl (ANGLE (Apple, ANGLE Metal Renderer: Apple
+  Paravirtual device))", read both colours back exactly and showed them in
+  its window. 0114 puts `mesa_virgl` on the image (it had no renderer at
+  all). `RENKU_VIRGL_TRACE=1` prints the winsys's every ioctl.
+- **Next: milestone 4**, applications: GLTeapot built onto the image (from
+  the tree, against `mesa_devel`), drawn on the host's GPU, with a pixel
+  test in window-e2e (its window from a screendump: not blank, not the
+  software picture), and its frame rate against softpipe's; then larger GL
+  programs as far as they go.
 
 ## Order, each step green on CI before the next
 
