@@ -689,10 +689,13 @@ if [ -n "$deskbar" ]; then
 	next_minute() { [ "$(guest 'date +%H%M' 2>/dev/null)" != "$minute" ]; }
 	wait_for 75 next_minute || true
 	sleep 3
-	qmp screendump "$E2E_DIR/clock-screen.ppm" || true
-	sleep 1
-	notch picture "$dtoken" "$E2E_DIR/clock-window.ppm" >/dev/null
-	stale="$(python3 -I - "$E2E_DIR/clock-screen.ppm" "$E2E_DIR/clock-window.ppm" "$dx" "$dy" <<'PY'
+	# (the CPU meter next to the clock can move between the two pictures
+	# on a busy host: taken again then)
+	for _ in 1 2 3; do
+		qmp screendump "$E2E_DIR/clock-screen.ppm" || true
+		sleep 1
+		notch picture "$dtoken" "$E2E_DIR/clock-window.ppm" >/dev/null
+		stale="$(python3 -I - "$E2E_DIR/clock-screen.ppm" "$E2E_DIR/clock-window.ppm" "$dx" "$dy" <<'PY'
 import sys
 def ppm(path):
     data = open(path, "rb").read()
@@ -724,8 +727,11 @@ for oy in (0, 1, -1):
             best = (off, total)
 print(*(best or (0, 0)))
 PY
-)"
-	read -r off total <<<"$stale"
+	)"
+		read -r off total <<<"$stale"
+		[ -n "$total" ] && [ "$total" -gt 0 ] && [ "$off" -le $(( total / 500 )) ] && break
+		sleep 2
+	done
 	if [ -n "$total" ] && [ "$total" -gt 0 ] && [ "$off" -le $(( total / 500 )) ]; then
 		pass "a change inside a window shows on the Mac (Deskbar's clock: $off of $total pixels differ)"
 	else
