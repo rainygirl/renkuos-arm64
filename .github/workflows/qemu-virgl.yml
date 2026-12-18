@@ -9,10 +9,19 @@
 #          ISO with RENKU_GPU=virgl -- TCG, as a macOS runner offers no
 #          hypervisor to a guest of its own
 #
-# No release is made from here.
+# No release is made from here. Also on a push to the virgl branch that
+# changes what it builds or tests (a workflow only on that branch cannot be
+# started by hand).
 name: QEMU with virgl
 
 on:
+  push:
+    branches: [virgl]
+    paths:
+      - tools/qemu-virgl/**
+      - .github/workflows/qemu-virgl.yml
+      - run-qemu-renku-arm64.sh
+      - tests/window-e2e.sh
   workflow_dispatch:
     inputs:
       qemu_run:
