@@ -183,6 +183,7 @@ guest() {
 		rc=0
 		ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
+			-o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
 			-o BatchMode=yes -p "$SSH_PORT" baron@127.0.0.1 "$@" || rc=$?
 		[ "$rc" = 255 ] && [ -z "${GUEST_NO_RETRY:-}" ] || return "$rc"
 		sleep 3
@@ -1228,11 +1229,14 @@ fi
 # while a packet was being handled deadlocked the whole stack). The guest
 # does it by itself (the SSH session goes with the interface); the Mac
 # downloads a file from the share meanwhile. (Down drops the route DHCP gave;
-# auto-config asks for it again, as net_server does on a new link.)
+# auto-config asks for it again, as net_server does on a new link. An SSH
+# session open across a down waits for TCP to give up, a quarter of an hour:
+# guest() has the server answer every 10 s instead.)
 NET_DEV="$(guest "ifconfig | grep -o '^/dev/net/[^ ]*' | head -1" 2>/dev/null || true)"
 if [ -n "$NET_DEV" ] && head -c 8388608 /dev/urandom > "$E2E_DIR/link-file" \
 		&& curl -fs -m 60 -T "$E2E_DIR/link-file" "$SHARE/e2e-link-file" >/dev/null; then
 	guest "rm -f /tmp/e2e-link-done; nohup sh -c '
+		sleep 3
 		( while [ ! -e /tmp/e2e-link-done ]; do curl -s -m 10 -o /dev/null https://example.com; done ) &
 		for i in 1 2 3; do ifconfig $NET_DEV down; sleep 2; ifconfig $NET_DEV up; sleep 8; done
 		ifconfig $NET_DEV auto-config; sleep 3
