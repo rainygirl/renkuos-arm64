@@ -34,6 +34,9 @@
 #     for the Mac's CUPS; with E2E_PRINT_BIN (a guest program that prints a
 #     page to the default printer) the page reaches it as a PDF;
 #   - files copied go both ways, for Tracker's Paste and the Finder's (0079);
+#   - the camera (0111): CodyCam shows "Mac Camera", the launcher's test
+#     pattern (RENKU_CAMERA=test, never a real camera), through the media
+#     kit, and the camera is let go when CodyCam quits;
 #   - the keymap and Korean input follow the Mac's input source, sent as
 #     the dylib sends it (tests/input-source-peer.py; 0072);
 #   - the Mac's languages and time zone (RENKU_MAC_LOCALE) taken where
@@ -135,6 +138,9 @@ if [ "$(uname -s)" = Darwin ]; then
 else
 	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
 fi
+# The camera (0111): the launcher's test pattern, never a camera of the
+# machine's own
+export RENKU_CAMERA=test
 # The Mac's languages and time zone, as the test gives them (0074), and
 # where the Mac's crash reports and shortcuts go (0075, 0074)
 export RENKU_MAC_LOCALE="languages=en_GB,en;conventions=en_GB;timezone=Asia/Seoul"
@@ -834,6 +840,65 @@ if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
 	fi
 else
 	skip_check "the Mac's input source (0072)"
+fi
+
+# The camera (0111): "Mac Camera" is the guest's video input, and CodyCam
+# shows it -- the launcher's test pattern (RENKU_CAMERA=test), colour bars,
+# through the media kit: frames reach CodyCam, the bars are on the screen,
+# and the camera is let go once CodyCam quits.
+camera_log() { guest 'grep "Mac Camera:" /var/log/syslog' 2>/dev/null || true; }
+camera_first_frame() { camera_log | grep -q "Mac Camera: the first frame went out"; }
+camera_bars() {	# the test pattern's yellow, cyan and magenta on the screen
+	screenshot camera >/dev/null || return 1
+	python3 -I - "$E2E_DIR/camera.ppm" <<'PY'
+import sys
+import re
+data = open(sys.argv[1], "rb").read()
+head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", data)
+w, h = int(head.group(1)), int(head.group(2))
+pixels = data[head.end():head.end() + w * h * 3]
+want = {"yellow": (1, 1, 0), "cyan": (0, 1, 1), "magenta": (1, 0, 1)}
+count = dict.fromkeys(want, 0)
+for i in range(0, len(pixels) - 2, 3):
+    rgb = pixels[i:i + 3]
+    for name, on in want.items():
+        if all(v > 235 if o else v < 20 for v, o in zip(rgb, on)):
+            count[name] += 1
+print(" ".join("%s=%d" % kv for kv in count.items()))
+sys.exit(0 if min(count.values()) >= 500 else 1)
+PY
+}
+if guest 'test -e /boot/system/add-ons/media/mac_camera.media_addon && test -e /boot/system/apps/CodyCam'; then
+	guest '(/boot/system/apps/CodyCam >/dev/null 2>&1 &)' || true
+	if wait_for 90 camera_first_frame; then
+		sleep 5
+		bars="" shown=0
+		for i in 1 2 3 4 5; do
+			if bars="$(camera_bars)"; then shown=1; break; fi
+			sleep 3
+		done
+		if [ "$shown" = 1 ]; then
+			pass "CodyCam shows the Mac Camera's test pattern ($bars)"
+		else
+			fail "CodyCam runs, but the test pattern is not on the screen (${bars:-no screen}; camera.ppm)"
+		fi
+		guest 'hey CodyCam quit' >/dev/null 2>&1 || true
+		frames=""
+		for i in $(seq 1 20); do
+			frames="$(camera_log | sed -n 's/.*Mac Camera: stopped after \([0-9]*\) frames.*/\1/p' | tail -1)"
+			[ -n "$frames" ] && break
+			sleep 2
+		done
+		if [ -n "$frames" ] && [ "$frames" -ge 10 ]; then
+			pass "the Mac Camera sent $frames frames from the launcher's test pattern, and stopped when CodyCam quit"
+		else
+			fail "the Mac Camera did not stop after CodyCam quit, or sent too few frames (${frames:-none})"
+		fi
+	else
+		fail "no frame of the Mac Camera reached CodyCam ($(camera_log | tail -3 | tr '\n' ' '))"
+	fi
+else
+	skip_check "the Mac's camera (0111)"
 fi
 
 # A notification shown in RenkuOS is shown on the Mac too (0058)

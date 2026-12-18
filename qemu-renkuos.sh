@@ -170,7 +170,7 @@ fetch() {  # $1 = repo path; keeps the cached copy when offline
       mv "$1.part" "$1"
       # a changed source invalidates what is built from it
       case "$1" in
-        tools/qemu-notch/*.m) rm -f tools/qemu-notch/libqemu-notch.dylib tools/qemu-notch/mic-status ;;
+        tools/qemu-notch/*.m) rm -f tools/qemu-notch/libqemu-notch.dylib tools/qemu-notch/mic-status tools/qemu-notch/camera ;;
       esac
     else
       rm -f "$1.part"
@@ -185,12 +185,14 @@ fetch run-qemu-renku-arm64.sh
 fetch tools/qemu-notch/build.sh
 fetch tools/qemu-notch/qemu-notch.m
 fetch tools/qemu-notch/mic-status.m
+fetch tools/qemu-notch/camera.m
 fetch tools/mac-folder.pl
+fetch tools/camera-test.pl
 fetch tools/iso-delta.pl
 fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
 chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
-if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ]; then
+if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; then
   log "Building the notch dylib"
   tools/qemu-notch/build.sh >/dev/null || die "could not build libqemu-notch.dylib"
 fi

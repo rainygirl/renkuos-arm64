@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds libqemu-notch.dylib next to this script (see qemu-notch.m), and
-# mic-status (see mic-status.m).
+# Builds libqemu-notch.dylib next to this script (see qemu-notch.m),
+# mic-status (see mic-status.m) and camera (see camera.m).
 #
 # The default SDK can be newer than the linker that ships with it (Command
 # Line Tools 27.2's .tbd files name an arm64e.x1 architecture its ld does not
@@ -15,6 +15,11 @@ build() {
 		clang ${1:+-isysroot "$1"} -fobjc-arc -O2 -framework AVFoundation -framework Foundation \
 			-o mic-status mic-status.m 2>/dev/null || rm -f mic-status
 	fi
+	if [ -f camera.m ]; then
+		clang ${1:+-isysroot "$1"} -fobjc-arc -O2 -framework AVFoundation -framework CoreMedia \
+			-framework CoreVideo -framework Foundation \
+			-o camera camera.m 2>/dev/null || rm -f camera
+	fi
 	return 0
 }
 if ! build ""; then
@@ -25,4 +30,4 @@ if ! build ""; then
 	done
 	[ -n "$ok" ] || { echo "no SDK links qemu-notch.m" >&2; exit 1; }
 fi
-[ -x mic-status ] && echo "built $(pwd)/libqemu-notch.dylib and mic-status" || echo "built $(pwd)/libqemu-notch.dylib"
+echo "built $(pwd)/libqemu-notch.dylib$([ -x mic-status ] && echo ", mic-status")$([ -x camera ] && echo ", camera")"
