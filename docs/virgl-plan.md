@@ -323,6 +323,23 @@ pending, for what still waits on a fence (glFinish, glClientWaitSync,
 `RENKU_VIRGL_FENCED=1`). The image's mesa_virgl is 22.0.5-4, with the
 unfenced winsys.
 
+With that QEMU (run 50302157619) and the ISO and Mesa of run 50308688438,
+on the same M4 Pro:
+
+| a frame | unfenced | fenced |
+|---------|----------|--------|
+| submit (1, 9.5 KB) | 0.329 ms | 1.768 ms |
+| from host (1 MB) | 0.833 ms | 0.609 ms |
+| copy into the BBitmap | 0.020 ms | 0.020 ms |
+| to the view | 0.221 ms | 0.285 ms |
+| the rest | 2.674 ms | 1.504 ms |
+| a frame | 4.08 ms | 4.19 ms |
+| frame rate (glprobe) | 244.0 fps | 239.5 fps |
+
+softpipe: 73.5 fps. The fenced submit is down from 10.6 ms to 1.8 ms,
+and what waits on a fence now runs about as fast as what does not.
+GLTeapot from /boot draws on the host's GPU.
+
 ## Order, each step green on CI before the next
 
 1. **Host QEMU** -- `qemu-virgl.yml` builds the bundle (ANGLE cached by its
