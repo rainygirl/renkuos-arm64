@@ -356,8 +356,11 @@ PY
 	# at first, with glprobe
 	if [ -n "${E2E_VIRGL_GL_DIR:-}" ] && [ -f "$E2E_VIRGL_GL_DIR/Virgl" ]; then
 		guest 'mkdir -p ~/config/non-packaged/add-ons/opengl ~/config/non-packaged/bin' || true
+		# (with its symbols when there is such a build: crash reports name them)
+		addon="$E2E_VIRGL_GL_DIR/Virgl"
+		[ -f "$E2E_VIRGL_GL_DIR/Virgl.unstripped" ] && addon="$E2E_VIRGL_GL_DIR/Virgl.unstripped"
 		guest 'cat > ~/config/non-packaged/add-ons/opengl/Virgl && chmod 755 ~/config/non-packaged/add-ons/opengl/Virgl' \
-			< "$E2E_VIRGL_GL_DIR/Virgl" || true
+			< "$addon" || true
 		guest 'cat > ~/config/non-packaged/bin/glprobe && chmod 755 ~/config/non-packaged/bin/glprobe' \
 			< "$E2E_VIRGL_GL_DIR/glprobe" || true
 		for mode in virgl software; do
@@ -396,9 +399,10 @@ PY
 		if [ -n "${E2E_VIRGL_HPKG_OUT:-}" ] && [ -f "$DIR/tools/mesa-virgl/PackageInfo" ]; then
 			mkdir -p "$E2E_VIRGL_HPKG_OUT"
 			guest 'rm -rf /tmp/mesa_virgl && mkdir -p /tmp/mesa_virgl/add-ons/opengl /tmp/mesa_virgl/bin \
-				&& cp ~/config/non-packaged/add-ons/opengl/Virgl /tmp/mesa_virgl/add-ons/opengl/ \
 				&& cp ~/config/non-packaged/bin/glprobe /tmp/mesa_virgl/bin/ \
 				&& cat > /tmp/mesa_virgl/.PackageInfo' < "$DIR/tools/mesa-virgl/PackageInfo" || true
+			guest 'cat > /tmp/mesa_virgl/add-ons/opengl/Virgl && chmod 755 /tmp/mesa_virgl/add-ons/opengl/Virgl' \
+				< "$E2E_VIRGL_GL_DIR/Virgl" || true
 			name="mesa_virgl-$(sed -n 's/^version[[:space:]]*//p' "$DIR/tools/mesa-virgl/PackageInfo")-arm64.hpkg"
 			if guest "package create -C /tmp/mesa_virgl /tmp/$name >/dev/null && package list /tmp/$name | tail -5" \
 					&& guest "cat /tmp/$name" > "$E2E_VIRGL_HPKG_OUT/$name" && [ -s "$E2E_VIRGL_HPKG_OUT/$name" ]; then

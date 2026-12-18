@@ -123,6 +123,8 @@ LIBGL_DIR="$BUILD/src/hgl"
 ls -l "$LIBGL_DIR"/libGL* "$ADDON"
 [ -e "$LIBGL_DIR/libGL.so" ] || ln -sf "$(basename "$(ls "$LIBGL_DIR"/libGL.so* | head -1)")" "$LIBGL_DIR/libGL.so"
 "$CROSS-strip" -o "$OUT/Virgl" "$ADDON"
+# (with its symbols, for a crash report that names them)
+cp "$ADDON" "$OUT/Virgl.unstripped"
 # nothing beyond what the image has: the GL kit, Haiku's own and libstdc++
 needed="$("$CROSS-readelf" -d "$OUT/Virgl" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
 for lib in $needed; do

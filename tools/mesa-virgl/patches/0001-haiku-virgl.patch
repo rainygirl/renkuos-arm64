@@ -1,4 +1,4 @@
-From 418aa1b846e1a4af8e63c7786a02d49e4940a674 Mon Sep 17 00:00:00 2001
+From c5c8ea57e69409be9b9ef65c22dff6b8bcd0100a Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -33,6 +33,10 @@ S8_UINT_Z24_UNORM), and the host's context failed on that depth buffer.
 Front-buffer transfers use the backing's packed stride, not the display
 target's 64-byte-aligned one, which had the host write past the backing
 of any window whose width in bytes is not a multiple of 64.
+
+The Virgl add-on never draws in direct mode: frames go through app_server
+(DrawBitmap), which a virtio_gpu screen needs to know what changed, rather
+than into the screen's memory (GLTeapot, a BDirectWindow, crashed there).
 ---
  src/gallium/drivers/virgl/meson.build         |  15 +-
  src/gallium/drivers/virgl/virgl_screen.c      |  16 +-
@@ -40,14 +44,14 @@ of any window whose width in bytes is not a multiple of 64.
  src/gallium/frontends/hgl/hgl_context.h       |   2 +-
  src/gallium/meson.build                       |   9 +-
  .../targets/haiku-softpipe/GalliumContext.cpp |  28 +-
- .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
+ .../haiku-softpipe/SoftwareRenderer.cpp       |  64 ++
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
  .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 814 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 13 files changed, 1149 insertions(+), 14 deletions(-)
+ 13 files changed, 1158 insertions(+), 14 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -282,7 +286,7 @@ index 760381a..2c67d54 100644
  	// Create state tracker framebuffers
  	context->buffer = hgl_create_st_framebuffer(context, wsContext);
 diff --git a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp b/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
-index 6939e53..cb4bcba 100644
+index 6939e53..3bef05e 100644
 --- a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
 +++ b/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
 @@ -35,11 +35,66 @@
@@ -352,6 +356,23 @@ index 6939e53..cb4bcba 100644
  
  struct RasBuffer
  {
+@@ -284,7 +339,16 @@ SoftwareRenderer::CopyPixelsIn(BBitmap *bitmap, BPoint location)
+ void
+ SoftwareRenderer::EnableDirectMode(bool enabled)
+ {
++#ifdef HGL_VIRGL
++	// Frames go through app_server (DrawBitmap), never straight into the
++	// screen's memory: a virtio_gpu screen sends the host only what
++	// app_server says it changed, and does not let others write it
++	// (GLTeapot, a BDirectWindow, crashed copying into it).
++	(void)enabled;
++	fDirectModeEnabled = false;
++#else
+ 	fDirectModeEnabled = enabled;
++#endif
+ }
+ 
+ 
 diff --git a/src/gallium/targets/haiku-softpipe/meson.build b/src/gallium/targets/haiku-softpipe/meson.build
 index 2495779..e428593 100644
 --- a/src/gallium/targets/haiku-softpipe/meson.build
