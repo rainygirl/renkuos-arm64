@@ -1,0 +1,29 @@
+name			mesa_virgl
+version			22.0.5-1
+architecture		arm64
+summary			"OpenGL on the host's GPU, through virtio_gpu's virgl"
+description		"Mesa's virgl driver as an OpenGL renderer add-on (\"Virgl\"): \
+applications' OpenGL is drawn by the GPU of the machine QEMU runs on \
+(RenkuOS on a Mac: ANGLE over Metal), when QEMU gives the guest a \
+virtio-gpu-gl device (run-qemu-renku-arm64.sh, RENKU_GPU=virgl). Without \
+one, the system's Software Pipe add-on draws, or Mesa's softpipe. \
+LIBGL_ALWAYS_SOFTWARE=1 asks for software. Also glprobe, which checks it."
+packager		"RenkuOS arm64 <https://github.com/rainygirl/renkuos-arm64>"
+vendor			"RenkuOS"
+copyrights		{
+	"1999-2022 Mesa contributors"
+	"2014-2015 Red Hat"
+	"2026 RenkuOS"
+}
+licenses		{
+	"MIT"
+}
+provides		{
+	mesa_virgl = 22.0.5-1
+	cmd:glprobe
+}
+requires		{
+	haiku
+	lib:libGL
+	lib:libglapi
+}

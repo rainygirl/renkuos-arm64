@@ -349,11 +349,13 @@ PY
 		for mode in virgl software; do
 			env=""
 			[ "$mode" = software ] && env="LIBGL_ALWAYS_SOFTWARE=1"
+			[ "$mode" = virgl ] && env="RENKU_VIRGL_TRACE=1"
 			# (in the background, its output in a file: a glprobe that hangs
 			# still shows how far it got, and its threads)
 			out="$(guest "rm -f /tmp/glprobe.out; ( $env ~/config/non-packaged/bin/glprobe >/tmp/glprobe.out 2>&1; echo \"exit \$?\" >>/tmp/glprobe.out ) </dev/null >/dev/null 2>&1 &
 				for i in \$(seq 1 60); do grep -q '^exit ' /tmp/glprobe.out 2>/dev/null && break; sleep 1; done
-				cat /tmp/glprobe.out
+				grep -v '^virgl: ' /tmp/glprobe.out
+				grep '^virgl: ' /tmp/glprobe.out | head -80 | sed 's/^/trace /'
 				if ! grep -q '^exit ' /tmp/glprobe.out; then
 					echo 'glprobe: no end after 60 s; its threads:'
 					ps -a 2>/dev/null | grep -A40 glprobe | head -60
@@ -375,6 +377,22 @@ PY
 				fail "virgl: LIBGL_ALWAYS_SOFTWARE=1 glprobe failed ($renderer)"
 			fi
 		done
+		# E2E_VIRGL_HPKG_OUT: the add-on and glprobe as a package
+		# (tools/mesa-virgl/PackageInfo), made by the guest's own `package`
+		if [ -n "${E2E_VIRGL_HPKG_OUT:-}" ] && [ -f "$DIR/tools/mesa-virgl/PackageInfo" ]; then
+			mkdir -p "$E2E_VIRGL_HPKG_OUT"
+			guest 'rm -rf /tmp/mesa_virgl && mkdir -p /tmp/mesa_virgl/add-ons/opengl /tmp/mesa_virgl/bin \
+				&& cp ~/config/non-packaged/add-ons/opengl/Virgl /tmp/mesa_virgl/add-ons/opengl/ \
+				&& cp ~/config/non-packaged/bin/glprobe /tmp/mesa_virgl/bin/ \
+				&& cat > /tmp/mesa_virgl/.PackageInfo' < "$DIR/tools/mesa-virgl/PackageInfo" || true
+			name="mesa_virgl-$(sed -n 's/^version[[:space:]]*//p' "$DIR/tools/mesa-virgl/PackageInfo")-arm64.hpkg"
+			if guest "package create -C /tmp/mesa_virgl /tmp/$name >/dev/null && package list /tmp/$name | tail -5" \
+					&& guest "cat /tmp/$name" > "$E2E_VIRGL_HPKG_OUT/$name" && [ -s "$E2E_VIRGL_HPKG_OUT/$name" ]; then
+				pass "virgl: $name made in the guest ($(wc -c < "$E2E_VIRGL_HPKG_OUT/$name") bytes)"
+			else
+				fail "virgl: no package made"
+			fi
+		fi
 		guest '~/config/non-packaged/bin/glprobe --keep </dev/null >/dev/null 2>&1 &' || true
 		sleep 4
 		qmp screendump "$E2E_DIR/virgl-glprobe.ppm" || true

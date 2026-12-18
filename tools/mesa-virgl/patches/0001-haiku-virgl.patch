@@ -1,4 +1,4 @@
-From 66cbd70cabfc4c1482ae04f1df01d03598c9f8da Mon Sep 17 00:00:00 2001
+From 7f2e13ae1011f0212b591ec18090ea2cdaae3839 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 18 Dec 2026 12:27:13 +0900
 Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
@@ -32,10 +32,10 @@ LIBGL_ALWAYS_SOFTWARE keeps virgl out.
  .../targets/haiku-softpipe/meson.build        |  30 +
  src/gallium/winsys/virgl/haiku/meson.build    |   9 +
  .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
- .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
+ .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 810 ++++++++++++++++++
  .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
  src/util/libsync.h                            |   4 +
- 12 files changed, 1076 insertions(+), 10 deletions(-)
+ 12 files changed, 1106 insertions(+), 10 deletions(-)
  create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
  create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
@@ -343,10 +343,10 @@ index 0000000..e39fb23
 +#endif
 diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
 new file mode 100644
-index 0000000..2a72adf
+index 0000000..9e7c414
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,810 @@
 +/*
 + * Copyright 2014, 2015 Red Hat.
 + * Copyright 2026, RenkuOS.
@@ -384,6 +384,7 @@ index 0000000..2a72adf
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <stdio.h>
++#include <stdlib.h>
 +#include <string.h>
 +#include <unistd.h>
 +
@@ -405,6 +406,18 @@ index 0000000..2a72adf
 +
 +#define VIRTIO_GPU_CAPSET_VIRGL  1
 +#define VIRTIO_GPU_CAPSET_VIRGL2 2
++
++/* RENKU_VIRGL_TRACE=1: every ioctl on stderr */
++static int sTrace = -1;
++static int
++trace_on(void)
++{
++   if (sTrace < 0) {
++      const char *value = getenv("RENKU_VIRGL_TRACE");
++      sTrace = value != NULL && strcmp(value, "0") != 0;
++   }
++   return sTrace;
++}
 +
 +struct virgl_haiku_winsys {
 +   struct virgl_winsys base;
@@ -551,9 +564,17 @@ index 0000000..2a72adf
 +   transfer.h = box->height;
 +   transfer.d = box->depth;
 +   transfer.offset = offset;
-+   if (ioctl(hws->fd, op, &transfer, sizeof(transfer)) != 0)
-+      return -errno;
-+   return 0;
++   int ret = ioctl(hws->fd, op, &transfer, sizeof(transfer)) != 0 ? -errno : 0;
++   if (trace_on()) {
++      const uint8_t *p = res->ptr != NULL ? (const uint8_t *)res->ptr + offset : NULL;
++      fprintf(stderr, "virgl: transfer %s res %u level %u box %d,%d,%d %dx%dx%d "
++              "stride %u offset %u: %d; data %02x %02x %02x %02x\n",
++              op == VIRTIO_GPU_3D_TRANSFER_TO_HOST ? "to" : "from",
++              res->res_handle, level, box->x, box->y, box->z, box->width,
++              box->height, box->depth, stride, offset, ret,
++              p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, p ? p[3] : 0);
++   }
++   return ret;
 +}
 +
 +static int
@@ -703,6 +724,13 @@ index 0000000..2a72adf
 +      return NULL;
 +   }
 +   res->res_handle = create.resource_id;
++   if (trace_on()) {
++      fprintf(stderr, "virgl: resource %u target %u format %u (pipe %u) bind %#x "
++              "%ux%ux%u array %u levels %u samples %u size %u%s\n",
++              create.resource_id, target, create.format, format, bind, width,
++              height, depth, array_size, last_level, nr_samples, size,
++              res->dt ? " display target" : "");
++   }
 +   res->bind = bind;
 +   res->format = format;
 +   res->height = height;
@@ -924,6 +952,8 @@ index 0000000..2a72adf
 +   memset(&submit, 0, sizeof(submit));
 +   submit.commands = cbuf->buf;
 +   submit.size = cbuf->base.cdw * 4;
++   if (trace_on())
++      fprintf(stderr, "virgl: submit %u bytes\n", submit.size);
 +   if (ioctl(hws->fd, VIRTIO_GPU_3D_SUBMIT, &submit, sizeof(submit)) != 0) {
 +      ret = -errno;
 +      fprintf(stderr, "virgl: submit of %u bytes failed: %s\n", submit.size,

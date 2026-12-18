@@ -383,6 +383,7 @@ jobs:
         timeout-minutes: 110
         env:
           E2E_VIRGL_GL_DIR: ${{ needs.mesa-virgl.result == 'success' && 'out-mesa' || '' }}
+          E2E_VIRGL_HPKG_OUT: ${{ runner.temp }}/virgl-hpkg
           E2E_DIR: ${{ runner.temp }}/virgl
           E2E_WINDOWS: "1"
           E2E_VIRGL_ONLY: ${{ inputs.virgl_full && '0' || '1' }}
@@ -398,6 +399,12 @@ jobs:
             ${{ runner.temp }}/virgl/*.log
             ${{ runner.temp }}/virgl/*.ppm
             ${{ runner.temp }}/virgl/reports/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mesa-virgl-hpkg
+          path: ${{ runner.temp }}/virgl-hpkg/*.hpkg
           if-no-files-found: ignore
 
   # How often a guest stops answering: desktop e2e alone, soak_count times

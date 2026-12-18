@@ -20,8 +20,6 @@ on:
     paths:
       - tools/qemu-virgl/**
       - .github/workflows/qemu-virgl.yml
-      - run-qemu-renku-arm64.sh
-      - tests/window-e2e.sh
   workflow_dispatch:
     inputs:
       qemu_run:
