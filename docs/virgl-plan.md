@@ -227,7 +227,8 @@ were.)
 - **Milestone 4.** 0116 builds GLTeapot into the image's demos (with glu).
   window-e2e starts it with `RENKU_GPU=virgl`, checks its command streams
   go to the host and that its window in a screendump is a shaded picture
-  (300-odd colours), not an empty view.
+  (over a thousand colours and a fifth of its view lit; checked without
+  a crash report), not an empty view.
 
 ### Frame rates
 
@@ -239,8 +240,11 @@ included), on GitHub's macos-15 runner (Apple's paravirtual GPU):
 |-----|------------------------|------------------------|
 | 50236139934 | 11.0 fps | 1.5 fps |
 | 50239411013 | 15.4 fps | 1.3 fps |
+| 50257822073 | 16.0 fps | 3.2 fps |
+| 50262148072 | 11.2 fps | 1.5 fps |
+| 50267644423 | 13.4 fps | 1.9 fps |
 
-Seven to twelve times softpipe, on a runner's GPU; a real Mac's should do
+Five to twelve times softpipe, on a runner's GPU (they share it with other jobs: the same build measures 11 to 16); a real Mac's should do
 better. What limits virgl here is the transport more than the GPU: every
 command waits for its fence (one virtqueue round trip and a host
 fence poll each), and the front buffer goes back to the guest each frame
