@@ -204,6 +204,15 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   Paravirtual device))", read both colours back exactly and showed them in
   its window. 0114 puts `mesa_virgl` on the image (it had no renderer at
   all). `RENKU_VIRGL_TRACE=1` prints the winsys's every ioctl.
+  Build ISO run 50231186282 (new image with 0114, `virgl_full`): every
+  OpenGL check passes, the image's own `glprobe` included. What does not
+  yet, with the virgl QEMU only: features of the qemu-notch dylib that
+  assume QEMU's view's bounds are the guest's pixels -- full screen across
+  two displays (0112, merged from mac-ideas4), and in that run a file drop
+  and the Dock's minimized mark. The fork's cocoa leaves the bounds at the
+  view's points in GL mode and draws the whole surface whatever the bounds
+  say; our QEMU patch is to keep them as upstream does and blit only the
+  bounds' part.
 - **Next: milestone 4**, applications: GLTeapot built onto the image (from
   the tree, against `mesa_devel`), drawn on the host's GPU, with a pixel
   test in window-e2e (its window from a screendump: not blank, not the
