@@ -251,7 +251,8 @@ jobs:
   # runner offers no hypervisor to a guest of its own.
   window-e2e:
     needs: build
-    if: always() && (needs.build.result == 'success' || inputs.iso_run != '')
+    # (not when only virgl is tried again on an earlier run's ISO)
+    if: always() && (needs.build.result == 'success' || inputs.iso_run != '') && !(inputs.iso_run != '' && inputs.virgl_qemu_run != '')
     runs-on: macos-15
     timeout-minutes: 120
     steps:

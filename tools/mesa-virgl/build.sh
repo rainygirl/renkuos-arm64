@@ -68,9 +68,13 @@ if [ ! -d "$SRC" ]; then
 		echo "applying $(basename "$p")"
 		(cd "$SRC" && patch -p1 --quiet < "$p")
 	done
-	# the private headers the target takes from /boot, from the sysroot
-	sed -i "s|'/boot/system/develop/headers/private'|'$SYSROOT/boot/system/develop/headers/private'|" \
-		"$SRC/src/gallium/targets/haiku-softpipe/meson.build"
+	# the private headers some targets take from the running system's
+	# /boot or /system, from the sysroot
+	grep -rl --include=meson.build -e "'/boot/system/develop" -e "'/system/develop" "$SRC" \
+		| while read -r f; do
+			sed -i -e "s|'/boot/system/develop/|'$SYSROOT/boot/system/develop/|g" \
+				-e "s|'/system/develop/|'$SYSROOT/boot/system/develop/|g" "$f"
+		done
 fi
 
 cat > "$WORK/cross.ini" <<EOF
