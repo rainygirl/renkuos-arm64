@@ -439,7 +439,7 @@ PY
 		guest 'rm -f /tmp/teapot.out; /boot/system/demos/GLTeapot </dev/null >/tmp/teapot.out 2>&1 &' || true
 		teapot=""
 		for _ in $(seq 1 30); do
-			teapot="$(guest_windows 2>/dev/null | grep -i 'teapot' | head -1)"
+			teapot="$(guest_windows 2>/dev/null | grep -i 'teapot' | head -1 || true)"
 			[ -n "$teapot" ] && break
 			sleep 2
 		done
