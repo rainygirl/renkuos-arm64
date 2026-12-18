@@ -139,8 +139,17 @@ else
 	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
 fi
 # The camera (0111): the launcher's test pattern, never a camera of the
-# machine's own
-export RENKU_CAMERA=test
+# machine's own -- unless E2E_CAMERA=mac, run by hand on a Mac with a camera
+# by someone who allows it: macOS asks once, and the camera's light comes on
+# while CodyCam runs. Its pictures stay in E2E_DIR (camera.ppm), the
+# person's own: nothing here sends them anywhere.
+E2E_CAMERA="${E2E_CAMERA:-test}"
+case "$E2E_CAMERA" in
+	test) export RENKU_CAMERA=test ;;
+	mac) [ "$(uname -s)" = Darwin ] || { echo "E2E_CAMERA=mac: a Mac's camera, on a Mac" >&2; exit 2; }
+		export RENKU_CAMERA=1 ;;
+	*) echo "E2E_CAMERA is test or mac, not $E2E_CAMERA" >&2; exit 2 ;;
+esac
 # The Mac's languages and time zone, as the test gives them (0074), and
 # where the Mac's crash reports and shortcuts go (0075, 0074)
 export RENKU_MAC_LOCALE="languages=en_GB,en;conventions=en_GB;timezone=Asia/Seoul"
@@ -930,19 +939,44 @@ print(" ".join("%s=%d" % kv for kv in count.items()))
 sys.exit(0 if min(count.values()) >= 500 else 1)
 PY
 }
+camera_picture() {	# E2E_CAMERA=mac: CodyCam's view is a picture, not one colour
+	screenshot camera >/dev/null || return 1
+	python3 -I - "$E2E_DIR/camera.ppm" <<'PY'
+import sys
+import re
+data = open(sys.argv[1], "rb").read()
+head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", data)
+w, h = int(head.group(1)), int(head.group(2))
+pixels = data[head.end():head.end() + w * h * 3]
+# CodyCam's video view: the window's middle, a box of the screen's centre
+x0, x1, y0, y1 = w // 3, 2 * w // 3, h // 3, 2 * h // 3
+seen = set()
+for y in range(y0, y1, 4):
+    row = (y * w) * 3
+    for x in range(x0, x1, 4):
+        r, g, b = pixels[row + 3 * x: row + 3 * x + 3]
+        seen.add((r >> 4, g >> 4, b >> 4))
+print("colours=%d" % len(seen))
+sys.exit(0 if len(seen) >= 40 else 1)
+PY
+}
 if guest 'test -e /boot/system/add-ons/media/mac_camera.media_addon && test -e /boot/system/apps/CodyCam'; then
 	guest '(/boot/system/apps/CodyCam >/dev/null 2>&1 &)' || true
 	if wait_for 90 camera_first_frame; then
 		sleep 5
 		bars="" shown=0
 		for i in 1 2 3 4 5; do
-			if bars="$(camera_bars)"; then shown=1; break; fi
+			if [ "$E2E_CAMERA" = mac ]; then
+				if bars="$(camera_picture)"; then shown=1; break; fi
+			elif bars="$(camera_bars)"; then shown=1; break; fi
 			sleep 3
 		done
-		if [ "$shown" = 1 ]; then
+		if [ "$shown" = 1 ] && [ "$E2E_CAMERA" = mac ]; then
+			pass "CodyCam shows the Mac's own camera ($bars; camera.ppm)"
+		elif [ "$shown" = 1 ]; then
 			pass "CodyCam shows the Mac Camera's test pattern ($bars)"
 		else
-			fail "CodyCam runs, but the test pattern is not on the screen (${bars:-no screen}; camera.ppm)"
+			fail "CodyCam runs, but the camera's picture is not on the screen (${bars:-no screen}; camera.ppm)"
 		fi
 		guest 'hey CodyCam quit' >/dev/null 2>&1 || true
 		frames=""
@@ -952,7 +986,7 @@ if guest 'test -e /boot/system/add-ons/media/mac_camera.media_addon && test -e /
 			sleep 2
 		done
 		if [ -n "$frames" ] && [ "$frames" -ge 10 ]; then
-			pass "the Mac Camera sent $frames frames from the launcher's test pattern, and let the camera go when CodyCam quit"
+			pass "the Mac Camera sent $frames frames ($([ "$E2E_CAMERA" = mac ] && echo "the Mac's camera" || echo "the launcher's test pattern")), and let the camera go when CodyCam quit"
 		else
 			fail "the Mac Camera kept the camera after CodyCam quit, or sent too few frames (${frames:-none})"
 		fi
