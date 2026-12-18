@@ -1,0 +1,92 @@
+From: RENKU arm64
+Subject: [PATCH] userlandfs_server: quitting with its volume mounted stops the add-on first
+
+At every shutdown the registrar asks background applications to quit, and
+userlandfs_server is one: renku_macfs's server then tears itself down with
+/Mac still mounted (the kernel logs "Volume::ReadFSInfo(): connection
+lost" for it afterwards). No unmount comes first, so what stops the add-on
+is the server's destructor, which
+- deleted the notification port before the file system, whose deletion is
+  what ends a FUSE file system's main() and runs its destroy(): until then
+  the add-on's own threads may still tell the kernel of a change through
+  that port (fuse_haiku_notify_entry(), renku_macfs's thread that hears
+  the Mac, 0066), and
+- unloaded the add-on, right before the team ends anyway: any of the
+  add-on's threads still running then ran code in no image.
+
+Before 0077 renku_macfs's thread was detached: woken by destroy()'s
+shutdown() of its socket, it still ran the add-on's code while
+unload_add_on() went on, and with the guest busy at shutdown it lost that
+race ("Thread N of /system/servers/userlandfs_server renku_macfs entered
+the debugger: Segment violation" on 2026.12.15.6, whose dialog held up the
+shutdown). 0077 joins the thread in destroy() and 0078 keeps the dialog
+away; the server now also deletes the file system before the port, and
+leaves the add-on loaded for the team's end, so a thread an add-on fails
+to stop no longer turns into a crash at shutdown.
+
+renku_macfs: its event thread passes nothing on once an unmount began,
+and a mount after an unmount in the same server (main() runs again, the
+add-on still loaded) starts its thread afresh: destroy()'s sQuitting was
+never cleared, and that thread ended at once, hearing nothing of the Mac.
+
+---
+diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+index e9ca7458..5052e5b4 100644
+--- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
++++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
+@@ -662,6 +662,10 @@ hear_changes(void*)
+ 			cache_forget(path);
+ 			if (what != FUSE_HAIKU_ENTRY_CREATED)
+ 				forget_reads(path);
++			// (nothing more for a volume being unmounted, or a server
++			// quitting under it)
++			if (sQuitting)
++				break;
+ 			if (fuse_haiku_notify_entry != NULL)
+ 				fuse_haiku_notify_entry(what, dir.c_str(), name.c_str());
+ 		}
+@@ -970,6 +974,14 @@ macfs_init(struct fuse_conn_info* connection)
+ 	// for the volume's name (FUSE_HAIKU_GET_DRIVE_INFO)
+ 	connection->want |= FUSE_CAP_HAIKU_FUSE_EXTENSIONS;
+ 
++	// (a mount after an unmount runs in the same server, with this add-on
++	// still loaded: the last unmount's destroy() set sQuitting, and a thread
++	// started with it set would end at once and hear nothing)
++	pthread_mutex_lock(&sEventLock);
++	sQuitting = false;
++	sEventSocket = -1;
++	pthread_mutex_unlock(&sEventLock);
++
+ 	if (pthread_create(&sEventThread, NULL, hear_changes, NULL) == 0)
+ 		sEventThreadStarted = true;
+ 	return NULL;
+diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
+index 838ccbc9..3ac7ef29 100644
+--- a/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
++++ b/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
+@@ -54,11 +54,22 @@ UserlandFSServer::~UserlandFSServer()
+ 		for (int32 i = 0; i < kRequestThreadCount; i++)
+ 			fRequestThreads[i].Terminate();
+ 		delete[] fRequestThreads;
++		fRequestThreads = NULL;
+ 	}
+-	delete fNotificationRequestPort;
++	// The file system first: deleting it ends a FUSE file system's main()
++	// and runs its destroy(), which stops the threads of its own -- and those
++	// may still tell the kernel of a change through the notification port
++	// until then (fuse_haiku_notify_entry()). This is the way out at every
++	// shutdown, where the registrar asks this background application to quit
++	// with its volume still mounted.
+ 	delete fFileSystem;
+-	if (fAddOnImage >= 0)
+-		unload_add_on(fAddOnImage);
++	fFileSystem = NULL;
++	delete fNotificationRequestPort;
++	fNotificationRequestPort = NULL;
++	// The add-on is not unloaded: the team ends right after this, and its
++	// images with it. Unloading it first only turned a thread of the add-on
++	// that was still running into a crash at an address in no image, which
++	// put debug_server's dialog in front of the shutdown.
+ }
+ 
+ 
