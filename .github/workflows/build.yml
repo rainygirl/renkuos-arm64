@@ -26,6 +26,11 @@ on:
         description: "With soak_runs: boots of each ISO, side by side"
         required: false
         default: "6"
+      trend_accept:
+        description: "Boot time or memory worse than the builds before, and known to be: pass anyway"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -142,8 +147,33 @@ jobs:
         env:
           E2E_DIR: ${{ runner.temp }}/e2e
           E2E_REQUIRE: "1"
+          E2E_SCREENS: "1"
           E2E_CXX_BIN: out-tests/cxx-exceptions
         run: tests/desktop-e2e.sh out/renku-arm64-live.iso
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics
+          path: ${{ runner.temp }}/e2e/metrics.json
+          if-no-files-found: ignore
+      # boot time and memory against the last builds of main (tools/trend.py)
+      - name: Boot time and memory, against the builds before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPT: ${{ inputs.trend_accept }}
+          CURRENT: ${{ runner.temp }}/e2e/metrics.json
+        run: |
+          mkdir -p earlier
+          gh run list -R "$GITHUB_REPOSITORY" -w build.yml -b main -s success -L 20 \
+              --json databaseId,event --jq '.[] | select(.event == "workflow_dispatch") | .databaseId' \
+            | grep -vx "$GITHUB_RUN_ID" | head -10 | while read -r run; do
+              gh run download "$run" -R "$GITHUB_REPOSITORY" -n metrics -D "earlier/$run" >/dev/null 2>&1 \
+                || rmdir "earlier/$run" 2>/dev/null || true
+            done
+          [ -f "$CURRENT" ] || { echo "no metrics.json from the desktop test"; exit 1; }
+          python3 -I tools/trend.py "$CURRENT" earlier $([ "$ACCEPT" = true ] && echo --accept) \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Under a SPICE client, as in UTM (vm_agent), and an SMB share (smbfs)
         if: always()
         env:
@@ -184,6 +214,7 @@ jobs:
             ${{ runner.temp }}/e2e/*.log
             ${{ runner.temp }}/e2e/serial.log.*
             ${{ runner.temp }}/e2e/*.ppm
+            ${{ runner.temp }}/e2e/*.png
             ${{ runner.temp }}/e2e/fail-*.txt
             ${{ runner.temp }}/e2e/*-cpus.txt
             ${{ runner.temp }}/e2e/reports/
@@ -236,60 +267,9 @@ jobs:
   # side by side on each ISO named (Actions > Build ISO > Run workflow, with
   # soak_runs). Each job's own pass or failure is the count; a guest that
   # stops answering leaves its CPUs' registers (*-cpus.txt).
-  soak-matrix:
-    if: inputs.soak_runs != ''
-    runs-on: ubuntu-24.04-arm
-    outputs:
-      runs: ${{ steps.m.outputs.runs }}
-      boots: ${{ steps.m.outputs.boots }}
-    steps:
-      - id: m
-        env:
-          RUNS: ${{ inputs.soak_runs }}
-          COUNT: ${{ inputs.soak_count }}
-        run: |
-          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
-          runs = [r for r in os.environ["RUNS"].split() if r.isdigit()]
-          count = max(1, min(int(os.environ.get("COUNT") or 6), 20))
-          print("runs=" + json.dumps(runs))
-          print("boots=" + json.dumps(list(range(1, count + 1))))
-          PY
-
   soak:
-    needs: soak-matrix
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        run: ${{ fromJSON(needs.soak-matrix.outputs.runs) }}
-        boot: ${{ fromJSON(needs.soak-matrix.outputs.boots) }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: The ISO of run ${{ matrix.run }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download "${{ matrix.run }}" -R "${{ github.repository }}" -n renku-arm64-iso -D out
-      - name: Install QEMU
-        run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            qemu-system-arm qemu-efi-aarch64 qemu-utils netcat-openbsd python3-pil
-          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - name: Desktop end to end
-        timeout-minutes: 75
-        env:
-          E2E_DIR: ${{ runner.temp }}/e2e
-        run: tests/desktop-e2e.sh out/renku-arm64-live.iso
-      - name: Keep the logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: soak-${{ matrix.run }}-${{ matrix.boot }}
-          path: |
-            ${{ runner.temp }}/e2e/*.log
-            ${{ runner.temp }}/e2e/fail-*.txt
-            ${{ runner.temp }}/e2e/*-cpus.txt
-            ${{ runner.temp }}/e2e/*.ppm
-          if-no-files-found: ignore
+    if: inputs.soak_runs != ''
+    uses: ./.github/workflows/soak.yml
+    with:
+      runs: ${{ inputs.soak_runs }}
+      count: ${{ inputs.soak_count }}

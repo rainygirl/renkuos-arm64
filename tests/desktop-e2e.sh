@@ -257,6 +257,7 @@ start_guest() {
 	LAUNCHER=$!
 	local start up=0
 	start=$(date +%s)
+	[ "$BOOT" = 1 ] && FIRST_START=$start
 	while [ $(( $(date +%s) - start )) -lt "$BOOT_TIMEOUT" ]; do
 		kill -0 "$LAUNCHER" 2>/dev/null || break
 		if curl -fs -m 3 -X OPTIONS -D - -o /dev/null "http://127.0.0.1:$SHARE_PORT/" 2>/dev/null \
@@ -293,6 +294,7 @@ stop_guest() {	# the launcher's own way (SIGTERM, as Ctrl-C), if it still runs
 COMPLETED=0
 finish() {
 	stop_guest
+	write_metrics 2>/dev/null || true
 	# a check that ended the script (set -e) is no pass
 	[ "$COMPLETED" = 1 ] || [ "$FAILED" = 1 ] || { echo "FAIL  the test stopped before its end"; FAILED=1; }
 	kill "$CUPS_STANDIN" 2>/dev/null || true
@@ -433,6 +435,37 @@ s.close()
 PY
 }
 
+# The numbers the trend follows (.github/workflows/build.yml, tools/trend.py):
+# written at the end, whatever passed
+FIRST_START=0 METRIC_LOGIN="" METRIC_DESKTOP="" METRIC_MEMORY=""
+write_metrics() {
+	python3 -I - "$E2E_DIR/metrics.json" "$METRIC_LOGIN" "$METRIC_DESKTOP" "$METRIC_MEMORY" <<'PY'
+import json, sys
+out, *values = sys.argv[1:]
+names = ("login_seconds", "desktop_seconds", "memory_used_mb")
+json.dump({n: int(v) for n, v in zip(names, values) if v.isdigit()}, open(out, "w"))
+PY
+}
+
+# A screenshot compared with tests/baselines/<name>.png, past the parts that
+# change by themselves (the clock); a missing baseline is recorded, for
+# copying into tests/baselines/ (E2E_DIR/<name>.png)
+screen_compare() {	# $1 = name
+	local out
+	if ! screenshot "$1" >/dev/null; then
+		fail "no screenshot for the $1 comparison"
+		return
+	fi
+	if out="$(python3 -I "$DIR/tests/screen-compare.py" "$E2E_DIR/$1.ppm" \
+			"$DIR/tests/baselines/$1.png" "$E2E_DIR/$1" 2>&1)"; then
+		pass "the screen ($1) looks as it did: $out"
+	elif [ $? = 2 ]; then
+		echo "note  $1: $out"
+	else
+		fail "the screen ($1) changed: $out (the difference: $1-diff.png, the screen: $1.png)"
+	fi
+}
+
 # --- first boot -------------------------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean"
 # the power button alone, below: the launcher must not also ask renku_webdavd
@@ -481,6 +514,10 @@ if ! ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1; then
 	exit 1
 fi
 guest 'test -x /bin/renku_resize' || skip_old_image "no /bin/renku_resize in the image"
+METRIC_LOGIN=$(( $(date +%s) - FIRST_START ))
+# when Tracker and Deskbar run, counted from the first start (checked again
+# below; this is only the time, for the trend, see metric())
+wait_for "$STEP_TIMEOUT" desktop_up && METRIC_DESKTOP=$(( $(date +%s) - FIRST_START ))
 
 if guest 'df' | plain | grep -A1 '^/boot/home ' | grep -q bfs \
 		&& guest 'cat /boot/home/config/settings/renku_home_image' >/dev/null 2>&1; then
@@ -513,6 +550,30 @@ if [ "$COLOURS" -ge 8 ]; then
 	pass "the screen shows a desktop (${W}x${H}, $COLOURS colours sampled)"
 else
 	fail "the screen looks blank (${W}x${H}, $COLOURS colours sampled)"
+fi
+
+# The memory the guest uses with the desktop up and nothing else opened yet,
+# for the trend (see metric())
+METRIC_MEMORY="$(guest 'sysinfo -mem' 2>/dev/null | python3 -I -c '
+import re, sys
+m = {k.strip(): int(v) for k, v in re.findall(r"^\s*([a-z ]+) memory:\s+(\d+)", sys.stdin.read(), re.M)}
+if "max" in m and "free" in m:
+    print((m["max"] - m["free"]) // 1048576)
+' 2>/dev/null || true)"
+
+# The desktop as it looked when it was right (tests/baselines/, see
+# tests/screen-compare.py): light, then dark. Only with E2E_SCREENS=1 (the
+# ISO just built): an earlier image is compared with nothing of its time.
+if [ "${E2E_SCREENS:-0}" = 1 ]; then
+	screen_compare desktop-light
+	if guest 'screenmode --dark-mode on' >/dev/null 2>&1; then
+		sleep 3
+		screen_compare desktop-dark
+		guest 'screenmode --dark-mode off' >/dev/null 2>&1 || true
+		sleep 2
+	else
+		fail "the dark desktop: screenmode --dark-mode on failed (0090)"
+	fi
 fi
 
 if [ "${E2E_NET:-1}" = "1" ]; then
@@ -1095,6 +1156,41 @@ if guest 'fstrim -f /boot 2>&1' 2>/dev/null | grep -q '^Trimmed'; then
 else
 	skip_check "no fstrim of the boot volume (0076)"
 fi
+
+# The network interface taken down and up again while data comes in from the
+# Mac and goes out to the net: the stack's receiving thread and an interface
+# being changed wait for each other's locks (0110: a handler registered
+# while a packet was being handled deadlocked the whole stack). The guest
+# does it by itself (the SSH session goes with the interface); the Mac
+# downloads a file from the share meanwhile.
+NET_DEV="$(guest "ifconfig | grep -o '^/dev/net/[^ ]*' | head -1" 2>/dev/null || true)"
+if [ -n "$NET_DEV" ] && head -c 8388608 /dev/urandom > "$E2E_DIR/link-file" \
+		&& curl -fs -m 60 -T "$E2E_DIR/link-file" "$SHARE/e2e-link-file" >/dev/null; then
+	guest "rm -f /tmp/e2e-link-done; nohup sh -c '
+		( while [ ! -e /tmp/e2e-link-done ]; do curl -s -m 10 -o /dev/null https://example.com; done ) &
+		for i in 1 2 3; do ifconfig $NET_DEV down; sleep 2; ifconfig $NET_DEV up; sleep 8; done
+		echo done > /tmp/e2e-link-done' </dev/null >/dev/null 2>&1 &" || true
+	LINK_START=$(date +%s)
+	( while [ $(( $(date +%s) - LINK_START )) -lt 40 ]; do
+		curl -s -m 5 -o /dev/null "$SHARE/e2e-link-file" || sleep 1
+	done ) &
+	MAC_TRAFFIC=$!
+	link_done() { guest 'test -e /tmp/e2e-link-done'; }
+	if wait_for 150 link_done; then
+		wait "$MAC_TRAFFIC" 2>/dev/null || true
+		pass "the network interface went down and up 3 times with traffic both ways, and the guest still answers ($(( $(date +%s) - LINK_START ))s)"
+		if [ "${E2E_NET:-1}" = "1" ] && ! wait_for 60 eval "guest 'curl -sI -m 20 https://example.com' 2>/dev/null | head -1 | grep -q ' 200'"; then
+			fail "after the interface went down and up, the guest no longer reaches https://example.com"
+		fi
+	else
+		wait "$MAC_TRAFFIC" 2>/dev/null || true
+		fail "the guest stopped answering after its network interface went down and up ($NET_DEV)"
+	fi
+	guest 'rm -f /boot/home/e2e-link-file' >/dev/null 2>&1 || true
+else
+	fail "the interface test: no network device in ifconfig, or the share took no file ($NET_DEV)"
+fi
+rm -f "$E2E_DIR/link-file"
 
 guest 'echo kept > /boot/home/e2e-kept && sync' || fail "could not write to the home folder"
 

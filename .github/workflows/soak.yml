@@ -1,0 +1,101 @@
+# Desktop e2e again and again on ISOs already built: how often a guest stops
+# answering (tests/desktop-e2e.sh; one that does leaves its vCPUs' registers
+# and a KDL dump, see guest_stuck there). Called by Build ISO (soak_runs:
+# earlier runs' ISOs) and by Release before a beta is made stable (the
+# release's own live ISO): every boot must pass.
+name: Soak
+
+on:
+  workflow_call:
+    inputs:
+      runs:
+        description: "Build ISO run ids, space separated: their live ISOs"
+        type: string
+        default: ""
+      release:
+        description: "A release's tag: its live ISO"
+        type: string
+        default: ""
+      count:
+        description: "Boots of each ISO, side by side (at most 20)"
+        type: string
+        default: "6"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      isos: ${{ steps.m.outputs.isos }}
+      boots: ${{ steps.m.outputs.boots }}
+    steps:
+      - id: m
+        env:
+          RUNS: ${{ inputs.runs }}
+          RELEASE: ${{ inputs.release }}
+          COUNT: ${{ inputs.count }}
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          isos = ["run-" + r for r in os.environ["RUNS"].split() if r.isdigit()]
+          tag = os.environ["RELEASE"].strip()
+          if re.fullmatch(r"[0-9][0-9.]*", tag):
+              isos.append("release-" + tag)
+          if not isos:
+              raise SystemExit("no ISO to soak: give runs or release")
+          count = max(1, min(int(os.environ.get("COUNT") or 6), 20))
+          print("isos=" + json.dumps(isos))
+          print("boots=" + json.dumps(list(range(1, count + 1))))
+          PY
+
+  boot:
+    needs: matrix
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        iso: ${{ fromJSON(needs.matrix.outputs.isos) }}
+        boot: ${{ fromJSON(needs.matrix.outputs.boots) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The live ISO of ${{ matrix.iso }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISO: ${{ matrix.iso }}
+        run: |
+          mkdir -p out
+          case "$ISO" in
+            run-*) gh run download "${ISO#run-}" -R "$GITHUB_REPOSITORY" -n renku-arm64-iso -D out ;;
+            release-*)
+              gh release download "${ISO#release-}" -R "$GITHUB_REPOSITORY" -p renku-arm64-live-current.iso -D out
+              mv out/renku-arm64-live-current.iso out/renku-arm64-live.iso ;;
+          esac
+          ls -l out
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils netcat-openbsd python3-pil
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Desktop end to end
+        timeout-minutes: 75
+        env:
+          E2E_DIR: ${{ runner.temp }}/e2e
+        run: tests/desktop-e2e.sh out/renku-arm64-live.iso
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.iso }}-${{ matrix.boot }}
+          path: |
+            ${{ runner.temp }}/e2e/*.log
+            ${{ runner.temp }}/e2e/fail-*.txt
+            ${{ runner.temp }}/e2e/*-cpus.txt
+            ${{ runner.temp }}/e2e/*.ppm
+            ${{ runner.temp }}/e2e/*.png
+            ${{ runner.temp }}/e2e/metrics.json
+          if-no-files-found: ignore

@@ -644,6 +644,28 @@ the last Build ISO runs, reruns included, and how many failures went away
 by themselves on a rerun; the daily Build dependencies workflow puts that in
 its summary.
 
+Build ISO also follows three numbers from the desktop test (`metrics.json`):
+the seconds from the launcher's start to the first SSH login and to Tracker
+and Deskbar running, and the memory the guest uses with the desktop up. It
+fails when one is clearly worse than the median of the last seven builds of
+main (`tools/trend.py`: a quarter slower plus 10 s, a tenth more memory plus
+32 MB) and shows them in its summary; a change known to cost that is built
+again with `trend_accept`. It compares the desktop, light and dark, with how
+it looked (`tests/baselines/`, `tests/screen-compare.py`; rectangles that
+change by themselves, such as the clock, in `<name>.mask.json`): a change
+fails with the new screen and the difference in red next to the logs, and a
+UI change that is meant goes in with its new screenshot copied into
+`tests/baselines/`. And it takes the network interface down and up three
+times while data comes in from the Mac and goes out to the net, after which
+the guest must still answer (`0110`).
+
+A guest that stops answering is looked into by the test itself: QEMU's
+vCPU registers, five times (`fail-<n>-cpus.txt`), then the kernel debugger
+over the serial port (`tests/kdl-dump.py`, `fail-<n>-kdl.log`: the threads,
+who holds the locks the others wait for, and their stacks). Build ISO's
+`soak_runs` boots the live ISOs of earlier runs `soak_count` times each
+through the desktop test, to measure how often that happens.
+
 Releases are made by `.github/workflows/release.yml` (Actions > Release),
 from a Build ISO run on main whose build and tests all passed: both ISOs,
 the `.gz` and the block list, SHA-256, notes from the commits since the last
@@ -654,7 +676,10 @@ It signs `SHA256SUMS` with the key in the `RELEASE_SIGNING_KEY` secret (a
 second, backup key is kept off GitHub; `tools/release-sums.sh` takes
 either) and takes the release down too if the published list does not
 check out. Every day it makes the newest beta stable once it has been out
-three days.
+three days -- and only once its live ISO has then passed the whole desktop
+test 20 times side by side (`.github/workflows/soak.yml`); a beta that
+fails one boot stays a beta, and the next day it is tried again. A beta
+promoted by hand (promote=<tag>) goes through the same soak.
 
 The tests try a connection that failed (ssh's own error, as on a runner
 short of CPU) again, twice, rather than failing a check on it, as some of
