@@ -490,6 +490,7 @@ PY
 		guest_windows 2>/dev/null | grep -qiE 'teapot|glprobe' || break
 		sleep 1
 	done
+	note "virgl: windows after the GL part: $(guest_windows 2>/dev/null | cut -f1,4 | tr '\n\t' '| ')"
 	# E2E_VIRGL_ONLY=1: only that, then the launcher shuts the guest down
 	if [ "${E2E_VIRGL_ONLY:-0}" = 1 ]; then
 		COMPLETED=1
@@ -534,7 +535,7 @@ if [ -n "$home" ]; then
 	if wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
 		pass "a file dropped on the home folder's window landed in it"
 	else
-		fail "a file dropped on the home folder's window is not in it ($(guest 'ls /boot/home/Desktop' 2>/dev/null | tr '\n' ' '))"
+		fail "a file dropped on the home folder's window is not in it ($(guest 'ls /boot/home/Desktop' 2>/dev/null | tr '\n' ' '); dropped at $x,$y on $home; windows: $(guest_windows 2>/dev/null | cut -f1,4 | tr '\n\t' '| '))"
 	fi
 else
 	fail "no folder window opened (renku_windows: $(guest_windows 2>&1 | tr '\n' '|'))"
