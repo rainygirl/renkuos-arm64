@@ -34,6 +34,9 @@
 #     for the Mac's CUPS; with E2E_PRINT_BIN (a guest program that prints a
 #     page to the default printer) the page reaches it as a PDF;
 #   - files copied go both ways, for Tracker's Paste and the Finder's (0079);
+#   - the camera (0111): CodyCam shows "Mac Camera", the launcher's test
+#     pattern (RENKU_CAMERA=test, never a real camera), through the media
+#     kit, and the camera is let go when CodyCam quits;
 #   - the keymap and Korean input follow the Mac's input source, sent as
 #     the dylib sends it (tests/input-source-peer.py; 0072);
 #   - the Mac's languages and time zone (RENKU_MAC_LOCALE) taken where
@@ -135,6 +138,9 @@ if [ "$(uname -s)" = Darwin ]; then
 else
 	RENKU_FORWARD="$RENKU_FORWARD,$CLIP_PEER_PORT:2285"
 fi
+# The camera (0111): the launcher's test pattern, never a camera of the
+# machine's own
+export RENKU_CAMERA=test
 # The Mac's languages and time zone, as the test gives them (0074), and
 # where the Mac's crash reports and shortcuts go (0075, 0074)
 export RENKU_MAC_LOCALE="languages=en_GB,en;conventions=en_GB;timezone=Asia/Seoul"
@@ -257,6 +263,7 @@ start_guest() {
 	LAUNCHER=$!
 	local start up=0
 	start=$(date +%s)
+	[ "$BOOT" = 1 ] && FIRST_START=$start
 	while [ $(( $(date +%s) - start )) -lt "$BOOT_TIMEOUT" ]; do
 		kill -0 "$LAUNCHER" 2>/dev/null || break
 		if curl -fs -m 3 -X OPTIONS -D - -o /dev/null "http://127.0.0.1:$SHARE_PORT/" 2>/dev/null \
@@ -293,6 +300,7 @@ stop_guest() {	# the launcher's own way (SIGTERM, as Ctrl-C), if it still runs
 COMPLETED=0
 finish() {
 	stop_guest
+	write_metrics 2>/dev/null || true
 	# a check that ended the script (set -e) is no pass
 	[ "$COMPLETED" = 1 ] || [ "$FAILED" = 1 ] || { echo "FAIL  the test stopped before its end"; FAILED=1; }
 	kill "$CUPS_STANDIN" 2>/dev/null || true
@@ -433,6 +441,37 @@ s.close()
 PY
 }
 
+# The numbers the trend follows (.github/workflows/build.yml, tools/trend.py):
+# written at the end, whatever passed
+FIRST_START=0 METRIC_LOGIN="" METRIC_DESKTOP="" METRIC_MEMORY=""
+write_metrics() {
+	python3 -I - "$E2E_DIR/metrics.json" "$METRIC_LOGIN" "$METRIC_DESKTOP" "$METRIC_MEMORY" <<'PY'
+import json, sys
+out, *values = sys.argv[1:]
+names = ("login_seconds", "desktop_seconds", "memory_used_mb")
+json.dump({n: int(v) for n, v in zip(names, values) if v.isdigit()}, open(out, "w"))
+PY
+}
+
+# A screenshot compared with tests/baselines/<name>.png, past the parts that
+# change by themselves (the clock); a missing baseline is recorded, for
+# copying into tests/baselines/ (E2E_DIR/<name>.png)
+screen_compare() {	# $1 = name
+	local out
+	if ! screenshot "$1" >/dev/null; then
+		fail "no screenshot for the $1 comparison"
+		return
+	fi
+	if out="$(python3 -I "$DIR/tests/screen-compare.py" "$E2E_DIR/$1.ppm" \
+			"$DIR/tests/baselines/$1.png" "$E2E_DIR/$1" 2>&1)"; then
+		pass "the screen ($1) looks as it did: $out"
+	elif [ $? = 2 ]; then
+		echo "note  $1: $out"
+	else
+		fail "the screen ($1) changed: $out (the difference: $1-diff.png, the screen: $1.png)"
+	fi
+}
+
 # --- first boot -------------------------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean"
 # the power button alone, below: the launcher must not also ask renku_webdavd
@@ -481,6 +520,10 @@ if ! ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1; then
 	exit 1
 fi
 guest 'test -x /bin/renku_resize' || skip_old_image "no /bin/renku_resize in the image"
+METRIC_LOGIN=$(( $(date +%s) - FIRST_START ))
+# when Tracker and Deskbar run, counted from the first start (checked again
+# below; this is only the time, for the trend, see metric())
+wait_for "$STEP_TIMEOUT" desktop_up && METRIC_DESKTOP=$(( $(date +%s) - FIRST_START ))
 
 if guest 'df' | plain | grep -A1 '^/boot/home ' | grep -q bfs \
 		&& guest 'cat /boot/home/config/settings/renku_home_image' >/dev/null 2>&1; then
@@ -513,6 +556,30 @@ if [ "$COLOURS" -ge 8 ]; then
 	pass "the screen shows a desktop (${W}x${H}, $COLOURS colours sampled)"
 else
 	fail "the screen looks blank (${W}x${H}, $COLOURS colours sampled)"
+fi
+
+# The memory the guest uses with the desktop up and nothing else opened yet,
+# for the trend (see metric())
+METRIC_MEMORY="$(guest 'sysinfo -mem' 2>/dev/null | python3 -I -c '
+import re, sys
+m = re.search(r"used/max\s+(\d+)\s*/\s*\d+", sys.stdin.read())
+if m:
+    print(int(m.group(1)) // 1048576)
+' 2>/dev/null || true)"
+
+# The desktop as it looked when it was right (tests/baselines/, see
+# tests/screen-compare.py): light, then dark. Only with E2E_SCREENS=1 (the
+# ISO just built): an earlier image is compared with nothing of its time.
+if [ "${E2E_SCREENS:-0}" = 1 ]; then
+	screen_compare desktop-light
+	if guest 'screenmode --dark-mode on' >/dev/null 2>&1; then
+		sleep 3
+		screen_compare desktop-dark
+		guest 'screenmode --dark-mode off' >/dev/null 2>&1 || true
+		sleep 2
+	else
+		fail "the dark desktop: screenmode --dark-mode on failed (0090)"
+	fi
 fi
 
 if [ "${E2E_NET:-1}" = "1" ]; then
@@ -836,6 +903,65 @@ else
 	skip_check "the Mac's input source (0072)"
 fi
 
+# The camera (0111): "Mac Camera" is the guest's video input, and CodyCam
+# shows it -- the launcher's test pattern (RENKU_CAMERA=test), colour bars,
+# through the media kit: frames reach CodyCam, the bars are on the screen,
+# and the camera is let go once CodyCam quits.
+camera_log() { guest 'grep "Mac Camera:" /var/log/syslog' 2>/dev/null || true; }
+camera_first_frame() { camera_log | grep -q "Mac Camera: the first frame went out"; }
+camera_bars() {	# the test pattern's yellow, cyan and magenta on the screen
+	screenshot camera >/dev/null || return 1
+	python3 -I - "$E2E_DIR/camera.ppm" <<'PY'
+import sys
+import re
+data = open(sys.argv[1], "rb").read()
+head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", data)
+w, h = int(head.group(1)), int(head.group(2))
+pixels = data[head.end():head.end() + w * h * 3]
+want = {"yellow": (1, 1, 0), "cyan": (0, 1, 1), "magenta": (1, 0, 1)}
+count = dict.fromkeys(want, 0)
+for i in range(0, len(pixels) - 2, 3):
+    rgb = pixels[i:i + 3]
+    for name, on in want.items():
+        if all(v > 235 if o else v < 20 for v, o in zip(rgb, on)):
+            count[name] += 1
+print(" ".join("%s=%d" % kv for kv in count.items()))
+sys.exit(0 if min(count.values()) >= 500 else 1)
+PY
+}
+if guest 'test -e /boot/system/add-ons/media/mac_camera.media_addon && test -e /boot/system/apps/CodyCam'; then
+	guest '(/boot/system/apps/CodyCam >/dev/null 2>&1 &)' || true
+	if wait_for 90 camera_first_frame; then
+		sleep 5
+		bars="" shown=0
+		for i in 1 2 3 4 5; do
+			if bars="$(camera_bars)"; then shown=1; break; fi
+			sleep 3
+		done
+		if [ "$shown" = 1 ]; then
+			pass "CodyCam shows the Mac Camera's test pattern ($bars)"
+		else
+			fail "CodyCam runs, but the test pattern is not on the screen (${bars:-no screen}; camera.ppm)"
+		fi
+		guest 'hey CodyCam quit' >/dev/null 2>&1 || true
+		frames=""
+		for i in $(seq 1 20); do
+			frames="$(camera_log | sed -n 's/.*Mac Camera: hung up after \([0-9]*\) frames.*/\1/p' | tail -1)"
+			[ -n "$frames" ] && break
+			sleep 2
+		done
+		if [ -n "$frames" ] && [ "$frames" -ge 10 ]; then
+			pass "the Mac Camera sent $frames frames from the launcher's test pattern, and let the camera go when CodyCam quit"
+		else
+			fail "the Mac Camera kept the camera after CodyCam quit, or sent too few frames (${frames:-none})"
+		fi
+	else
+		fail "no frame of the Mac Camera reached CodyCam ($(camera_log | tail -3 | tr '\n' ' '))"
+	fi
+else
+	skip_check "the Mac's camera (0111)"
+fi
+
 # A notification shown in RenkuOS is shown on the Mac too (0058)
 if guest 'grep -qs renku-mac-notifications /boot/system/servers/notification_server'; then
 	guest 'notify --title "E2E" "hello from RenkuOS"' >/dev/null 2>&1 || true
@@ -1095,6 +1221,43 @@ if guest 'fstrim -f /boot 2>&1' 2>/dev/null | grep -q '^Trimmed'; then
 else
 	skip_check "no fstrim of the boot volume (0076)"
 fi
+
+# The network interface taken down and up again while data comes in from the
+# Mac and goes out to the net: the stack's receiving thread and an interface
+# being changed wait for each other's locks (0110: a handler registered
+# while a packet was being handled deadlocked the whole stack). The guest
+# does it by itself (the SSH session goes with the interface); the Mac
+# downloads a file from the share meanwhile. (Down drops the route DHCP gave;
+# auto-config asks for it again, as net_server does on a new link.)
+NET_DEV="$(guest "ifconfig | grep -o '^/dev/net/[^ ]*' | head -1" 2>/dev/null || true)"
+if [ -n "$NET_DEV" ] && head -c 8388608 /dev/urandom > "$E2E_DIR/link-file" \
+		&& curl -fs -m 60 -T "$E2E_DIR/link-file" "$SHARE/e2e-link-file" >/dev/null; then
+	guest "rm -f /tmp/e2e-link-done; nohup sh -c '
+		( while [ ! -e /tmp/e2e-link-done ]; do curl -s -m 10 -o /dev/null https://example.com; done ) &
+		for i in 1 2 3; do ifconfig $NET_DEV down; sleep 2; ifconfig $NET_DEV up; sleep 8; done
+		ifconfig $NET_DEV auto-config; sleep 3
+		echo done > /tmp/e2e-link-done' </dev/null >/dev/null 2>&1 &" || true
+	LINK_START=$(date +%s)
+	( while [ $(( $(date +%s) - LINK_START )) -lt 40 ]; do
+		curl -s -m 5 -o /dev/null "$SHARE/e2e-link-file" || sleep 1
+	done ) &
+	MAC_TRAFFIC=$!
+	link_done() { guest 'test -e /tmp/e2e-link-done'; }
+	if wait_for 150 link_done; then
+		wait "$MAC_TRAFFIC" 2>/dev/null || true
+		pass "the network interface went down and up 3 times with traffic both ways, and the guest still answers ($(( $(date +%s) - LINK_START ))s)"
+		if [ "${E2E_NET:-1}" = "1" ] && ! wait_for 60 eval "guest 'curl -sI -m 20 https://example.com' 2>/dev/null | head -1 | grep -q ' 200'"; then
+			fail "after the interface went down and up, the guest no longer reaches https://example.com"
+		fi
+	else
+		wait "$MAC_TRAFFIC" 2>/dev/null || true
+		fail "the guest stopped answering after its network interface went down and up ($NET_DEV)"
+	fi
+	guest 'rm -f /boot/home/e2e-link-file' >/dev/null 2>&1 || true
+else
+	fail "the interface test: no network device in ifconfig, or the share took no file ($NET_DEV)"
+fi
+rm -f "$E2E_DIR/link-file"
 
 guest 'echo kept > /boot/home/e2e-kept && sync' || fail "could not write to the home folder"
 

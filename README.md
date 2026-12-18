@@ -196,6 +196,24 @@ marks them -- and brings the one chosen to the front. (Cmd-Tab still shows
 one entry for all of RenkuOS: an entry an application would take a process
 of the Mac's each.)
 
+## Several displays
+
+Full screen on a Mac with more than one display covers them all: RenkuOS's
+screen spans the displays as they are arranged in System Settings >
+Displays, the one QEMU went full screen on at its own resolution and the
+others at the same scale (7680x4320 in all at most). That display shows its
+part through QEMU's window; each other one shows its part through a window
+of the dylib's over its menu bar, and the pointer, clicks and files dropped
+there go to RenkuOS there -- a window can be dragged from one display to
+another. A gap between displays of different sizes is part of the screen
+too, and what is there is not seen. RenkuOS knows which part is the main
+display's (`0112`): windows that center themselves, alerts and the Deskbar
+go there. A display plugged in or out spans RenkuOS's screen again, or
+brings full screen back to one display; the other displays' windows hide
+while another app is in front. `RENKU_DISPLAYS=1` keeps full screen on one
+display. It works through seamless mode's connection, so not with
+`RENKU_SEAMLESS=0`.
+
 ## Mac shortcuts
 
 RenkuOS's applications can be the Mac's to start (`0074`):
@@ -303,6 +321,19 @@ RenkuOS gets a microphone input when macOS already lets the Terminal (or
 whatever starts the launcher) use the microphone; asking does not show a
 dialog. `RENKU_MIC=1` asks macOS for it -- the dialog appears once, and the
 next launch has the microphone -- and `RENKU_MIC=0` never gives RenkuOS one.
+
+## Camera
+
+RenkuOS has a video input, "Mac Camera" (`0111`), that is the Mac's camera;
+CodyCam (Applications, and the Deskbar) shows it. QEMU cannot hand a Mac's
+built-in camera to RenkuOS -- it is no USB device QEMU could claim -- so the
+launcher sends its picture over a connection of its own, and only while an
+app in RenkuOS shows it: the camera, and its light, are off otherwise. As
+with the microphone, RenkuOS gets the camera when macOS already lets the
+Terminal (or whatever starts the launcher) use it, and finding out shows no
+dialog. `RENKU_CAMERA=1` asks macOS for it -- the dialog appears once --
+and `RENKU_CAMERA=0` never gives RenkuOS one. `RENKU_CAMERA=test` gives it
+colour bars instead, no camera at all (what the tests use, on Linux too).
 
 ## Sound device
 
@@ -605,7 +636,9 @@ tests/desktop-e2e.sh some-live.iso
 E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # on a Mac, in QEMU's window: what an idle desktop repaints, a file dropped
     # on a folder window, seamless (each window's picture, a new window, a
-    # click moving the focus), closing the window saving the session
+    # click moving the focus), full screen across a second display (its
+    # window's picture, a click there, the Deskbar on the main one), closing
+    # the window saving the session
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # after a build: a C++ program the cross-compiler links as R SMB and
     # tools/fetch-devel-sdk.sh users do; fails if it has an unwinder of its own;
@@ -644,6 +677,28 @@ the last Build ISO runs, reruns included, and how many failures went away
 by themselves on a rerun; the daily Build dependencies workflow puts that in
 its summary.
 
+Build ISO also follows three numbers from the desktop test (`metrics.json`):
+the seconds from the launcher's start to the first SSH login and to Tracker
+and Deskbar running, and the memory the guest uses with the desktop up. It
+fails when one is clearly worse than the median of the last seven builds of
+main (`tools/trend.py`: a quarter slower plus 10 s, a tenth more memory plus
+32 MB) and shows them in its summary; a change known to cost that is built
+again with `trend_accept`. It compares the desktop, light and dark, with how
+it looked (`tests/baselines/`, `tests/screen-compare.py`; rectangles that
+change by themselves, such as the clock, in `<name>.mask.json`): a change
+fails with the new screen and the difference in red next to the logs, and a
+UI change that is meant goes in with its new screenshot copied into
+`tests/baselines/`. And it takes the network interface down and up three
+times while data comes in from the Mac and goes out to the net, after which
+the guest must still answer (`0110`).
+
+A guest that stops answering is looked into by the test itself: QEMU's
+vCPU registers, five times (`fail-<n>-cpus.txt`), then the kernel debugger
+over the serial port (`tests/kdl-dump.py`, `fail-<n>-kdl.log`: the threads,
+who holds the locks the others wait for, and their stacks). Build ISO's
+`soak_runs` boots the live ISOs of earlier runs `soak_count` times each
+through the desktop test, to measure how often that happens.
+
 Releases are made by `.github/workflows/release.yml` (Actions > Release),
 from a Build ISO run on main whose build and tests all passed: both ISOs,
 the `.gz` and the block list, SHA-256, notes from the commits since the last
@@ -654,7 +709,10 @@ It signs `SHA256SUMS` with the key in the `RELEASE_SIGNING_KEY` secret (a
 second, backup key is kept off GitHub; `tools/release-sums.sh` takes
 either) and takes the release down too if the published list does not
 check out. Every day it makes the newest beta stable once it has been out
-three days.
+three days -- and only once its live ISO has then passed the whole desktop
+test 20 times side by side (`.github/workflows/soak.yml`); a beta that
+fails one boot stays a beta, and the next day it is tried again. A beta
+promoted by hand (promote=<tag>) goes through the same soak.
 
 The tests try a connection that failed (ssh's own error, as on a runner
 short of CPU) again, twice, rather than failing a check on it, as some of

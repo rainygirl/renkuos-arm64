@@ -10,7 +10,9 @@
 # beta` takes) unless "stable" is picked; the Promote job of this workflow,
 # every day, makes the newest beta stable (GitHub's latest release, what
 # everyone else takes) once it has been out for `soak_days` with no newer
-# beta replacing it. Promote it at once with promote=<tag>.
+# beta replacing it, and its live ISO then passed the desktop test 20 times
+# side by side (.github/workflows/soak.yml; a beta that fails stays one).
+# Promote it without waiting with promote=<tag> (the soak still runs).
 #
 # Tags are the date (UTC) and a number: 2026.12.15.6.
 name: Release
@@ -206,13 +208,16 @@ jobs:
           fi
 
   # The newest beta becomes stable (GitHub's latest release) once it has been
-  # out SOAK_DAYS days and no newer beta replaced it; or the one named, at once.
-  promote:
+  # out SOAK_DAYS days and no newer beta replaced it, or the one named (promote)
+  # at once -- either only after its live ISO passes the soak below.
+  candidate:
     if: github.event_name == 'schedule' || inputs.promote != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
     steps:
-      - name: Promote
+      - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.promote }}
@@ -232,7 +237,39 @@ jobs:
             || { echo "$TAG is no beta release"; exit 1; }
           [ "$(printf '%s\n%s\n' "$TAG" "${latest:-0}" | sort -V | tail -1)" = "$TAG" ] \
             || { echo "$TAG is older than the stable $latest"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "$TAG: soaking its live ISO before it is made stable" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Its live ISO, booted SOAK_BOOTS times side by side through the whole
+  # desktop test (.github/workflows/soak.yml): one guest that stops answering,
+  # or any other failure, and it stays a beta (it is tried again the next day)
+  soak:
+    needs: candidate
+    if: needs.candidate.outputs.tag != ''
+    uses: ./.github/workflows/soak.yml
+    with:
+      release: ${{ needs.candidate.outputs.tag }}
+      count: "20"
+
+  promote:
+    needs: [candidate, soak]
+    if: always() && needs.candidate.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+          SOAK: ${{ needs.soak.result }}
+        run: |
+          if [ "$SOAK" != success ]; then
+            echo "::error::$TAG stays a beta: its soak did not pass ($SOAK); the soak jobs' logs say which boot failed"
+            echo "$TAG stays a beta: the soak did not pass ($SOAK)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
           # its notes no longer say it is a beta
           gh release view "$TAG" -R "$REPO" --json body --jq .body | sed '/^\*\*Beta\.\*\*/,/^$/d' > notes.md
           gh release edit "$TAG" -R "$REPO" --prerelease=false --latest --notes-file notes.md
-          echo "$TAG is stable now (was: ${latest:-none})." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "$TAG is stable now, after 20 boots of its live ISO passed (was: ${latest:-none})." | tee -a "$GITHUB_STEP_SUMMARY"
