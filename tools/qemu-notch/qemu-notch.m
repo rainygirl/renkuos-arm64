@@ -3837,6 +3837,10 @@ static void SetUpSpan(void) {
 //   choose <menu>/<item>     that item of RenkuOS's menu chosen, by titles
 //   fullscreen on|off        QEMU's view into the overlay and out, as entering
 //                            and leaving full screen do (no Space of its own)
+//   fullscreen native[-off]  into macOS's own full screen, in a Space, or out
+//                            of it (the overlay follows): for a Mac's own
+//                            displays; "not active" until QEMU is the active
+//                            app (a click on its window)
 //   displays [<display> ...] full screen as if these were the displays
 //                            (points, the full-screen one first: "host" the
 //                            real one, "right:<w>x<h>" one to the right of
@@ -3888,11 +3892,43 @@ static NSString* TestCommand(NSString* line) {
     NSString* command = words.firstObject;
     if ([command isEqual:@"fullscreen"] && words.count >= 2) {
         NSWindow* window = SeamQemuWindow();
+        // "native" / "native-off": into macOS's own full screen, a Space of
+        // its own, or out of it, as Cmd-F or the green button does (the
+        // overlay follows); answers at once, "span" then says where it is
+        if ([words[1] isEqual:@"native"] || [words[1] isEqual:@"native-off"]) {
+            // in full screen QEMU's view is in the overlay: the window that
+            // went full screen is the overlay's, not the one holding the view
+            if (gOverlay != nil)
+                window = gOverlay.fullScreenWindow;
+            if (window == nil)
+                return @"no window";
+            BOOL in = gOverlay != nil || (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+            if (in == [words[1] isEqual:@"native"])
+                return gOverlay != nil ? @"ok there" : @"ok there, no overlay";
+            // macOS ignores this while QEMU is not the active app, and an app
+            // started in the background cannot make itself active: a click on
+            // QEMU's window first, then this again
+            if (!NSApp.active)
+                return @"not active";
+            [window toggleFullScreen:nil];
+            return @"ok asked";
+        }
         if ([words[1] isEqual:@"on"] && gOverlay == nil && window != nil)
             EnterOverlay(window);
         else if ([words[1] isEqual:@"off"] && gOverlay != nil)
             LeaveOverlay(gOverlay.fullScreenWindow);
         return (gOverlay != nil) == [words[1] isEqual:@"on"] ? @"ok" : @"no";
+    }
+    if ([command isEqual:@"fsinfo"]) {     // what the windows are, for a test's log
+        NSMutableString* out = [NSMutableString stringWithFormat:@"ok active=%d overlay=%d span=%d",
+            NSApp.active ? 1 : 0, gOverlay != nil ? 1 : 0, gSpanOn ? 1 : 0];
+        for (NSWindow* window in NSApp.windows) {
+            [out appendFormat:@" | %@ content=%@ mask=0x%lx visible=%d frame=%@ screen=%@",
+                NSStringFromClass(window.class), NSStringFromClass(window.contentView.class),
+                (unsigned long)window.styleMask, window.visible ? 1 : 0,
+                NSStringFromRect(window.frame), NSStringFromRect(window.screen.frame)];
+        }
+        return out;
     }
     if ([command isEqual:@"displays"]) {
         gSpanFake = words.count > 1 ? [words subarrayWithRange:NSMakeRange(1, words.count - 1)] : nil;

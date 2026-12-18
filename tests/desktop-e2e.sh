@@ -895,9 +895,16 @@ if guest 'grep -q x-renku-input-source /bin/renku_clipboard'; then
 		# key_map's 14th uint32, bytes 53-56: the same keymap otherwise)
 		guest "x() { head -c 52 \"\$1\"; tail -c +57 \"\$1\"; }; [ \"\$(x ~/config/settings/Key_map | sha256sum)\" = \"\$(x '/boot/system/data/Keymaps/$1' | sha256sum)\" ]"
 	}
-	input_source() {	# $1 = lines; waits up to 20 s for keymap $2
-		python3 -I "$DIR/tests/input-source-peer.py" "$CLIP_PEER_PORT" "$1" || return 1
-		for i in $(seq 1 10); do keymap_is "$2" && return 0; sleep 2; done
+	input_source() {	# $1 = lines; waits up to 20 s for keymap $2, three times
+		# (on a Mac the dylib is connected too, and renku_clipboard keeps
+		# only the newest connection: the dylib, put off by this one,
+		# connects again and can put this one off before its message is
+		# read -- 2 in 40 on an M4. Only a test has two peers: send again.)
+		local try
+		for try in 1 2 3; do
+			python3 -I "$DIR/tests/input-source-peer.py" "$CLIP_PEER_PORT" "$1" || return 1
+			for i in $(seq 1 10); do keymap_is "$2" && return 0; sleep 2; done
+		done
 		return 1
 	}
 	if input_source "keymap=French (Mac);hangul=2" "French (Mac)" \
