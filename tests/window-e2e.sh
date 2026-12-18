@@ -438,6 +438,8 @@ PY
 	if guest 'test -x /boot/system/demos/GLTeapot' 2>/dev/null; then
 		# (RENKU_VIRGL_TRACE: the winsys's lines on stderr, which is not
 		# buffered, say it is virgl that draws)
+		# (a crash writes a report to the Desktop instead of asking)
+		guest 'mkdir -p ~/config/settings/system/debug_server && printf "default_action report\n" > ~/config/settings/system/debug_server/settings' || true
 		guest 'rm -f /tmp/teapot.out; RENKU_VIRGL_TRACE=1 /boot/system/demos/GLTeapot </dev/null >/tmp/teapot.out 2>&1 &' || true
 		teapot=""
 		for _ in $(seq 1 30); do
@@ -457,23 +459,27 @@ head = data.split(b"\n", 3)
 w, h = map(int, head[1].split())
 pixels = head[3]
 l, t, r, b = (int(float(v)) for v in sys.argv[2:6])
-# inside the window, below its title bar
-colours, warm = set(), 0
-for y in range(max(t + 30, 0), min(b - 5, h), 3):
+# inside the window, below its title bar and menu
+colours, lit, total = set(), 0, 0
+for y in range(max(t + 45, 0), min(b - 5, h), 3):
     for x in range(max(l + 5, 0), min(r - 5, w), 3):
         p = pixels[(y * w + x) * 3:(y * w + x) * 3 + 3]
         colours.add(p)
-        if p[0] > 120 and p[0] > p[2] + 40:
-            warm += 1
-print(len(colours), warm)
+        total += 1
+        if max(p) > 40:
+            lit += 1
+print(len(colours), round(lit * 100 / max(total, 1)))
 PY
 )"
-			colours="${result% *}"; warm="${result#* }"
-			# (a shaded teapot is many colours; an empty view is one)
-			if [ "${colours:-0}" -gt 30 ] 2>/dev/null; then
-				pass "virgl: GLTeapot draws its teapot on the host's GPU ($colours colours, $warm warm pixels in its window)"
+			colours="${result% *}"; lit="${result#* }"
+			# (a shaded teapot is many colours; an empty view is black)
+			crashed="$(guest_windows 2>/dev/null | grep -c 'Crashed program' || true)"
+			if [ "${crashed:-0}" = 0 ] && [ "${colours:-0}" -gt 30 ] 2>/dev/null \
+					&& [ "${lit:-0}" -gt 5 ] 2>/dev/null; then
+				pass "virgl: GLTeapot draws its teapot on the host's GPU ($colours colours, ${lit}% of its view lit)"
 			else
-				fail "virgl: GLTeapot's window looks empty ($result)"
+				fail "virgl: GLTeapot's view is no picture ($colours colours, ${lit}% lit, crash dialogs: $crashed)"
+				guest 'for f in ~/Desktop/*.report; do [ -f "$f" ] && head -120 "$f"; done' 2>&1 | sed 's/^/      /' || true
 			fi
 		else
 			fail "virgl: no GLTeapot window ($(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300))"
@@ -485,7 +491,7 @@ PY
 	fi
 	# no GL window left for the tests below, which take windows by their
 	# flags (the first folder window, the minimized one)
-	guest 'killall -9 GLTeapot glprobe 2>/dev/null; true' || true
+	guest 'killall -9 GLTeapot glprobe 2>/dev/null; kill -9 $(ps | grep -E "GLTeapot|glprobe" | grep -v grep | sed -E "s/.* ([0-9]+) +[0-9]+ +[0-9]+ +[0-9]+ *$/\1/") 2>/dev/null; true' || true
 	for _ in $(seq 1 20); do
 		guest_windows 2>/dev/null | grep -qiE 'teapot|glprobe' || break
 		sleep 1
