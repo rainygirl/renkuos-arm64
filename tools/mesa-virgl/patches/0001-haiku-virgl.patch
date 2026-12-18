@@ -1,0 +1,1184 @@
+From e7a389d5fb22ed13a50708532860f9caec10621d Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 18 Dec 2026 12:27:13 +0900
+Subject: [PATCH] Haiku: virgl over virtio_gpu's 3D ioctls, and the Virgl
+ renderer add-on
+
+A virgl winsys for Haiku (src/gallium/winsys/virgl/haiku): vtest's
+(protocol 2: each resource's guest backing shared with the host,
+transfers with an offset into it, the front buffer shown through a
+sw_winsys display target) with virtio_gpu's ioctls (virtio_gpu_3d.h,
+RenkuOS arm64-patch 0113) in place of vtest's socket. Every ioctl is
+done on the host when it returns, so nothing is busy and fences are
+markers.
+
+targets/haiku-softpipe builds a second add-on, libvirglhgl (installed
+as "Virgl"): the same renderer with virgl's screen over that winsys, and
+the system's "Software Pipe" for views when no device offers virgl (or
+LIBGL_ALWAYS_SOFTWARE is set).
+---
+ src/gallium/drivers/virgl/meson.build         |  15 +-
+ src/gallium/meson.build                       |   9 +-
+ .../targets/haiku-softpipe/GalliumContext.cpp |  17 +-
+ .../haiku-softpipe/SoftwareRenderer.cpp       |  55 ++
+ .../targets/haiku-softpipe/meson.build        |  28 +
+ src/gallium/winsys/virgl/haiku/meson.build    |   9 +
+ .../winsys/virgl/haiku/virgl_haiku_public.h   |  25 +
+ .../winsys/virgl/haiku/virgl_haiku_winsys.c   | 780 ++++++++++++++++++
+ .../winsys/virgl/haiku/virtio_gpu_3d.h        | 121 +++
+ 9 files changed, 1052 insertions(+), 7 deletions(-)
+ create mode 100644 src/gallium/winsys/virgl/haiku/meson.build
+ create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
+ create mode 100644 src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
+ create mode 100644 src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
+
+diff --git a/src/gallium/drivers/virgl/meson.build b/src/gallium/drivers/virgl/meson.build
+index b3adb12..e8159cc 100644
+--- a/src/gallium/drivers/virgl/meson.build
++++ b/src/gallium/drivers/virgl/meson.build
+@@ -40,10 +40,17 @@ libvirgl = static_library(
+   dependencies : [dep_libdrm, idep_mesautil, idep_xmlconfig, idep_nir],
+ )
+ 
+-driver_virgl = declare_dependency(
+-  compile_args : '-DGALLIUM_VIRGL',
+-  link_with : [libvirgl, libvirgldrm, libvirglvtest],
+-)
++if with_platform_haiku
++  driver_virgl = declare_dependency(
++    compile_args : '-DGALLIUM_VIRGL',
++    link_with : [libvirgl, libvirglhaiku],
++  )
++else
++  driver_virgl = declare_dependency(
++    compile_args : '-DGALLIUM_VIRGL',
++    link_with : [libvirgl, libvirgldrm, libvirglvtest],
++  )
++endif
+ 
+ if with_tests
+   subdir('tests')
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index a678dc0..e24de86 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -152,8 +152,13 @@ else
+ endif
+ if with_gallium_virgl
+   subdir('winsys/virgl/common')
+-  subdir('winsys/virgl/drm')
+-  subdir('winsys/virgl/vtest')
++  if with_platform_haiku
++    # (no DRM: virtio_gpu's own 3D ioctls)
++    subdir('winsys/virgl/haiku')
++  else
++    subdir('winsys/virgl/drm')
++    subdir('winsys/virgl/vtest')
++  endif
+   subdir('drivers/virgl')
+ else
+   driver_virgl = declare_dependency()
+diff --git a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
+index 760381a..f39e475 100644
+--- a/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
++++ b/src/gallium/targets/haiku-softpipe/GalliumContext.cpp
+@@ -32,6 +32,11 @@
+ #include "target-helpers/inline_sw_helper.h"
+ #include "target-helpers/inline_debug_helper.h"
+ 
++#ifdef HGL_VIRGL
++#include "virgl/virgl_public.h"
++#include "virgl_haiku_public.h"
++#endif
++
+ 
+ #ifdef DEBUG
+ #	define TRACE(x...) printf("GalliumContext: " x)
+@@ -94,7 +99,17 @@ GalliumContext::CreateDisplay()
+ 		return B_ERROR;
+ 	}
+ 
+-	struct pipe_screen* screen = sw_screen_create(winsys);
++	struct pipe_screen* screen = NULL;
++#ifdef HGL_VIRGL
++	// the host's GPU (virtio_gpu's virgl), presenting through the winsys
++	struct virgl_winsys* virglWinsys = virgl_haiku_winsys_wrap(winsys);
++	if (virglWinsys != NULL)
++		screen = virgl_create_screen(virglWinsys, NULL);
++	if (screen == NULL)
++		ERROR("%s: no virgl, using the software renderer\n", __func__);
++#endif
++	if (screen == NULL)
++		screen = sw_screen_create(winsys);
+ 
+ 	if (screen == NULL) {
+ 		ERROR("%s: Couldn't create screen!\n", __FUNCTION__);
+diff --git a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp b/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
+index 6939e53..cb4bcba 100644
+--- a/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
++++ b/src/gallium/targets/haiku-softpipe/SoftwareRenderer.cpp
+@@ -35,11 +35,66 @@
+ extern const char* color_space_name(color_space space);
+ 
+ 
++#ifdef HGL_VIRGL
++#include <FindDirectory.h>
++#include <Path.h>
++#include <image.h>
++#include <stdlib.h>
++#include "virgl_haiku_public.h"
++
++typedef BGLRenderer* (*instantiate_function)(BGLView*, ulong);
++
++// With no virgl device, the view goes to the system's "Software Pipe"
++// (llvmpipe), as if this add-on were not there. LIBGL_ALWAYS_SOFTWARE=1
++// asks for that too.
++static instantiate_function
++software_pipe()
++{
++	static instantiate_function sInstantiate = NULL;
++	static bool sLooked = false;
++	if (sLooked)
++		return sInstantiate;
++	sLooked = true;
++	const directory_which directories[] = {
++		B_SYSTEM_NONPACKAGED_ADDONS_DIRECTORY, B_SYSTEM_ADDONS_DIRECTORY };
++	for (size_t i = 0; i < sizeof(directories) / sizeof(directories[0]); i++) {
++		BPath path;
++		if (find_directory(directories[i], &path) != B_OK
++			|| path.Append("opengl/Software Pipe") != B_OK)
++			continue;
++		image_id image = load_add_on(path.Path());
++		if (image < 0)
++			continue;
++		if (get_image_symbol(image, "instantiate_gl_renderer",
++				B_SYMBOL_TYPE_TEXT, (void**)&sInstantiate) == B_OK)
++			break;
++		unload_add_on(image);
++		sInstantiate = NULL;
++	}
++	return sInstantiate;
++}
++
++
+ extern "C" _EXPORT BGLRenderer*
+ instantiate_gl_renderer(BGLView *view, ulong opts)
+ {
++	const char* software = getenv("LIBGL_ALWAYS_SOFTWARE");
++	bool forceSoftware = software != NULL && strcmp(software, "0") != 0;
++	if (forceSoftware || !virgl_haiku_available()) {
++		instantiate_function instantiate = software_pipe();
++		if (instantiate != NULL)
++			return instantiate(view, opts);
++		// (none: softpipe, built in here)
++	}
+ 	return new SoftwareRenderer(view, opts);
+ }
++#else
++extern "C" _EXPORT BGLRenderer*
++instantiate_gl_renderer(BGLView *view, ulong opts)
++{
++	return new SoftwareRenderer(view, opts);
++}
++#endif
+ 
+ struct RasBuffer
+ {
+diff --git a/src/gallium/targets/haiku-softpipe/meson.build b/src/gallium/targets/haiku-softpipe/meson.build
+index 2495779..f6c5666 100644
+--- a/src/gallium/targets/haiku-softpipe/meson.build
++++ b/src/gallium/targets/haiku-softpipe/meson.build
+@@ -38,3 +38,31 @@ libswpipe = shared_library(
+   ],
+   install : true,
+ )
++
++# The same renderer on the host's GPU, through virtio_gpu's virgl
++# (RenkuOS): installed as the "Virgl" add-on, which hands a view to the
++# "Software Pipe" add-on when no device offers virgl.
++if with_gallium_virgl
++  libvirglhgl = shared_library(
++    'virglhgl',
++    files('SoftwareRenderer.cpp', 'GalliumContext.cpp'),
++    cpp_args : ['-DHGL_VIRGL'],
++    include_directories : [
++      inc_include, inc_src, inc_mapi, inc_mesa, inc_gallium, inc_gallium_aux, inc_util, inc_haikugl, inc_gallium_drivers, inc_gallium_winsys,
++      include_directories('../../frontends/hgl'),
++      include_directories('../../winsys/virgl/haiku'),
++      include_directories('/boot/system/develop/headers/private')
++    ],
++    gnu_symbol_visibility : 'hidden',
++    link_args : [ld_args_bsymbolic, ld_args_gc_sections],
++    link_with : [
++      libglapi, libswhgl, libsthgl, libcompiler,
++      libmesa, libglsl, libgallium, libgl
++    ],
++    dependencies : [
++      driver_virgl, driver_swrast, cpp.find_library('be'), cpp.find_library('translation'),
++      cpp.find_library('network'), dep_unwind, idep_mesautil, idep_nir,
++    ],
++    install : true,
++  )
++endif
+diff --git a/src/gallium/winsys/virgl/haiku/meson.build b/src/gallium/winsys/virgl/haiku/meson.build
+new file mode 100644
+index 0000000..1f68a5c
+--- /dev/null
++++ b/src/gallium/winsys/virgl/haiku/meson.build
+@@ -0,0 +1,9 @@
++# Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
++
++libvirglhaiku = static_library(
++  'virglhaiku',
++  'virgl_haiku_winsys.c',
++  include_directories : [inc_include, inc_src, inc_mapi, inc_mesa, inc_gallium, inc_gallium_aux, inc_gallium_drivers, inc_virtio],
++  dependencies : [dep_libvirglcommon, idep_mesautil],
++  gnu_symbol_visibility : 'hidden',
++)
+diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_public.h b/src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
+new file mode 100644
+index 0000000..e39fb23
+--- /dev/null
++++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_public.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
++ */
++#ifndef VIRGL_HAIKU_PUBLIC_H
++#define VIRGL_HAIKU_PUBLIC_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct virgl_winsys;
++struct sw_winsys;
++
++/* Whether a virtio_gpu device offers virgl (VIRTIO_GPU_3D_DEVICE_DIR). */
++int virgl_haiku_available(void);
++
++/* A virgl winsys on the first such device, presenting through sws; NULL
++ * when there is none. */
++struct virgl_winsys *virgl_haiku_winsys_wrap(struct sw_winsys *sws);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
+new file mode 100644
+index 0000000..2a72adf
+--- /dev/null
++++ b/src/gallium/winsys/virgl/haiku/virgl_haiku_winsys.c
+@@ -0,0 +1,780 @@
++/*
++ * Copyright 2014, 2015 Red Hat.
++ * Copyright 2026, RenkuOS.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * on the rights to use, copy, modify, merge, publish, distribute, sub
++ * license, and/or sell copies of the Software, and to permit persons to whom
++ * the Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the next
++ * paragraph) shall be included in all copies or substantial portions of the
++ * Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++/*
++ * virgl on Haiku: the vtest winsys (protocol 2: every resource has a guest
++ * backing shared with the host, transfers carry an offset into it, the
++ * front buffer is shown through a sw_winsys display target), with
++ * virtio_gpu's 3D ioctls (virtio_gpu_3d.h) where vtest has its socket.
++ * Every ioctl returns once the host has done the command, so nothing is
++ * ever busy and a fence is only a marker.
++ */
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <OS.h>
++
++#include "util/u_surface.h"
++#include "util/u_memory.h"
++#include "util/format/u_format.h"
++#include "util/u_inlines.h"
++#include "util/os_time.h"
++#include "frontend/sw_winsys.h"
++#include "os/os_thread.h"
++
++#include "virgl/virgl_winsys.h"
++#include "virgl_resource_cache.h"
++
++#include "virtio_gpu_3d.h"
++#include "virgl_haiku_public.h"
++
++#define VIRTIO_GPU_CAPSET_VIRGL  1
++#define VIRTIO_GPU_CAPSET_VIRGL2 2
++
++struct virgl_haiku_winsys {
++   struct virgl_winsys base;
++   struct sw_winsys *sws;
++   int fd;
++   virtio_gpu_3d_info info;
++   struct virgl_resource_cache cache;
++   mtx_t mutex;
++};
++
++struct virgl_hw_res {
++   struct pipe_reference reference;
++   uint32_t res_handle;          /* 0: a fence, nothing on the host */
++   int num_cs_references;
++
++   void *ptr;                    /* the backing, cloned */
++   area_id area;                 /* the clone; -1 when none */
++   uint32_t size;
++
++   uint32_t format;
++   uint32_t stride;
++   uint32_t width;
++   uint32_t height;
++
++   struct sw_displaytarget *dt;
++   void *mapped;
++
++   uint32_t bind;
++   struct virgl_resource_cache_entry cache_entry;
++};
++
++struct virgl_haiku_cmd_buf {
++   struct virgl_cmd_buf base;
++   uint32_t *buf;
++   unsigned nres;
++   unsigned cres;
++   struct virgl_winsys *ws;
++   struct virgl_hw_res **res_bo;
++
++   char is_handle_added[512];
++   unsigned reloc_indices_hashlist[512];
++};
++
++static inline struct virgl_haiku_winsys *
++virgl_haiku_winsys(struct virgl_winsys *iws)
++{
++   return (struct virgl_haiku_winsys *)iws;
++}
++
++static inline struct virgl_haiku_cmd_buf *
++virgl_haiku_cmd_buf(struct virgl_cmd_buf *cbuf)
++{
++   return (struct virgl_haiku_cmd_buf *)cbuf;
++}
++
++#define cache_entry_container_res(ptr) \
++    (struct virgl_hw_res*)((char*)ptr - offsetof(struct virgl_hw_res, cache_entry))
++
++static inline boolean can_cache_resource_with_bind(uint32_t bind)
++{
++   return bind == VIRGL_BIND_CONSTANT_BUFFER ||
++          bind == VIRGL_BIND_INDEX_BUFFER ||
++          bind == VIRGL_BIND_VERTEX_BUFFER ||
++          bind == VIRGL_BIND_CUSTOM ||
++          bind == VIRGL_BIND_STAGING;
++}
++
++
++/* The first device that offers virgl and answers, opened; -1 if none. */
++static int
++virgl_haiku_open_device(virtio_gpu_3d_info *info)
++{
++   DIR *dir = opendir(VIRTIO_GPU_3D_DEVICE_DIR);
++   if (dir == NULL)
++      return -1;
++   int fd = -1;
++   struct dirent *entry;
++   while ((entry = readdir(dir)) != NULL) {
++      char path[256];
++      if (entry->d_name[0] == '.')
++         continue;
++      snprintf(path, sizeof(path), "%s/%s", VIRTIO_GPU_3D_DEVICE_DIR,
++               entry->d_name);
++      fd = open(path, O_RDWR | O_CLOEXEC);
++      if (fd < 0)
++         continue;
++      if (ioctl(fd, VIRTIO_GPU_3D_GET_INFO, info, sizeof(*info)) == 0
++          && info->abi_version == VIRTIO_GPU_3D_ABI_VERSION
++          && info->capset_count > 0)
++         break;
++      close(fd);
++      fd = -1;
++   }
++   closedir(dir);
++   return fd;
++}
++
++int
++virgl_haiku_available(void)
++{
++   virtio_gpu_3d_info info;
++   int fd = virgl_haiku_open_device(&info);
++   if (fd < 0)
++      return 0;
++   close(fd);
++   return 1;
++}
++
++
++static uint32_t
++haiku_get_transfer_size(struct virgl_hw_res *res, const struct pipe_box *box,
++                        uint32_t stride, uint32_t layer_stride)
++{
++   uint32_t valid_stride, valid_layer_stride;
++
++   valid_stride = util_format_get_stride(res->format, box->width);
++   if (stride && box->height > 1)
++      valid_stride = stride;
++
++   valid_layer_stride = util_format_get_2d_size(res->format, valid_stride,
++                                                box->height);
++   if (layer_stride && box->depth > 1)
++      valid_layer_stride = layer_stride;
++
++   return valid_layer_stride * box->depth;
++}
++
++static int
++haiku_transfer(struct virgl_haiku_winsys *hws, uint32_t op,
++               struct virgl_hw_res *res, const struct pipe_box *box,
++               uint32_t stride, uint32_t layer_stride, uint32_t offset,
++               uint32_t level)
++{
++   virtio_gpu_3d_transfer transfer;
++   memset(&transfer, 0, sizeof(transfer));
++   transfer.resource_id = res->res_handle;
++   transfer.level = level;
++   transfer.stride = stride;
++   transfer.layer_stride = layer_stride;
++   transfer.x = box->x;
++   transfer.y = box->y;
++   transfer.z = box->z;
++   transfer.w = box->width;
++   transfer.h = box->height;
++   transfer.d = box->depth;
++   transfer.offset = offset;
++   if (ioctl(hws->fd, op, &transfer, sizeof(transfer)) != 0)
++      return -errno;
++   return 0;
++}
++
++static int
++virgl_haiku_transfer_put(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                         const struct pipe_box *box, uint32_t stride,
++                         uint32_t layer_stride, uint32_t buf_offset,
++                         uint32_t level)
++{
++   (void)haiku_get_transfer_size(res, box, stride, layer_stride);
++   return haiku_transfer(virgl_haiku_winsys(vws),
++                         VIRTIO_GPU_3D_TRANSFER_TO_HOST, res, box, stride,
++                         layer_stride, buf_offset, level);
++}
++
++static int
++virgl_haiku_transfer_get_internal(struct virgl_winsys *vws,
++                                  struct virgl_hw_res *res,
++                                  const struct pipe_box *box,
++                                  uint32_t stride, uint32_t layer_stride,
++                                  uint32_t buf_offset, uint32_t level,
++                                  bool flush_front_buffer)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   int ret = haiku_transfer(hws, VIRTIO_GPU_3D_TRANSFER_FROM_HOST, res, box,
++                            stride, layer_stride, buf_offset, level);
++   if (ret != 0)
++      return ret;
++
++   if (flush_front_buffer && res->dt && res->ptr) {
++      if (box->depth > 1 || box->z > 1)
++         return -1;
++      /* the display target is aligned to 64 bytes, the backing is not */
++      uint32_t shm_stride = util_format_get_stride(res->format, res->width);
++      void *dt_map = hws->sws->displaytarget_map(hws->sws, res->dt, 0);
++      util_copy_rect(dt_map, res->format, res->stride, box->x, box->y,
++                     box->width, box->height, res->ptr, shm_stride, box->x,
++                     box->y);
++      hws->sws->displaytarget_unmap(hws->sws, res->dt);
++   }
++   return 0;
++}
++
++static int
++virgl_haiku_transfer_get(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                         const struct pipe_box *box, uint32_t stride,
++                         uint32_t layer_stride, uint32_t buf_offset,
++                         uint32_t level)
++{
++   return virgl_haiku_transfer_get_internal(vws, res, box, stride,
++                                            layer_stride, buf_offset, level,
++                                            false);
++}
++
++static void
++virgl_hw_res_destroy(struct virgl_haiku_winsys *hws, struct virgl_hw_res *res)
++{
++   if (res->res_handle != 0) {
++      uint32_t id = res->res_handle;
++      ioctl(hws->fd, VIRTIO_GPU_3D_RESOURCE_UNREF, &id, sizeof(id));
++   }
++   if (res->dt)
++      hws->sws->displaytarget_destroy(hws->sws, res->dt);
++   if (res->area >= 0)
++      delete_area(res->area);
++   FREE(res);
++}
++
++static boolean
++virgl_haiku_resource_is_busy(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   /* every command is done when its ioctl returns */
++   return FALSE;
++}
++
++static void
++virgl_haiku_resource_reference(struct virgl_winsys *vws,
++                               struct virgl_hw_res **dres,
++                               struct virgl_hw_res *sres)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct virgl_hw_res *old = *dres;
++
++   if (pipe_reference(&(*dres)->reference, &sres->reference)) {
++      if (old->res_handle == 0 || !can_cache_resource_with_bind(old->bind)) {
++         virgl_hw_res_destroy(hws, old);
++      } else {
++         mtx_lock(&hws->mutex);
++         virgl_resource_cache_add(&hws->cache, &old->cache_entry);
++         mtx_unlock(&hws->mutex);
++      }
++   }
++   *dres = sres;
++}
++
++static struct virgl_hw_res *
++virgl_haiku_winsys_resource_create(struct virgl_winsys *vws,
++                                   enum pipe_texture_target target,
++                                   const void *map_front_private,
++                                   uint32_t format, uint32_t bind,
++                                   uint32_t width, uint32_t height,
++                                   uint32_t depth, uint32_t array_size,
++                                   uint32_t last_level, uint32_t nr_samples,
++                                   uint32_t size)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct virgl_resource_params params = { .size = size,
++                                           .bind = bind,
++                                           .format = format,
++                                           .flags = 0,
++                                           .nr_samples = nr_samples,
++                                           .width = width,
++                                           .height = height,
++                                           .depth = depth,
++                                           .array_size = array_size,
++                                           .last_level = last_level,
++                                           .target = target };
++   struct virgl_hw_res *res = CALLOC_STRUCT(virgl_hw_res);
++   if (!res)
++      return NULL;
++   res->area = -1;
++
++   if (bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) {
++      res->dt = hws->sws->displaytarget_create(hws->sws, bind, format,
++                                               width, height, 64,
++                                               map_front_private,
++                                               &res->stride);
++   }
++
++   virtio_gpu_3d_resource_create create;
++   memset(&create, 0, sizeof(create));
++   create.target = target;
++   create.format = pipe_to_virgl_format(format);
++   create.bind = bind;
++   create.width = width;
++   create.height = height;
++   create.depth = depth;
++   create.array_size = array_size;
++   create.last_level = last_level;
++   create.nr_samples = nr_samples;
++   create.size = size;
++   if (ioctl(hws->fd, VIRTIO_GPU_3D_RESOURCE_CREATE, &create,
++             sizeof(create)) != 0) {
++      fprintf(stderr, "virgl: resource create failed: %s\n", strerror(errno));
++      if (res->dt)
++         hws->sws->displaytarget_destroy(hws->sws, res->dt);
++      FREE(res);
++      return NULL;
++   }
++   res->res_handle = create.resource_id;
++   res->bind = bind;
++   res->format = format;
++   res->height = height;
++   res->width = width;
++   res->size = size;
++
++   /* multisampled textures have no backing */
++   if (size > 0 && create.area >= 0) {
++      res->area = clone_area("virgl resource", &res->ptr, B_ANY_ADDRESS,
++                             B_READ_AREA | B_WRITE_AREA, create.area);
++      if (res->area < 0) {
++         fprintf(stderr, "virgl: could not map resource %u\n",
++                 res->res_handle);
++         res->area = -1;
++         virgl_hw_res_destroy(hws, res);
++         return NULL;
++      }
++   }
++
++   if (map_front_private && res->ptr && res->dt) {
++      void *dt_map = hws->sws->displaytarget_map(hws->sws, res->dt,
++                                                 PIPE_MAP_READ_WRITE);
++      uint32_t shm_stride = util_format_get_stride(res->format, res->width);
++      util_copy_rect(res->ptr, res->format, shm_stride, 0, 0, res->width,
++                     res->height, dt_map, res->stride, 0, 0);
++      hws->sws->displaytarget_unmap(hws->sws, res->dt);
++
++      struct pipe_box box;
++      u_box_2d(0, 0, res->width, res->height, &box);
++      virgl_haiku_transfer_put(vws, res, &box, res->stride, 0, 0, 0);
++   }
++
++   virgl_resource_cache_entry_init(&res->cache_entry, params);
++   pipe_reference_init(&res->reference, 1);
++   p_atomic_set(&res->num_cs_references, 0);
++   return res;
++}
++
++static void *
++virgl_haiku_resource_map(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   res->mapped = res->ptr;
++   return res->mapped;
++}
++
++static void
++virgl_haiku_resource_wait(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++}
++
++static struct virgl_hw_res *
++virgl_haiku_winsys_resource_cache_create(struct virgl_winsys *vws,
++                                         enum pipe_texture_target target,
++                                         const void *map_front_private,
++                                         uint32_t format, uint32_t bind,
++                                         uint32_t width, uint32_t height,
++                                         uint32_t depth, uint32_t array_size,
++                                         uint32_t last_level,
++                                         uint32_t nr_samples, uint32_t flags,
++                                         uint32_t size)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct virgl_resource_cache_entry *entry;
++   struct virgl_resource_params params = { .size = size,
++                                           .bind = bind,
++                                           .format = format,
++                                           .flags = 0,
++                                           .nr_samples = nr_samples,
++                                           .width = width,
++                                           .height = height,
++                                           .depth = depth,
++                                           .array_size = array_size,
++                                           .last_level = last_level,
++                                           .target = target };
++
++   if (can_cache_resource_with_bind(bind)) {
++      mtx_lock(&hws->mutex);
++      entry = virgl_resource_cache_remove_compatible(&hws->cache, params);
++      mtx_unlock(&hws->mutex);
++      if (entry) {
++         struct virgl_hw_res *res = cache_entry_container_res(entry);
++         pipe_reference_init(&res->reference, 1);
++         return res;
++      }
++   }
++
++   return virgl_haiku_winsys_resource_create(vws, target, map_front_private,
++                                             format, bind, width, height,
++                                             depth, array_size, last_level,
++                                             nr_samples, size);
++}
++
++static boolean
++virgl_haiku_lookup_res(struct virgl_haiku_cmd_buf *cbuf,
++                       struct virgl_hw_res *res)
++{
++   unsigned hash = res->res_handle & (sizeof(cbuf->is_handle_added)-1);
++   unsigned i;
++
++   if (cbuf->is_handle_added[hash]) {
++      i = cbuf->reloc_indices_hashlist[hash];
++      if (cbuf->res_bo[i] == res)
++         return true;
++
++      for (i = 0; i < cbuf->cres; i++) {
++         if (cbuf->res_bo[i] == res) {
++            cbuf->reloc_indices_hashlist[hash] = i;
++            return true;
++         }
++      }
++   }
++   return false;
++}
++
++static void
++virgl_haiku_release_all_res(struct virgl_haiku_winsys *hws,
++                            struct virgl_haiku_cmd_buf *cbuf)
++{
++   unsigned i;
++
++   for (i = 0; i < cbuf->cres; i++) {
++      p_atomic_dec(&cbuf->res_bo[i]->num_cs_references);
++      virgl_haiku_resource_reference(&hws->base, &cbuf->res_bo[i], NULL);
++   }
++   cbuf->cres = 0;
++}
++
++static void
++virgl_haiku_add_res(struct virgl_haiku_winsys *hws,
++                    struct virgl_haiku_cmd_buf *cbuf,
++                    struct virgl_hw_res *res)
++{
++   unsigned hash = res->res_handle & (sizeof(cbuf->is_handle_added)-1);
++
++   if (cbuf->cres >= cbuf->nres) {
++      unsigned new_nres = cbuf->nres + 256;
++      struct virgl_hw_res **new_re_bo = REALLOC(cbuf->res_bo,
++                                                cbuf->nres * sizeof(struct virgl_hw_res*),
++                                                new_nres * sizeof(struct virgl_hw_res*));
++      if (!new_re_bo) {
++         fprintf(stderr, "virgl: failure to add relocation %u, %u\n",
++                 cbuf->cres, cbuf->nres);
++         return;
++      }
++      cbuf->res_bo = new_re_bo;
++      cbuf->nres = new_nres;
++   }
++
++   cbuf->res_bo[cbuf->cres] = NULL;
++   virgl_haiku_resource_reference(&hws->base, &cbuf->res_bo[cbuf->cres], res);
++   cbuf->is_handle_added[hash] = TRUE;
++   cbuf->reloc_indices_hashlist[hash] = cbuf->cres;
++   p_atomic_inc(&res->num_cs_references);
++   cbuf->cres++;
++}
++
++static struct virgl_cmd_buf *
++virgl_haiku_cmd_buf_create(struct virgl_winsys *vws, uint32_t size)
++{
++   struct virgl_haiku_cmd_buf *cbuf = CALLOC_STRUCT(virgl_haiku_cmd_buf);
++   if (!cbuf)
++      return NULL;
++
++   cbuf->nres = 512;
++   cbuf->res_bo = CALLOC(cbuf->nres, sizeof(struct virgl_hw_res*));
++   if (!cbuf->res_bo) {
++      FREE(cbuf);
++      return NULL;
++   }
++
++   cbuf->buf = CALLOC(size, sizeof(uint32_t));
++   if (!cbuf->buf) {
++      FREE(cbuf->res_bo);
++      FREE(cbuf);
++      return NULL;
++   }
++
++   cbuf->ws = vws;
++   cbuf->base.buf = cbuf->buf;
++   return &cbuf->base;
++}
++
++static void
++virgl_haiku_cmd_buf_destroy(struct virgl_cmd_buf *_cbuf)
++{
++   struct virgl_haiku_cmd_buf *cbuf = virgl_haiku_cmd_buf(_cbuf);
++
++   virgl_haiku_release_all_res(virgl_haiku_winsys(cbuf->ws), cbuf);
++   FREE(cbuf->res_bo);
++   FREE(cbuf->buf);
++   FREE(cbuf);
++}
++
++/* a fence: a marker only, every command being done when it returns */
++static struct pipe_fence_handle *
++virgl_haiku_fence_create(struct virgl_winsys *vws)
++{
++   struct virgl_hw_res *res = CALLOC_STRUCT(virgl_hw_res);
++   if (!res)
++      return NULL;
++   res->area = -1;
++   pipe_reference_init(&res->reference, 1);
++   return (struct pipe_fence_handle *)res;
++}
++
++static int
++virgl_haiku_winsys_submit_cmd(struct virgl_winsys *vws,
++                              struct virgl_cmd_buf *_cbuf,
++                              struct pipe_fence_handle **fence)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct virgl_haiku_cmd_buf *cbuf = virgl_haiku_cmd_buf(_cbuf);
++   int ret = 0;
++
++   if (cbuf->base.cdw == 0)
++      return 0;
++
++   virtio_gpu_3d_submit submit;
++   memset(&submit, 0, sizeof(submit));
++   submit.commands = cbuf->buf;
++   submit.size = cbuf->base.cdw * 4;
++   if (ioctl(hws->fd, VIRTIO_GPU_3D_SUBMIT, &submit, sizeof(submit)) != 0) {
++      ret = -errno;
++      fprintf(stderr, "virgl: submit of %u bytes failed: %s\n", submit.size,
++              strerror(errno));
++   }
++   if (fence && ret == 0)
++      *fence = virgl_haiku_fence_create(vws);
++
++   virgl_haiku_release_all_res(hws, cbuf);
++   memset(cbuf->is_handle_added, 0, sizeof(cbuf->is_handle_added));
++   cbuf->base.cdw = 0;
++   return ret;
++}
++
++static void
++virgl_haiku_emit_res(struct virgl_winsys *vws, struct virgl_cmd_buf *_cbuf,
++                     struct virgl_hw_res *res, boolean write_buf)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct virgl_haiku_cmd_buf *cbuf = virgl_haiku_cmd_buf(_cbuf);
++   boolean already_in_list = virgl_haiku_lookup_res(cbuf, res);
++
++   if (write_buf)
++      cbuf->base.buf[cbuf->base.cdw++] = res->res_handle;
++   if (!already_in_list)
++      virgl_haiku_add_res(hws, cbuf, res);
++}
++
++static boolean
++virgl_haiku_res_is_ref(struct virgl_winsys *vws, struct virgl_cmd_buf *_cbuf,
++                       struct virgl_hw_res *res)
++{
++   return p_atomic_read(&res->num_cs_references) ? TRUE : FALSE;
++}
++
++static int
++virgl_haiku_get_caps(struct virgl_winsys *vws, struct virgl_drm_caps *caps)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   uint32_t id = 0, version = 0, max_size = 0;
++
++   virgl_ws_fill_new_caps_defaults(caps);
++
++   for (uint32_t i = 0; i < hws->info.capset_count; i++) {
++      const virtio_gpu_3d_capset *capset = &hws->info.capsets[i];
++      if (capset->id == VIRTIO_GPU_CAPSET_VIRGL2
++          || (capset->id == VIRTIO_GPU_CAPSET_VIRGL && id == 0)) {
++         id = capset->id;
++         version = capset->max_version;
++         max_size = capset->max_size;
++      }
++   }
++   if (id == 0)
++      return -1;
++
++   virtio_gpu_3d_get_capset get;
++   memset(&get, 0, sizeof(get));
++   get.id = id;
++   get.version = version;
++   get.size = MIN2(max_size, sizeof(caps->caps));
++   get.data = &caps->caps;
++   if (ioctl(hws->fd, VIRTIO_GPU_3D_GET_CAPSET, &get, sizeof(get)) != 0)
++      return -errno;
++
++   /* as vtest, and Linux's virtio-gpu (without a blob/staging transfer) */
++   caps->caps.v2.capability_bits_v2 &= ~VIRGL_CAP_V2_COPY_TRANSFER_BOTH_DIRECTIONS;
++   return 0;
++}
++
++static struct pipe_fence_handle *
++virgl_haiku_cs_create_fence(struct virgl_winsys *vws, int fd)
++{
++   return virgl_haiku_fence_create(vws);
++}
++
++static bool
++virgl_haiku_fence_wait(struct virgl_winsys *vws, struct pipe_fence_handle *fence,
++                       uint64_t timeout)
++{
++   return TRUE;
++}
++
++static void
++virgl_haiku_fence_reference(struct virgl_winsys *vws,
++                            struct pipe_fence_handle **dst,
++                            struct pipe_fence_handle *src)
++{
++   virgl_haiku_resource_reference(vws, (struct virgl_hw_res **)dst,
++                                  (struct virgl_hw_res *)src);
++}
++
++static void
++virgl_haiku_flush_frontbuffer(struct virgl_winsys *vws,
++                              struct virgl_hw_res *res, unsigned level,
++                              unsigned layer, void *winsys_drawable_handle,
++                              struct pipe_box *sub_box)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++   struct pipe_box box;
++   uint32_t offset = 0;
++   if (!res->dt)
++      return;
++
++   memset(&box, 0, sizeof(box));
++   if (sub_box) {
++      box = *sub_box;
++      uint32_t shm_stride = util_format_get_stride(res->format, res->width);
++      offset = box.y / util_format_get_blockheight(res->format) * shm_stride +
++               box.x / util_format_get_blockwidth(res->format) *
++               util_format_get_blocksize(res->format);
++   } else {
++      box.z = layer;
++      box.width = res->width;
++      box.height = res->height;
++      box.depth = 1;
++   }
++
++   virgl_haiku_transfer_get_internal(vws, res, &box, res->stride, 0, offset,
++                                     level, true);
++
++   hws->sws->displaytarget_display(hws->sws, res->dt, winsys_drawable_handle,
++                                   sub_box);
++}
++
++static void
++virgl_haiku_winsys_destroy(struct virgl_winsys *vws)
++{
++   struct virgl_haiku_winsys *hws = virgl_haiku_winsys(vws);
++
++   virgl_resource_cache_flush(&hws->cache);
++   close(hws->fd);
++   mtx_destroy(&hws->mutex);
++   FREE(hws);
++}
++
++static bool
++virgl_haiku_resource_cache_entry_is_busy(struct virgl_resource_cache_entry *entry,
++                                         void *user_data)
++{
++   return false;
++}
++
++static void
++virgl_haiku_resource_cache_entry_release(struct virgl_resource_cache_entry *entry,
++                                         void *user_data)
++{
++   struct virgl_haiku_winsys *hws = user_data;
++   virgl_hw_res_destroy(hws, cache_entry_container_res(entry));
++}
++
++struct virgl_winsys *
++virgl_haiku_winsys_wrap(struct sw_winsys *sws)
++{
++   static const unsigned CACHE_TIMEOUT_USEC = 1000000;
++   struct virgl_haiku_winsys *hws = CALLOC_STRUCT(virgl_haiku_winsys);
++   if (!hws)
++      return NULL;
++
++   hws->fd = virgl_haiku_open_device(&hws->info);
++   if (hws->fd < 0) {
++      FREE(hws);
++      return NULL;
++   }
++   virtio_gpu_3d_context_init init;
++   memset(&init, 0, sizeof(init));
++   snprintf(init.name, sizeof(init.name), "mesa %d", (int)getpid());
++   if (ioctl(hws->fd, VIRTIO_GPU_3D_CONTEXT_INIT, &init, sizeof(init)) != 0) {
++      fprintf(stderr, "virgl: no 3D context: %s\n", strerror(errno));
++      close(hws->fd);
++      FREE(hws);
++      return NULL;
++   }
++   hws->sws = sws;
++
++   virgl_resource_cache_init(&hws->cache, CACHE_TIMEOUT_USEC,
++                             virgl_haiku_resource_cache_entry_is_busy,
++                             virgl_haiku_resource_cache_entry_release,
++                             hws);
++   (void) mtx_init(&hws->mutex, mtx_plain);
++
++   hws->base.destroy = virgl_haiku_winsys_destroy;
++   hws->base.transfer_put = virgl_haiku_transfer_put;
++   hws->base.transfer_get = virgl_haiku_transfer_get;
++   hws->base.resource_create = virgl_haiku_winsys_resource_cache_create;
++   hws->base.resource_reference = virgl_haiku_resource_reference;
++   hws->base.resource_map = virgl_haiku_resource_map;
++   hws->base.resource_wait = virgl_haiku_resource_wait;
++   hws->base.resource_is_busy = virgl_haiku_resource_is_busy;
++   hws->base.cmd_buf_create = virgl_haiku_cmd_buf_create;
++   hws->base.cmd_buf_destroy = virgl_haiku_cmd_buf_destroy;
++   hws->base.submit_cmd = virgl_haiku_winsys_submit_cmd;
++   hws->base.emit_res = virgl_haiku_emit_res;
++   hws->base.res_is_referenced = virgl_haiku_res_is_ref;
++   hws->base.get_caps = virgl_haiku_get_caps;
++   hws->base.cs_create_fence = virgl_haiku_cs_create_fence;
++   hws->base.fence_wait = virgl_haiku_fence_wait;
++   hws->base.fence_reference = virgl_haiku_fence_reference;
++   hws->base.supports_fences = 0;
++   hws->base.supports_encoded_transfers = 1;
++   hws->base.flush_frontbuffer = virgl_haiku_flush_frontbuffer;
++
++   return &hws->base;
++}
+diff --git a/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h b/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
+new file mode 100644
+index 0000000..9ffbda1
+--- /dev/null
++++ b/src/gallium/winsys/virgl/haiku/virtio_gpu_3d.h
+@@ -0,0 +1,121 @@
++/*
++ * Copyright 2026, RenkuOS. Distributed under the terms of the MIT License.
++ */
++#ifndef VIRTIO_GPU_3D_H
++#define VIRTIO_GPU_3D_H
++
++
++/*!	The 3D half of virtio_gpu (virgl), for user space: Mesa's virgl winsys
++	and virgl_probe. A device whose host offers virgl is published at
++	VIRTIO_GPU_3D_DEVICE_DIR "/<n>" too; a handle opened there is a 3D
++	context of its own (VIRTIO_GPU_3D_CONTEXT_INIT) and owns the resources it
++	makes, which go with it when it is closed. Every command is done when its
++	ioctl returns: the host has finished it (it is fenced), so
++	VIRTIO_GPU_3D_WAIT has nothing to wait for.
++
++	Modelled on Linux's virtgpu_drm.h, without its GEM handles: a resource
++	is named by its resource id, and its guest backing is an area to
++	clone_area() (Linux's mmap).
++*/
++
++
++#include <Drivers.h>
++
++
++#define VIRTIO_GPU_3D_DEVICE_DIR	"/dev/misc/virgl"
++#define VIRTIO_GPU_3D_ABI_VERSION	1
++#define VIRTIO_GPU_3D_MAX_CAPSETS	8
++
++
++enum {
++	VIRTIO_GPU_3D_GET_INFO = B_DEVICE_OP_CODES_END + 0x3d00,
++		// virtio_gpu_3d_info
++	VIRTIO_GPU_3D_GET_CAPSET,
++		// virtio_gpu_3d_get_capset
++	VIRTIO_GPU_3D_CONTEXT_INIT,
++		// virtio_gpu_3d_context_init: once per handle, before the rest
++	VIRTIO_GPU_3D_RESOURCE_CREATE,
++		// virtio_gpu_3d_resource_create
++	VIRTIO_GPU_3D_RESOURCE_UNREF,
++		// uint32: a resource id of this handle's
++	VIRTIO_GPU_3D_TRANSFER_TO_HOST,
++		// virtio_gpu_3d_transfer: the backing to the host's resource
++	VIRTIO_GPU_3D_TRANSFER_FROM_HOST,
++		// virtio_gpu_3d_transfer: the host's resource to the backing
++	VIRTIO_GPU_3D_SUBMIT,
++		// virtio_gpu_3d_submit: a virgl command stream
++	VIRTIO_GPU_3D_WAIT,
++		// uint32: a resource id; returns at once (see above)
++};
++
++
++typedef struct virtio_gpu_3d_capset {
++	uint32		id;					// VIRTIO_GPU_CAPSET_VIRGL (1), _VIRGL2 (2)
++	uint32		max_version;
++	uint32		max_size;
++} virtio_gpu_3d_capset;
++
++
++typedef struct virtio_gpu_3d_info {
++	uint32					abi_version;	// VIRTIO_GPU_3D_ABI_VERSION
++	uint32					capset_count;
++	virtio_gpu_3d_capset	capsets[VIRTIO_GPU_3D_MAX_CAPSETS];
++	uint32					max_submit_size;	// bytes
++	uint32					max_resource_size;	// bytes of backing
++} virtio_gpu_3d_info;
++
++
++typedef struct virtio_gpu_3d_get_capset {
++	uint32		id;
++	uint32		version;
++	uint32		size;			// of data; at most the capset's max_size
++	uint32		_reserved;
++	void*		data;
++} virtio_gpu_3d_get_capset;
++
++
++typedef struct virtio_gpu_3d_context_init {
++	uint32		capset_id;		// 0 for virgl's default
++	uint32		_reserved;
++	char		name[64];		// for the host's logs
++} virtio_gpu_3d_context_init;
++
++
++typedef struct virtio_gpu_3d_resource_create {
++	// in: as virgl's resource_create_3d
++	uint32		target;
++	uint32		format;
++	uint32		bind;
++	uint32		width;
++	uint32		height;
++	uint32		depth;
++	uint32		array_size;
++	uint32		last_level;
++	uint32		nr_samples;
++	uint32		flags;
++	uint32		size;			// bytes of guest backing; 0 for none
++	// out
++	uint32		resource_id;
++	area_id		area;			// the backing (clone it), or -1
++} virtio_gpu_3d_resource_create;
++
++
++typedef struct virtio_gpu_3d_transfer {
++	uint32		resource_id;
++	uint32		level;
++	uint32		stride;
++	uint32		layer_stride;
++	uint32		x, y, z;
++	uint32		w, h, d;
++	uint64		offset;			// in the backing
++} virtio_gpu_3d_transfer;
++
++
++typedef struct virtio_gpu_3d_submit {
++	const void*	commands;
++	uint32		size;			// bytes, a multiple of 4
++	uint32		_reserved;
++} virtio_gpu_3d_submit;
++
++
++#endif	/* VIRTIO_GPU_3D_H */
+-- 
+2.54.0 (Apple Git-157)
+

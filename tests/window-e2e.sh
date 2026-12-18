@@ -337,6 +337,39 @@ PY
 		*)   fail "virgl: virgl_probe failed (ssh $rc)"
 		     guest 'grep -h -i -E "virtio_gpu|virgl" /var/log/syslog* 2>/dev/null | tail -20' 2>&1 | sed 's/^/      /' || true ;;
 	esac
+	# OpenGL through Mesa's Virgl add-on (tools/mesa-virgl), when given one:
+	# put in the home folder's non-packaged add-ons, which the GL kit looks
+	# at first, with glprobe
+	if [ -n "${E2E_VIRGL_GL_DIR:-}" ] && [ -f "$E2E_VIRGL_GL_DIR/Virgl" ]; then
+		guest 'mkdir -p ~/config/non-packaged/add-ons/opengl ~/config/non-packaged/bin' || true
+		guest 'cat > ~/config/non-packaged/add-ons/opengl/Virgl && chmod 755 ~/config/non-packaged/add-ons/opengl/Virgl' \
+			< "$E2E_VIRGL_GL_DIR/Virgl" || true
+		guest 'cat > ~/config/non-packaged/bin/glprobe && chmod 755 ~/config/non-packaged/bin/glprobe' \
+			< "$E2E_VIRGL_GL_DIR/glprobe" || true
+		for mode in virgl software; do
+			env=""
+			[ "$mode" = software ] && env="LIBGL_ALWAYS_SOFTWARE=1"
+			out="$(guest "$env ~/config/non-packaged/bin/glprobe 2>&1; echo \"exit \$?\"" 2>&1)" || true
+			echo "$out" | sed 's/^/      /'
+			renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
+			code="$(echo "$out" | sed -n 's/^exit //p' | tail -1)"
+			if [ "$mode" = virgl ]; then
+				case "$renderer" in
+					*virgl*|*Virgl*|*VIRGL*) [ "$code" = 0 ] \
+						&& pass "virgl: OpenGL through Mesa's virgl ($renderer): the triangle came back" \
+						|| fail "virgl: glprobe on $renderer failed" ;;
+					*) fail "virgl: glprobe's renderer is '$renderer', not virgl" ;;
+				esac
+			elif [ "$code" = 0 ]; then
+				pass "virgl: LIBGL_ALWAYS_SOFTWARE=1 still draws, on $renderer"
+			else
+				fail "virgl: LIBGL_ALWAYS_SOFTWARE=1 glprobe failed ($renderer)"
+			fi
+		done
+		guest '~/config/non-packaged/bin/glprobe --keep </dev/null >/dev/null 2>&1 &' || true
+		sleep 4
+		qmp screendump "$E2E_DIR/virgl-glprobe.ppm" || true
+	fi
 	# E2E_VIRGL_ONLY=1: only that, then the launcher shuts the guest down
 	if [ "${E2E_VIRGL_ONLY:-0}" = 1 ]; then
 		COMPLETED=1

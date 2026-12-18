@@ -118,6 +118,23 @@ jobs:
           if-no-files-found: warn
       # a C++ program linked by the cross-compiler as ports outside Haiku's
       # build link one: no unwinder of its own; boot-smoke runs it in the guest
+      # what a port cross-compiled outside the build links against: develop/
+      # of haiku_devel and lib/ of haiku (tools/mesa-virgl/build.sh)
+      - name: Haiku SDK for ports
+        run: |
+          pkgs="$RENKU_WORK_DIR/generated.arm64/objects/haiku/arm64/packaging/packages_build/minimum"
+          mkdir -p "$RUNNER_TEMP/sdk"
+          cp -a "$pkgs/hpkg_-haiku_devel.hpkg/contents/develop" "$RUNNER_TEMP/sdk/develop"
+          cp -a "$pkgs/hpkg_-haiku.hpkg/contents/lib" "$RUNNER_TEMP/sdk/lib"
+          mkdir -p out-sdk
+          tar -C "$RUNNER_TEMP/sdk" -czf out-sdk/haiku-sdk.tar.gz develop lib
+          ls -l out-sdk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haiku-sdk
+          path: out-sdk/haiku-sdk.tar.gz
+          retention-days: 14
+          compression-level: 0
       - name: C++ exceptions, cross-compiled
         run: tests/cxx-exceptions.sh "$RENKU_WORK_DIR" "$GITHUB_WORKSPACE/out-tests/cxx-exceptions"
       - uses: actions/upload-artifact@v4
@@ -271,11 +288,68 @@ jobs:
             ${{ runner.temp }}/window/reports/
           if-no-files-found: ignore
 
+  # Mesa's Virgl renderer add-on and glprobe, cross-compiled
+  # (tools/mesa-virgl/build.sh), for virgl-e2e: with the cross tools of the
+  # build's cache and the SDK of this run (or of iso_run)
+  mesa-virgl:
+    needs: build
+    if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    container: ubuntu:22.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            git curl ca-certificates zstd xz-utils patch python3 python3-mako \
+            meson ninja-build bison flex pkg-config
+      - uses: actions/checkout@v4
+      - name: Which commits
+        id: refs
+        run: |
+          get() { sed -n "s/^$1=\"\${$1:-\(.*\)}\"\$/\1/p" build-renku-arm64-iso.sh | head -1; }
+          echo "haiku=$(get HAIKU_TREE_GIT_REF)" >> "$GITHUB_OUTPUT"
+          echo "buildtools=$(get BUILDTOOLS_GIT_REF)" >> "$GITHUB_OUTPUT"
+      - name: Cross-toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.RENKU_WORK_DIR }}/generated.arm64
+            !${{ env.RENKU_WORK_DIR }}/generated.arm64/objects
+            !${{ env.RENKU_WORK_DIR }}/generated.arm64/download
+          key: cross-arm64-${{ steps.refs.outputs.buildtools }}-${{ steps.refs.outputs.haiku }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: haiku-sdk
+          path: sdk-dl
+          run-id: ${{ inputs.iso_run != '' && inputs.iso_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Build it
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk"
+          tar -C "$RUNNER_TEMP/sdk" -xzf sdk-dl/haiku-sdk.tar.gz
+          MESA_WORK="$RUNNER_TEMP/mesa" tools/mesa-virgl/build.sh \
+            "$RENKU_WORK_DIR/generated.arm64/cross-tools-arm64" "$RUNNER_TEMP/sdk" out-mesa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-virgl
+          path: out-mesa/
+          retention-days: 14
+      - name: Keep the build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-virgl-logs
+          path: ${{ runner.temp }}/mesa/build/meson-logs/
+          if-no-files-found: ignore
+
   # OpenGL through virgl (docs/virgl-plan.md): the ISO booted on a Mac with
   # the QEMU a QEMU with virgl run built, RENKU_GPU=virgl; window-e2e's virgl
   # part alone (E2E_VIRGL_ONLY), virgl_probe included.
   virgl-e2e:
-    needs: build
+    needs: [build, mesa-virgl]
     if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
     runs-on: macos-15
     timeout-minutes: 140
@@ -299,9 +373,15 @@ jobs:
           tar -C "$RUNNER_TEMP" -xzf qv-dl/qemu-virgl-macos-arm64.tar.gz
           echo "RENKU_QEMU_DIR=$RUNNER_TEMP/qemu-virgl" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/qemu-virgl/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        if: needs.mesa-virgl.result == 'success'
+        with:
+          name: mesa-virgl
+          path: out-mesa
       - name: virgl, end to end
         timeout-minutes: 110
         env:
+          E2E_VIRGL_GL_DIR: ${{ needs.mesa-virgl.result == 'success' && 'out-mesa' || '' }}
           E2E_DIR: ${{ runner.temp }}/virgl
           E2E_WINDOWS: "1"
           E2E_VIRGL_ONLY: ${{ inputs.virgl_full && '0' || '1' }}
