@@ -858,11 +858,14 @@ if [ "$(notch fullscreen on)" = ok ]; then
 		fi
 		# a click in the other display's window lands there: on a folder
 		# window put there, which another window had the focus from
+		# (the home folder's window, in front once opened: its title is the
+		# home volume's name)
 		guest 'open /boot/home' || true
 		sleep 4
-		home="$(guest_windows | awk -F'\t' '$4 == "home" {split($1, f, " "); print f[1]; exit}')"
+		home="$(guest_windows | awk 'NR > 1 && $2 == 1 {print $1; exit}')"
+		home_title="$(guest_windows | awk -F'\t' -v t="$home" '{split($1, f, " ")} f[1] == t {print $4; exit}')"
 		l=$(( ox + 60 )); t=$(( oy + 80 )); r=$(( l + 300 )); b=$(( t + 200 ))
-		guest "hey Tracker set Frame of Window 'home' to 'BRect($l,$t,$r,$b)'" >/dev/null 2>&1 || true
+		guest "hey Tracker set Frame of Window '$home_title' to 'BRect($l,$t,$r,$b)'" >/dev/null 2>&1 || true
 		guest 'open /boot/system' || true
 		sleep 4
 		moved="$(guest_windows | awk -F'\t' -v t="$home" '{split($1, f, " ")} f[1] == t {print f[3], f[4], f[5], f[6]; exit}')"
@@ -879,7 +882,7 @@ if [ "$(notch fullscreen on)" = ok ]; then
 				fail "a click in the second display's window did not reach the window there: $sent, focus ${focused:-none}, wanted $home at $ml,$mt-$mr,$mb"
 			fi
 		else
-			fail "no folder window on the second display's part (home ${home:-none} at ${moved:-nowhere}, the part at $ox,$oy)"
+			fail "no folder window on the second display's part (home ${home:-none} '${home_title:-}' at ${moved:-nowhere}, the part at $ox,$oy)"
 		fi
 	else
 		fail "RenkuOS's screen did not switch to span both: $(guest_size), wanted ${span_w:-?}x${span_h:-?}"
