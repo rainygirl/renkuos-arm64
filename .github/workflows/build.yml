@@ -30,6 +30,10 @@ on:
         description: "Also boot it with RENKU_GPU=virgl on a Mac, with the QEMU of this QEMU with virgl run (its id; docs/virgl-plan.md)"
         required: false
         default: ""
+      virgl_full:
+        description: "With virgl_qemu_run: the whole window test with virgl, not only its virgl part"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -243,7 +247,7 @@ jobs:
     needs: build
     if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -265,11 +269,11 @@ jobs:
           echo "RENKU_QEMU_DIR=$RUNNER_TEMP/qemu-virgl" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/qemu-virgl/bin" >> "$GITHUB_PATH"
       - name: virgl, end to end
-        timeout-minutes: 70
+        timeout-minutes: 110
         env:
           E2E_DIR: ${{ runner.temp }}/virgl
           E2E_WINDOWS: "1"
-          E2E_VIRGL_ONLY: "1"
+          E2E_VIRGL_ONLY: ${{ inputs.virgl_full && '0' || '1' }}
           BOOT_TIMEOUT: "1500"
           RENKU_GPU: virgl
         run: tests/window-e2e.sh out/renku-arm64-live.iso

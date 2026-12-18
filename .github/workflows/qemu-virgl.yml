@@ -5,9 +5,9 @@
 #          pin), libepoxy, virglrenderer, QEMU, bundled into
 #          qemu-virgl-macos-arm64.tar.gz, kept as a workflow artifact
 #   boot   that QEMU on another macOS runner: does -display cocoa,gl=es (and
-#          gl=core) start there at all, then tests/window-e2e.sh on a live
-#          ISO with RENKU_GPU=virgl -- TCG, as a macOS runner offers no
-#          hypervisor to a guest of its own
+#          gl=core) start there at all, then tests/window-e2e.sh's virgl part
+#          (E2E_VIRGL_ONLY) on the latest release's live ISO with
+#          RENKU_GPU=virgl
 #
 # No release is made from here. Also on a push to the virgl branch that
 # changes what it builds or tests (a workflow only on that branch cannot be
@@ -169,6 +169,9 @@ jobs:
           E2E_WINDOWS: "1"
           BOOT_TIMEOUT: "1500"
           RENKU_GPU: virgl
+          # (the release's image is older than the test: its virgl part
+          # alone; Build ISO's virgl-e2e runs the whole test on a new one)
+          E2E_VIRGL_ONLY: "1"
         run: tests/window-e2e.sh out/renku-arm64-live.iso
       - name: Keep the logs
         if: always()

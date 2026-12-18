@@ -305,8 +305,10 @@ if [ "${RENKU_GPU:-2d}" = virgl ]; then
 	else
 		fail "virgl: not in QEMU's arguments: $(grep -h '^gpu:' "$E2E_DIR"/launcher-*.log | tr '\n' ' ')"
 	fi
-	qmp screendump "$E2E_DIR/virgl-screen.ppm" || true
-	colours="$(python3 -I - "$E2E_DIR/virgl-screen.ppm" <<'PY' 2>&1
+	# (the desktop's first frames are the bare background: a while to draw)
+	for _ in $(seq 1 30); do
+		qmp screendump "$E2E_DIR/virgl-screen.ppm" || true
+		colours="$(python3 -I - "$E2E_DIR/virgl-screen.ppm" <<'PY' 2>&1
 import sys
 data = open(sys.argv[1], "rb").read()
 parts = data.split(b"\n", 3)    # P6, size, max, pixels
@@ -314,6 +316,9 @@ pixels = parts[3]
 print(len(set(pixels[i:i + 3] for i in range(0, len(pixels), 3 * 97))))
 PY
 )"
+		[ "${colours:-0}" -gt 8 ] 2>/dev/null && break
+		sleep 2
+	done
 	if [ "${colours:-0}" -gt 8 ] 2>/dev/null; then
 		pass "virgl: the screen shows the desktop ($colours colours in a sample)"
 	else
@@ -812,14 +817,28 @@ fi
 section "closing the window"
 # --- closing the window saves the session -------------------------------------
 notch close >/dev/null || true
-if wait_launcher 300 && grep -q '^suspend:  saved' "$LOG" && [ -f "$OVERLAY.vmstate" ]; then
+if [ "${RENKU_GPU:-2d}" = virgl ]; then
+	# (virgl's state does not migrate: the launcher shuts the guest down)
+	if wait_launcher 300 && [ ! -f "$OVERLAY.vmstate" ]; then
+		pass "closing the window shut the guest down (virgl: no session is saved)"
+	else
+		fail "closing the window did not shut the guest down: $(grep -E '^(suspend|shutdown):' "$LOG" | tail -2 | tr '\n' ' ')"
+	fi
+elif wait_launcher 300 && grep -q '^suspend:  saved' "$LOG" && [ -f "$OVERLAY.vmstate" ]; then
 	pass "closing the window saved the session ($(grep '^suspend:  saved' "$LOG" | sed 's/.*saved (\([^)]*\)).*/\1/'))"
 else
 	fail "closing the window did not save the session: $(grep -E '^(suspend|shutdown):' "$LOG" | tail -2 | tr '\n' ' ')"
 fi
 LAUNCHER=""
 start_guest || exit 1
-if grep -q '^resume:   picking up' "$LOG" && wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
+if [ "${RENKU_GPU:-2d}" = virgl ]; then
+	wait_for 300 desktop_up || true
+	if wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
+		pass "the next start booted afresh, the home folder kept"
+	else
+		fail "after a fresh boot the dropped file is gone"
+	fi
+elif grep -q '^resume:   picking up' "$LOG" && wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
 	pass "the next start picked the session up"
 else
 	fail "the session was not picked up: $(grep '^resume:' "$LOG" | tr '\n' ' ')"
