@@ -337,6 +337,20 @@ PY
 		*)   fail "virgl: virgl_probe failed (ssh $rc)"
 		     guest 'grep -h -i -E "virtio_gpu|virgl" /var/log/syslog* 2>/dev/null | tail -20' 2>&1 | sed 's/^/      /' || true ;;
 	esac
+	# The image's own (arm64-patch 0114, mesa_virgl): glprobe is on it
+	if guest 'test -x /boot/system/bin/glprobe' 2>/dev/null; then
+		out="$(guest "rm -f /tmp/glprobe.out; ( /boot/system/bin/glprobe >/tmp/glprobe.out 2>&1; echo \"exit \$?\" >>/tmp/glprobe.out ) </dev/null >/dev/null 2>&1 &
+			for i in \$(seq 1 60); do grep -q '^exit ' /tmp/glprobe.out 2>/dev/null && break; sleep 1; done
+			cat /tmp/glprobe.out; grep -q '^exit ' /tmp/glprobe.out || killall -9 glprobe 2>/dev/null" 2>&1)" || true
+		echo "$out" | sed 's/^/      /'
+		renderer="$(echo "$out" | sed -n 's/^GL_RENDERER: //p' | head -1)"
+		case "$renderer:$(echo "$out" | sed -n 's/^exit //p' | tail -1)" in
+			*virgl*:0) pass "virgl: the image's OpenGL (mesa_virgl) draws on the host's GPU ($renderer)" ;;
+			*) fail "virgl: the image's glprobe: renderer '$renderer', $(echo "$out" | grep -E '^(ok|FAIL)' | head -1)" ;;
+		esac
+	else
+		note "virgl: no OpenGL on this image (before arm64-patch 0114)"
+	fi
 	# OpenGL through Mesa's Virgl add-on (tools/mesa-virgl), when given one:
 	# put in the home folder's non-packaged add-ons, which the GL kit looks
 	# at first, with glprobe

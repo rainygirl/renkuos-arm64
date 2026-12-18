@@ -1,0 +1,51 @@
+From: RENKU arm64
+Subject: [PATCH] OpenGL: Mesa's Virgl renderer add-on on the image (mesa_virgl)
+
+The image had no OpenGL renderer at all: mesa came with haikuwebkit, but
+not mesa_swpipe, so every BGLView said "No OpenGL renderer available!".
+mesa_virgl (arm64-patch/packages, built by renku-arm64's tools/mesa-virgl
+from Mesa 22.0.5, the image's mesa) brings the "Virgl" add-on: Mesa's
+virgl driver over virtio_gpu's 3D ioctls (0113), so OpenGL is drawn by the
+host's GPU when QEMU gives the guest a virtio-gpu-gl device
+(run-qemu-renku-arm64.sh, RENKU_GPU=virgl) -- on a Mac, ANGLE over Metal --
+and by Mesa's softpipe otherwise (or with LIBGL_ALWAYS_SOFTWARE=1), the
+system's "Software Pipe" first when one is installed. glprobe, which
+checks it, comes with it.
+---
+diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
+index 2f8973de..4cbc3e66 100644
+--- a/build/jam/DefaultBuildProfiles
++++ b/build/jam/DefaultBuildProfiles
+@@ -302,6 +302,17 @@ rule DefineDefaultBuildProfiles
+ 					;
+ 			}
+ 
++			# OpenGL: the "Virgl" renderer add-on, Mesa's virgl over
++			# virtio_gpu's 3D ioctls (0113) -- the host's GPU when QEMU gives
++			# the guest a virtio-gpu-gl device (RENKU_GPU=virgl), Mesa's
++			# softpipe otherwise. The image has no other renderer: without
++			# it no BGLView draws at all.
++			if $(TARGET_PACKAGING_ARCH) = arm64 {
++				AddHaikuImageSystemPackages
++					mesa_virgl
++					;
++			}
++
+ 			# R Chromium: only for the live medium (RENKU_LIVE_BUILD=1, set
+ 			# by build-renku-arm64-iso.sh), which ships it on the image
+ 			# instead of leaving it for 0041's post-install job to fetch.
+diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
+index e08312d8..77673dc3 100644
+--- a/build/jam/repositories/HaikuPorts/arm64
++++ b/build/jam/repositories/HaikuPorts/arm64
+@@ -359,6 +359,10 @@ RemotePackageRepository HaikuPorts
+ 	# The Korean input method -- published in RENKU Apps, staged from
+ 	# arm64-patch/packages re-vendored to "Haiku Project", like rappmarket.
+ 	koreanime-1.2.0-1
++	# OpenGL on the host's GPU through virtio_gpu's virgl: Mesa's virgl
++	# renderer add-on, built by renku-arm64's tools/mesa-virgl and staged
++	# from arm64-patch/packages.
++	mesa_virgl-22.0.5-1
+ 	# R Chromium -- published in RENKU Apps, re-vendored to "Haiku Project"
+ 	# at build time (see build-renku-arm64-iso.sh); only pulled onto the
+ 	# image when RENKU_LIVE_BUILD=1 (see DefaultBuildProfiles).
