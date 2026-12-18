@@ -90,11 +90,13 @@ stage_angle() {
 		[ -f .gclient ] || python3 scripts/bootstrap.py
 		gclient sync -D --no-history --shallow -j "$JOBS"
 		# Metal only: no Vulkan/GL/null back ends, no tests
-		gn gen out/rel --args="is_debug=false is_component_build=false \
-			angle_enable_metal=true angle_enable_vulkan=false angle_enable_gl=false \
-			angle_enable_null=false angle_enable_swiftshader=false angle_enable_wgpu=false \
-			angle_build_tests=false angle_has_frame_capture=false \
-			install_prefix=\"$ANGLE_PREFIX\""
+		# (gn takes no tabs in its arguments: one line, spaces)
+		local args=(is_debug=false is_component_build=false
+			angle_enable_metal=true angle_enable_vulkan=false angle_enable_gl=false
+			angle_enable_null=false angle_enable_swiftshader=false angle_enable_wgpu=false
+			angle_build_tests=false angle_has_frame_capture=false
+			"install_prefix=\"$ANGLE_PREFIX\"")
+		gn gen out/rel --args="${args[*]}"
 		ninja -C out/rel install_angle
 	)
 	# for libepoxy's headers check and QEMU's has_header: pkg-config files.
