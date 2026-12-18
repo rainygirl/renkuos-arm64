@@ -347,7 +347,7 @@ it. The microphone works the same way as with HDA.
 
 ## OpenGL on the Mac's GPU
 
-RenkuOS's OpenGL (`0113`-`0115`: Mesa's "Virgl" renderer, GLTeapot in
+RenkuOS's OpenGL (`0114`-`0116`: Mesa's "Virgl" renderer, GLTeapot in
 Deskbar's Demos) draws in software by default. `RENKU_GPU=virgl` has the
 Mac's GPU draw it instead -- through virtio-gpu's virgl and ANGLE over
 Metal -- with a QEMU of this repository's own, which Homebrew's cannot do:

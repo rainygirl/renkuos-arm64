@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0112
+### 오디오 너머: 0005-0113
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -171,6 +171,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0109-early-power-button` | 로그인 직후 몇 초 안에 QEMU 전원 버튼을 누르면(TCG에서는 sshd가 답한 뒤에도 한동안 데스크톱이 아직 뜨지 않은 때) 아무것도 꺼지지 않았습니다. 화면은 검은 채로, Tracker와 Deskbar, 로그인 스크립트(`hey`에 머문 renku-mac-printers)가 계속 남았습니다. registrar가 자기 루퍼에서 도는 `ShutdownProcess::Init()`에서 app server 연결을 맺었는데, 연결은 app server에 데스크톱을 요청하고, 데스크톱을 만들 때 app server는 BRoster로, 곧 그 루퍼를 거쳐 input_server를 띄웁니다. 그래서 둘이 서로를 끝없이 기다렸습니다. 이제 연결은 종료 작업 스레드가 맺고, 그 스레드가 기다리는 동안 뜬 애플리케이션은 `GetShutdownApps()`가 넣었을 목록에 들어갑니다. 그 첫 데스크톱을 위해 뜨는 input_server는 종료 때 끝나기를 거부하므로, 사용자 애플리케이션으로 취급되면 종료를 취소했습니다. renku-mac-printers는 `hey`와 `launch_roster`마다 `timeout`으로 시간을 한정하고, 종료가 `hey`를 죽이면 종료가 또 기다릴 다음 `hey`를 띄우지 않고 끝납니다. `tests/desktop-e2e.sh`는 따로 한 번 부팅해 로그인 직후 전원 버튼을 누르고, 커진 볼륨 부팅에서도 로그인이 가라앉기를 기다리지 않습니다. |
 | `0111-mac-camera` | Mac의 카메라를 비디오 입력으로 줍니다. Mac 내장 카메라는 QEMU가 가져갈 수 있는 USB 장치가 아니어서 게스트에 넘길 수 없습니다. `mac_camera.media_addon`("Mac Camera")은 물리 비디오 입력이라 media_addon_server가 시작할 때 노드를 만들고 기본 비디오 입력이 됩니다. 시작되면 10.0.2.100:2287에 연결해 소비자가 정한 크기(따로 요청이 없으면 640x480, 30fps)를 요청하고, 돌아오는 YUYV 프레임을 B_RGB32로 바꿔 보냅니다. 멈추면 연결을 끊습니다. 런처는 그 연결마다 QEMU가 `tools/qemu-notch/camera`(AVFoundation)를 띄우게 하는데, macOS가 터미널에 카메라를 이미 허용했을 때만 그렇게 합니다(`RENKU_MIC`와 같은 방식의 `RENKU_CAMERA`). `RENKU_CAMERA=test`이면 `tools/camera-test.pl`의 컬러 바를 주고, 그 밖에는 카메라가 없는 이유를 한 줄 보내며 애드온은 이를 syslog에 남깁니다. 카메라를 볼 수 있도록 CodyCam을 이미지와 Deskbar에 넣었습니다. 구조는 `video_producer_demo`(Be Sample Code License)와 `usb_webcam`을 따랐습니다. `tests/desktop-e2e.sh`는 CodyCam으로 테스트 패턴을 띄워 화면에서 컬러 바를 찾고, CodyCam을 끄면 카메라를 놓는지 확인합니다. |
 | `0112-full-screen-across-displays` | 모니터가 여럿인 Mac에서 전체 화면은 모든 모니터에 걸칩니다(qemu-notch dylib: 전체 화면 모니터 부분은 QEMU의 뷰가, 다른 모니터는 각각 dylib의 창이 보여 줌). 그런데 RenkuOS는 모니터를 몰라서 가운데로 놓이는 창이 두 모니터 사이 틈에 걸리고 Deskbar는 맨 끝 구석에 갔습니다. renku_windows(0067)가 `displays <w> <h> <l> <t> <r> <b>`(w x h 화면에서 주 모니터 부분)를 받아 `~/config/settings/renku_primary_screen`에 쓰고(`displays none`이면 지움) Deskbar를 다시 배치합니다. `BPrivate::primary_screen_frame()`(`PrimaryScreen.h`)은 같은 크기의 화면일 때만 그 값을 읽어 `BWindow::CenterOnScreen()`, `BAlert`의 위치, Deskbar의 크기·위치·드래그 영역·전환기에 씁니다. Deskbar 배치는 (0, 0) 대신 그 영역의 왼쪽 위에서 시작합니다. |
+| `0113-userlandfs-quit-with-volume-mounted` | 종료할 때마다 registrar는 백그라운드 애플리케이션인 userlandfs_server에 `/Mac`이 마운트된 채로 끝나라고 요청합니다. 언마운트가 먼저 오지 않고, 소멸자는 파일 시스템보다 알림 포트를 먼저 지웠습니다(FUSE 애드온의 `destroy()`는 파일 시스템을 지울 때 불리고, 그때까지 애드온의 스레드는 그 포트로 알릴 수 있습니다). 그리고 어차피 팀이 끝나기 직전에 애드온을 언로드했습니다. 0077 이전인 2026.12.15.6에서는 `destroy()`가 깨운 renku_macfs의 스레드가 언로드되는 애드온의 코드를 계속 실행해, 게스트가 바쁠 때 "Thread N of /system/servers/userlandfs_server renku_macfs entered the debugger: Segment violation"이 났고 그 대화상자가 종료를 붙잡았습니다. 이제 서버는 포트보다 파일 시스템을 먼저 지우고, 애드온은 팀이 끝날 때까지 언로드하지 않으므로, 애드온이 멈추지 못한 스레드가 종료 때 크래시가 되지 않습니다. renku_macfs는 언마운트가 시작되면 더는 알리지 않고, 같은 서버에서 언마운트 뒤 다시 마운트하면 이벤트 스레드를 새로 시작합니다(전에는 `sQuitting`이 남아 곧바로 끝났습니다). |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -213,6 +214,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
 | `0109-early-power-button` (registrar만) | 첫 데스크톱이 생기기 전에 요청된 종료가 registrar와 app server를 교착시키고(`ShutdownProcess::Init()`가 registrar의 루퍼에서 app server에 연결), 종료 중에 뜬 input_server가 사용자 애플리케이션으로 취급되어 종료를 취소합니다: 아키텍처 무관. |
 | `0110-network-device-handler-deadlock` | 네트워크 스택이 교착될 수 있었습니다. 장치 수신 스레드는 처리기가 도는 동안 인터페이스의 `receive_lock`을 쥐고, TCP 처리기는 ACK를 보내려고 인터페이스 잠금을 원합니다. 그사이 소켓이 그 인터페이스에 처음 ioctl을 하면(`CreateDomainDatalinkIfNeeded()`) 인터페이스 잠금을 쥔 채, datalink 프로토콜이 처리기(`ipv6_datalink_init()`)나 deframer(`ethernet_frame_init()`)를 등록하려고 `receive_lock`을 기다렸습니다. 그러면 SSH, 공유 폴더, 네트워크를 쓰는 모든 것이 멈췄습니다(`tests/kdl-dump.py`로 찾음). 이제 `receive_lock`을 바로 잡을 수 없는 처리기는 별도 목록에 두고 수신 스레드가 다음 패킷 전에 추가하며, deframer 등록은 전용 잠금을 씁니다. |
+| `0113-userlandfs-quit-with-volume-mounted` (`UserlandFSServer.cpp`만) | 볼륨이 마운트된 채 끝나라는 요청을 받은 userlandfs_server(종료할 때마다)가, 애드온의 스레드를 멈추는 `destroy()`를 부르는 파일 시스템보다 알림 포트를 먼저 지웠고, 그런 스레드가 아직 돌 수 있는데 애드온을 언로드했습니다: 아키텍처 무관, 자기 스레드를 가진 모든 FUSE 애드온. |
 | `0061-virtio-balloon-free-page-reporting` | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting: 모든 VM 호스트. |
 | `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
 

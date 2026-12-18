@@ -5,7 +5,7 @@ The image had no OpenGL renderer at all: mesa came with haikuwebkit, but
 not mesa_swpipe, so every BGLView said "No OpenGL renderer available!".
 mesa_virgl (arm64-patch/packages, built by renku-arm64's tools/mesa-virgl
 from Mesa 22.0.5, the image's mesa) brings the "Virgl" add-on: Mesa's
-virgl driver over virtio_gpu's 3D ioctls (0113), so OpenGL is drawn by the
+virgl driver over virtio_gpu's 3D ioctls (0114), so OpenGL is drawn by the
 host's GPU when QEMU gives the guest a virtio-gpu-gl device
 (run-qemu-renku-arm64.sh, RENKU_GPU=virgl) -- on a Mac, ANGLE over Metal --
 and by Mesa's softpipe otherwise (or with LIBGL_ALWAYS_SOFTWARE=1), the
@@ -21,7 +21,7 @@ index 2f8973de..4cbc3e66 100644
  			}
  
 +			# OpenGL: the "Virgl" renderer add-on, Mesa's virgl over
-+			# virtio_gpu's 3D ioctls (0113) -- the host's GPU when QEMU gives
++			# virtio_gpu's 3D ioctls (0114) -- the host's GPU when QEMU gives
 +			# the guest a virtio-gpu-gl device (RENKU_GPU=virgl), Mesa's
 +			# softpipe otherwise. The image has no other renderer: without
 +			# it no BGLView draws at all.

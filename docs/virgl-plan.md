@@ -103,7 +103,7 @@ the dylib's damage measure and seamless work as with Homebrew's QEMU.
 
 ## The guest
 
-### Kernel: 3D in virtio_gpu (`0113-virtio-gpu-virgl.patch`)
+### Kernel: 3D in virtio_gpu (`0114-virtio-gpu-virgl.patch`)
 
 In `src/add-ons/kernel/drivers/graphics/virtio/`:
 
@@ -176,6 +176,10 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
 
 ## Status
 
+(The patches were 0113-0115 until main took 0113 for userlandfs; they are
+0114 kernel, 0115 mesa_virgl, 0116 GLTeapot now. Run ids below are as they
+were.)
+
 - **Milestone 1 done.** QEMU with virgl run 50210250768 built the bundle
   (ANGLE cached) and booted the release ISO with it. GitHub's macos-15
   runner has a Metal device: `-display cocoa,gl=es` (ANGLE) and `gl=core`
@@ -183,7 +187,7 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   the whole of `tests/window-e2e.sh` with `RENKU_GPU=virgl` on a new image
   and passed: desktop, damage, drop, clipboard, seamless (pixels, menus,
   drag out, two displays), close = clean shutdown, power button.
-- **Milestone 2 done.** 0113 in Build ISO run 50210271066 (boot-smoke,
+- **Milestone 2 done.** 0114 in Build ISO run 50210271066 (boot-smoke,
   desktop-e2e and window-e2e green: nothing changed for 2D); `virgl_probe`
   in the guest on the Mac runner: capsets 1 (v1, 308 bytes) and 2 (v2, 1408
   bytes), a 64x64 render target cleared on the host through ANGLE/Metal
@@ -193,7 +197,7 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   `tools/mesa-virgl/patches/0001-haiku-virgl.patch` in Build ISO's
   `mesa-virgl` job (cross tools from the build's cache, `haiku_devel` from
   its `haiku-sdk` artifact): the Haiku virgl winsys is vtest's with the
-  0113 ioctls for its socket, and the "Virgl" add-on is
+  0114 ioctls for its socket, and the "Virgl" add-on is
   `targets/haiku-softpipe` with virgl's screen (softpipe without a device,
   or the system's "Software Pipe" when there is one). What it took beyond
   the winsys: hgl passing its context to `flush_frontbuffer`, a
@@ -202,9 +206,9 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   Run 50230104358: `glprobe` (a BGLView, a clear and a triangle) got
   `GL_RENDERER` "virgl (ANGLE (Apple, ANGLE Metal Renderer: Apple
   Paravirtual device))", read both colours back exactly and showed them in
-  its window. 0114 puts `mesa_virgl` on the image (it had no renderer at
+  its window. 0115 puts `mesa_virgl` on the image (it had no renderer at
   all). `RENKU_VIRGL_TRACE=1` prints the winsys's every ioctl.
-  Build ISO run 50231186282 (new image with 0114, `virgl_full`): every
+  Build ISO run 50231186282 (new image with 0115, `virgl_full`): every
   OpenGL check passes, the image's own `glprobe` included. What does not
   yet, with the virgl QEMU only: features of the qemu-notch dylib that
   assume QEMU's view's bounds are the guest's pixels -- full screen across
@@ -220,7 +224,7 @@ API, drawing a triangle off screen and reading `glReadPixels`), plus
   11.0, set the bounds inside `-updateScale`, so the dylib said "no full
   screen across displays here"). The window test's GL section closes its
   windows before the tests that pick windows by their flags.
-- **Milestone 4.** 0115 builds GLTeapot into the image's demos (with glu).
+- **Milestone 4.** 0116 builds GLTeapot into the image's demos (with glu).
   window-e2e starts it with `RENKU_GPU=virgl`, checks its command streams
   go to the host and that its window in a screendump is a shaded picture
   (300-odd colours), not an empty view.
@@ -253,7 +257,7 @@ what draws without virgl.
    ISO through the launcher with `RENKU_GPU=virgl`: `virtio-gpu-gl-pci` is
    there next to the 2D device, the guest reaches its desktop (sshd and a screendump
    that is not blank), shuts down cleanly. Then `tests/window-e2e.sh` with it.
-2. **Kernel** -- `0113`, `virgl_probe`; build.yml builds the ISO; the macOS job
+2. **Kernel** -- `0114`, `virgl_probe`; build.yml builds the ISO; the macOS job
    runs `virgl_probe` and sees the cleared colour come back.
 3. **Mesa** -- the winsys, the add-on, the package; `virgl_probe --gl` and
    `GL_RENDERER`.

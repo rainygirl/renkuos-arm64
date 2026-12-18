@@ -1271,7 +1271,7 @@ GPU=(-device virtio-gpu-pci,xres="${RES%x*}",yres="${RES#*x}")
 # through a GL texture, which QMP screendump, seamless and the dylib's damage
 # rectangles cannot see. QEMU's window shows the first console, and the
 # guest's app_server takes the first device (the lower PCI slot; a guest with
-# arm64-patch 0113 also refuses a 3D device's screen next to a 2D one).
+# arm64-patch 0114 also refuses a 3D device's screen next to a 2D one).
 [ "$GPU_MODE" = virgl ] && GPU+=(-device virtio-gpu-gl-pci,xres=640,yres=480,edid=off)
 # What full screen offers the guest (with the notch dylib): the panel times
 # RENKU_GUEST_SCALE each way, 1 by default -- the panel's own 2560x1664.

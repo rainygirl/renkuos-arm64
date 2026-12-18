@@ -8,7 +8,7 @@ A virgl winsys for Haiku (src/gallium/winsys/virgl/haiku): vtest's
 (protocol 2: each resource's guest backing shared with the host,
 transfers with an offset into it, the front buffer shown through a
 sw_winsys display target) with virtio_gpu's ioctls (virtio_gpu_3d.h,
-RenkuOS arm64-patch 0113) in place of vtest's socket. Every ioctl is
+RenkuOS arm64-patch 0114) in place of vtest's socket. Every ioctl is
 done on the host when it returns, so nothing is busy and fences are
 markers.
 

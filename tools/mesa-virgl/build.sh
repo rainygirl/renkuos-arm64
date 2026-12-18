@@ -2,7 +2,7 @@
 #
 # Cross-compiles Mesa's "Virgl" OpenGL renderer add-on for RenkuOS arm64:
 # OpenGL drawn by the Mac's GPU through virtio_gpu's virgl (docs/virgl-plan.md,
-# arm64-patch 0113). Also glprobe, a GL test program.
+# arm64-patch 0114). Also glprobe, a GL test program.
 #
 #   tools/mesa-virgl/build.sh <cross-tools-dir> <haiku-sdk-dir> <out-dir>
 #

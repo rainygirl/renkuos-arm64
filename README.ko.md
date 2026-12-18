@@ -324,7 +324,7 @@ HDA는 258 ms), 게스트가 바쁠 때도 잡음이 없으며, 소리를 낼 �
 
 ## Mac GPU로 OpenGL
 
-RenkuOS의 OpenGL(`0113`-`0115`: Mesa의 "Virgl" 렌더러, Deskbar의 Demos에 있는
+RenkuOS의 OpenGL(`0114`-`0116`: Mesa의 "Virgl" 렌더러, Deskbar의 Demos에 있는
 GLTeapot)은 기본적으로 소프트웨어로 그립니다. `RENKU_GPU=virgl`이면 virtio-gpu의
 virgl과 Metal 위의 ANGLE을 거쳐 Mac의 GPU가 그립니다. 이를 위해서는 Homebrew의
 QEMU로는 안 되고 이 저장소 자체의 QEMU가 필요합니다. tools/qemu-virgl/build.sh가

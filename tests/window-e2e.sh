@@ -327,17 +327,17 @@ PY
 	else
 		fail "virgl: the screen looks blank ($colours)"
 	fi
-	# the guest's half (arm64-patch 0113): a clear on the host, read back
+	# the guest's half (arm64-patch 0114): a clear on the host, read back
 	rc=0
 	out="$(guest 'virgl_probe 2>&1; echo "exit $?"' 2>&1)" || rc=$?
 	echo "$out" | sed 's/^/      /'
 	case "$(echo "$out" | sed -n 's/^exit //p' | tail -1)" in
 		0)   pass "virgl: virgl_probe -- the host cleared a render target and it came back" ;;
-		127) note "virgl: no virgl_probe in this image (before arm64-patch 0113)" ;;
+		127) note "virgl: no virgl_probe in this image (before arm64-patch 0114)" ;;
 		*)   fail "virgl: virgl_probe failed (ssh $rc)"
 		     guest 'grep -h -i -E "virtio_gpu|virgl" /var/log/syslog* 2>/dev/null | tail -20' 2>&1 | sed 's/^/      /' || true ;;
 	esac
-	# The image's own (arm64-patch 0114, mesa_virgl): glprobe is on it
+	# The image's own (arm64-patch 0115, mesa_virgl): glprobe is on it
 	if guest 'test -x /boot/system/bin/glprobe' 2>/dev/null; then
 		out="$(guest "rm -f /tmp/glprobe.out; ( /boot/system/bin/glprobe >/tmp/glprobe.out 2>&1; echo \"exit \$?\" >>/tmp/glprobe.out ) </dev/null >/dev/null 2>&1 &
 			for i in \$(seq 1 60); do grep -q '^exit ' /tmp/glprobe.out 2>/dev/null && break; sleep 1; done
@@ -349,7 +349,7 @@ PY
 			*) fail "virgl: the image's glprobe: renderer '$renderer', $(echo "$out" | grep -E '^(ok|FAIL)' | head -1)" ;;
 		esac
 	else
-		note "virgl: no OpenGL on this image (before arm64-patch 0114)"
+		note "virgl: no OpenGL on this image (before arm64-patch 0115)"
 	fi
 	# OpenGL through Mesa's Virgl add-on (tools/mesa-virgl), when given one:
 	# put in the home folder's non-packaged add-ons, which the GL kit looks
@@ -437,7 +437,7 @@ PY
 			fi
 		done
 	fi
-	# GLTeapot (arm64-patch 0115), on the host's GPU: its window, from a
+	# GLTeapot (arm64-patch 0116), on the host's GPU: its window, from a
 	# screendump, is a picture, not an empty view
 	if guest 'test -x /boot/system/demos/GLTeapot' 2>/dev/null; then
 		# (RENKU_VIRGL_TRACE: the winsys's lines on stderr, which is not
@@ -491,7 +491,7 @@ PY
 		guest 'grep -q "^virgl: submit" /tmp/teapot.out' && pass "virgl: GLTeapot on virgl (its command streams go to the host)" \
 			|| fail "virgl: GLTeapot not on virgl: $(guest 'cat /tmp/teapot.out' 2>&1 | head -c 300)"
 	else
-		note "virgl: no GLTeapot on this image (before arm64-patch 0115)"
+		note "virgl: no GLTeapot on this image (before arm64-patch 0116)"
 	fi
 	# no GL window left for the tests below, which take windows by their
 	# flags (the first folder window, the minimized one)

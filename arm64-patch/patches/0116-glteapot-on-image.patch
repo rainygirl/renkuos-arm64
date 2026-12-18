@@ -1,8 +1,8 @@
 From: RENKU arm64
 Subject: [PATCH] OpenGL: GLTeapot on the image
 
-The minimum profile has no demos. OpenGL draws now (mesa_virgl, 0114): on
-the host's GPU with RENKU_GPU=virgl (0113), with Mesa's softpipe
+The minimum profile has no demos. OpenGL draws now (mesa_virgl, 0115): on
+the host's GPU with RENKU_GPU=virgl (0114), with Mesa's softpipe
 otherwise. GLTeapot, Haiku's own OpenGL demo (built against mesa_devel
 and glu_devel, which the RenkuPorts repository has), shows it, in
 Deskbar's Demos menu; glu, which it needs, comes onto the image with it.
@@ -28,7 +28,7 @@ index 0cdd4453..3950b408 100644
  
  SYSTEM_DEMOS = ;
 +# OpenGL's demo, GLTeapot: drawn by the host's GPU with RENKU_GPU=virgl
-+# (0113, mesa_virgl of 0114), by Mesa's softpipe otherwise
++# (0114, mesa_virgl of 0115), by Mesa's softpipe otherwise
 +if $(TARGET_PACKAGING_ARCH) = arm64 {
 +	SYSTEM_DEMOS = [ FFilterByBuildFeatures GLTeapot@mesa ] ;
 +}
