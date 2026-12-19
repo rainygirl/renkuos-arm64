@@ -301,7 +301,8 @@ stage_bundle() {
 	cp -R "$PREFIX/share/qemu" "$b/share/"
 	# (what QEMU's firmware lookup and the launcher need; the rest is other
 	# machines' firmware)
-	find "$b/share/qemu" -maxdepth 1 -type f \( -name 'edk2-*' -a ! -name 'edk2-aarch64-*' -a ! -name 'edk2-arm-*' \) -delete
+	# (edk2-arm-*, 32-bit Arm's, is 128 MB the launcher never uses)
+	find "$b/share/qemu" -maxdepth 1 -type f \( -name 'edk2-*' -a ! -name 'edk2-aarch64-*' \) -delete
 	cp -L "$ANGLE_PREFIX"/lib/libEGL.dylib "$ANGLE_PREFIX"/lib/libGLESv2.dylib "$b/lib/"
 	cp -L "$PREFIX"/lib/libepoxy.0.dylib "$PREFIX"/lib/libvirglrenderer.1.dylib "$b/lib/"
 	chmod -R u+w "$b"
