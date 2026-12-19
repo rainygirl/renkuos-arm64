@@ -60,6 +60,65 @@ The technical detail -- exactly what each patch changes and why -- is in [`arm64
 - Docker Desktop, with Settings > General > "Use Virtualization Framework" ON
 - `brew install qemu`
 
+Or a Linux arm64 machine, to run it (not to build the ISO): see below.
+
+## Linux (arm64)
+
+The same launchers run RenkuOS on a Linux arm64 host -- a Raspberry Pi 5, an
+Ampere or Graviton server, an arm64 laptop -- under KVM:
+
+```sh
+sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui \
+  netcat-openbsd perl curl xclip            # Debian, Ubuntu, Raspberry Pi OS
+sudo dnf install qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk \
+  nmap-ncat perl curl xclip                 # Fedora
+sudo pacman -S qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk \
+  openbsd-netcat perl curl xclip            # Arch Linux ARM
+./qemu-renkuos.sh                           # or ./run-qemu-renku-arm64.sh --live
+```
+
+Neither script installs anything on Linux: a missing package is named, with
+the command for this distribution, and nothing runs with sudo. Data lives in
+`~/.local/share/renku` (`$XDG_DATA_HOME/renku`).
+
+- **KVM** when `/dev/kvm` is usable (`-cpu host`, and the host's own
+  interrupt controller, `gic-version=host`: GICv2 on a Pi 5, GICv3 on a
+  server). Without it (no KVM in the kernel, not in the `kvm` group, an x86
+  machine) it runs under TCG, several times slower, and says why.
+- **The window** is QEMU's own (GTK; SDL when QEMU has no GTK), full screen
+  unless `--window` (Ctrl-Alt-F toggles it), the guest at the screen's size
+  (from `xrandr`, else the connected panel's mode, else 1920x1080; `RENKU_RES`
+  sets it). Its close button is off, because closing it would pull the
+  power: shut RenkuOS down from its Deskbar, or press Ctrl-C in the terminal,
+  which asks the guest to shut down as on a Mac. Without a desktop (over
+  SSH) or with `--headless` there is no window; `RENKU_VNC=127.0.0.1:1`
+  serves the screen over VNC instead.
+- **The clipboard** (text and pictures, both ways) goes through
+  `tools/linux-clipboard.py` with `xclip` (X11) or `wl-clipboard` (Wayland);
+  without either it is off and the launcher says so.
+- **Memory** defaults to half of the host's, at most 8 GB (a Pi 5 may have
+  4 GB in all); `RENKU_MEM` sets it. **Sound** goes to PipeWire, PulseAudio
+  or ALSA with a window, nowhere without.
+- **`--restore`'s clean copies** are reflinks on Btrfs or XFS, and full copies
+  on ext4 (a Pi's), as large as the overlay.
+- **`--bridged`** attaches a second NIC to the bridge `RENKU_NET_BRIDGE`
+  (`br0`) through QEMU's bridge helper -- allow it in `/etc/qemu/bridge.conf`
+  -- with no sudo.
+- `~/RenkuOS` is `/Mac` in RenkuOS, printing goes to the host's CUPS, and
+  notifications use `notify-send`, as on a Mac. What needs the Mac's
+  dylib -- full screen over the notch, [seamless](#seamless), [dropping
+  files](#dropping-files), smooth
+  trackpad scrolling, the Finder mount of the [shared folder](#shared-folder),
+  the camera -- is off on Linux, with a line saying so.
+
+CI boots the live ISO this way on GitHub's `ubuntu-24.04-arm` runner --
+under TCG, as those runners have no `/dev/kvm`, so the KVM path itself
+(`gic-version=host`) is not run by CI: headless (`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), and in QEMU's
+GTK window on Xvfb (`tests/linux-window-e2e.sh`: the window, the screen's
+size, the clipboard through xclip, a clean copy on ext4 and `--restore`),
+and fetches the latest release with `qemu-renkuos.sh --fetch-only`. A real
+Raspberry Pi 5 or KVM host has not been tried by the tests.
+
 ## Current ISO
 
 Two variants come out of the same patched tree (see `0042` in
@@ -671,6 +730,10 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # click moving the focus), full screen across a second display (its
     # window's picture, a click there, the Deskbar on the main one), closing
     # the window saving the session
+E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh some-live.iso
+    # on Linux arm64, in QEMU's GTK window: KVM with the host's GIC, the
+    # screen's size from xrandr, the clipboard through xclip, a clean copy
+    # after SIGTERM and --restore booting it
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # after a build: a C++ program the cross-compiler links as R SMB and
     # tools/fetch-devel-sdk.sh users do; fails if it has an unwinder of its own;
@@ -699,7 +762,7 @@ GitHub Actions runs all of them on every push (`.github/workflows/ci.yml`;
 the boot tests on an arm64 runner, against the latest release's live ISO),
 and builds both ISOs and runs the boot tests on the new live one when run
 by hand (`.github/workflows/build.yml`, Actions > Build ISO; the window test
-on a macOS runner).
+on a macOS runner, the Linux host's on an arm64 Linux runner).
 
 A failed check in `tests/desktop-e2e.sh` leaves what the guest was doing
 then next to the logs -- its syslog, its processes, the launcher's last

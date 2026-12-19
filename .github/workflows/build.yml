@@ -289,6 +289,76 @@ jobs:
             ${{ runner.temp }}/window/reports/
           if-no-files-found: ignore
 
+  # A Linux arm64 host (README's "Linux (arm64)"): the launcher on Ubuntu
+  # (TCG: these runners have no /dev/kvm) -- headless (boot-smoke), then in QEMU's GTK window on an X
+  # display of its own (Xvfb; tests/linux-window-e2e.sh: the window, the
+  # screen's size, the clipboard through xclip, a clean copy on ext4,
+  # --restore), then the one-step qemu-renkuos.sh as a Linux user runs it
+  # (the latest release, fetched, not booted). Also with iso_run.
+  linux-host:
+    needs: build
+    if: always() && (needs.build.result == 'success' || inputs.iso_run != '') && !(inputs.iso_run != '' && inputs.virgl_qemu_run != '')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.iso_run == ''
+        with:
+          name: renku-arm64-iso
+          path: out
+      - name: The ISO of run ${{ inputs.iso_run }}
+        if: inputs.iso_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ inputs.iso_run }}" -R "${{ github.repository }}" -n renku-arm64-iso -D out
+      - name: Install QEMU, as README's Linux section says
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui netcat-openbsd \
+            xvfb xclip x11-xserver-utils openbox
+          qemu-system-aarch64 --version
+          qemu-system-aarch64 -display help
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: emulating (TCG)"
+          ls -l /usr/share/AAVMF/ /usr/share/qemu-efi-aarch64/ /usr/share/qemu/*aarch64* 2>/dev/null || true
+          df -h "$RUNNER_TEMP"
+      - name: Headless (boot-smoke)
+        env:
+          SMOKE_DIR: ${{ runner.temp }}/smoke
+        run: tests/boot-smoke.sh out/renku-arm64-live.iso
+      - name: QEMU's window, on Xvfb
+        timeout-minutes: 45
+        env:
+          E2E_DIR: ${{ runner.temp }}/linux-window
+          E2E_WINDOWS: "1"
+        run: |
+          xvfb-run -a -s '-screen 0 1920x1080x24' bash -c \
+            'openbox >/dev/null 2>&1 & sleep 2; tests/linux-window-e2e.sh out/renku-arm64-live.iso'
+      - name: The one-step qemu-renkuos.sh, on Linux
+        env:
+          RENKU_DATA_DIR: ${{ runner.temp }}/renku-data
+        run: |
+          # the launcher files from this checkout, the image from the latest release
+          RENKU_RAW="file://$GITHUB_WORKSPACE" ./qemu-renkuos.sh --fetch-only
+          test -x "$RENKU_DATA_DIR/run-qemu-renku-arm64.sh"
+          test -f "$RENKU_DATA_DIR/tools/linux-clipboard.py"
+          test ! -e "$RENKU_DATA_DIR/tools/qemu-notch/qemu-notch.m"
+          test -s "$RENKU_DATA_DIR/renku-arm64-live.iso"
+          ./qemu-renkuos.sh --status
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-host-logs
+          path: |
+            ${{ runner.temp }}/smoke/*.log
+            ${{ runner.temp }}/linux-window/*.log
+            ${{ runner.temp }}/linux-window/*.ppm
+            ${{ runner.temp }}/linux-window/reports/
+          if-no-files-found: ignore
+
   # Mesa's Virgl renderer add-on and glprobe, cross-compiled
   # (tools/mesa-virgl/build.sh), for virgl-e2e: with the cross tools of the
   # build's cache and the SDK of this run (or of iso_run)

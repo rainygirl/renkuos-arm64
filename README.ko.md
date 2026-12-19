@@ -59,6 +59,64 @@ arm64 포팅 자체를 패치하는 건 없습니다. 이 디렉터리가 더하
 - Docker Desktop, Settings > General > "Use Virtualization Framework" 켜기
 - `brew install qemu`
 
+실행만 하려면 Linux arm64 머신도 됩니다(ISO 빌드는 안 됨): 아래 참고.
+
+## Linux (arm64)
+
+같은 런처로 Linux arm64 호스트 -- Raspberry Pi 5, Ampere나 Graviton 서버,
+arm64 노트북 -- 에서 KVM으로 RenkuOS를 띄웁니다:
+
+```sh
+sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui \
+  netcat-openbsd perl curl xclip            # Debian, Ubuntu, Raspberry Pi OS
+sudo dnf install qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk \
+  nmap-ncat perl curl xclip                 # Fedora
+sudo pacman -S qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk \
+  openbsd-netcat perl curl xclip            # Arch Linux ARM
+./qemu-renkuos.sh                           # 또는 ./run-qemu-renku-arm64.sh --live
+```
+
+Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: 빠진 패키지가 있으면
+배포판에 맞는 설치 명령과 함께 알려 주기만 하고, sudo로 실행하는 것은 없습니다.
+데이터는 `~/.local/share/renku`(`$XDG_DATA_HOME/renku`)에 둡니다.
+
+- **KVM**: `/dev/kvm`을 쓸 수 있으면 KVM(`-cpu host`, 호스트 자신의 인터럽트
+  컨트롤러 `gic-version=host`: Pi 5에서는 GICv2, 서버에서는 GICv3). 못 쓰면
+  (커널에 KVM이 없거나, `kvm` 그룹이 아니거나, x86 머신) TCG로 몇 배 느리게
+  돌고, 그 이유를 알려 줍니다.
+- **창**은 QEMU 자신의 것(GTK, QEMU에 GTK가 없으면 SDL)이고, `--window`가
+  아니면 전체 화면입니다(Ctrl-Alt-F로 전환). 게스트 화면은 모니터 크기(`xrandr`,
+  없으면 연결된 패널의 모드, 그것도 없으면 1920x1080; `RENKU_RES`로 지정)를
+  따릅니다. 창 닫기 버튼은 꺼 두었습니다 -- 닫으면 전원을 뽑는 것과 같기
+  때문입니다. RenkuOS의 Deskbar에서 종료하거나, 터미널에서 Ctrl-C를 누르면
+  맥에서처럼 게스트에 종료를 요청합니다. 데스크톱이 없으면(SSH로 접속) 또는
+  `--headless`면 창이 없고, `RENKU_VNC=127.0.0.1:1`로 화면을 VNC로 받을 수
+  있습니다.
+- **클립보드**(텍스트와 그림, 양방향)는 `tools/linux-clipboard.py`가 `xclip`
+  (X11)이나 `wl-clipboard`(Wayland)로 이어 줍니다. 둘 다 없으면 꺼지고 그렇다고
+  알려 줍니다.
+- **메모리**는 기본으로 호스트의 절반, 최대 8 GB입니다(Pi 5는 전체가 4 GB일 수
+  있음). `RENKU_MEM`으로 지정합니다. **소리**는 창이 있으면 PipeWire,
+  PulseAudio, ALSA 순으로, 창이 없으면 나지 않습니다.
+- **`--restore`의 깨끗한 사본**은 Btrfs나 XFS에서는 reflink, ext4(Pi의
+  파일 시스템)에서는 overlay 크기만 한 전체 복사본입니다.
+- **`--bridged`**는 QEMU의 bridge helper로 `RENKU_NET_BRIDGE`(`br0`)
+  브리지에 두 번째 NIC를 붙입니다 -- `/etc/qemu/bridge.conf`에 허용해 두면
+  sudo가 필요 없습니다.
+- `~/RenkuOS`가 RenkuOS의 `/Mac`이 되고, 인쇄는 호스트의 CUPS로, 알림은
+  `notify-send`로 가는 것은 맥과 같습니다. 맥의 dylib이 필요한 기능 -- 노치까지
+  덮는 전체 화면, [심리스](#심리스), [파일 끌어다 놓기](#파일-끌어다-놓기),
+  트랙패드의 부드러운 스크롤, 공유 폴더의 Finder
+  마운트, 카메라 -- 는 Linux에서는 꺼지고, 꺼졌다고 한 줄로 알려 줍니다.
+
+CI는 GitHub의 `ubuntu-24.04-arm` 러너에서 이렇게 live ISO를 띄웁니다 --
+그 러너에는 `/dev/kvm`이 없어 TCG로 돌기 때문에 KVM 경로(`gic-version=host`)
+자체는 CI가 돌려 보지 못합니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
+Xvfb 위 QEMU의 GTK 창으로(`tests/linux-window-e2e.sh`: 창, 화면 크기, xclip을
+통한 클립보드, ext4에서의 깨끗한 사본과 `--restore`). `qemu-renkuos.sh
+--fetch-only`로 최신 릴리스도 받아 봅니다. 실제 Raspberry Pi 5나 KVM 호스트에서는
+아직 테스트하지 않았습니다.
+
 ## 현재 ISO
 
 같은 패치 트리에서 두 가지 변형이 나옵니다 ([`arm64-patch/README.ko.md`](arm64-patch/README.ko.md)의
@@ -612,6 +670,10 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # 파일, 심리스(창마다의 그림, 새 창, 클릭으로 옮겨 가는 초점), 두 번째
     # 모니터까지 덮는 전체 화면(그 창의 그림, 거기서의 클릭, 주 모니터에 남는
     # Deskbar), 창을 닫으면 저장되는 세션
+E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh some-live.iso
+    # Linux arm64에서 QEMU의 GTK 창으로: 호스트 GIC를 쓰는 KVM, xrandr로 읽은
+    # 화면 크기, xclip을 통한 클립보드, SIGTERM 뒤의 깨끗한 사본과 그것으로
+    # 부팅하는 --restore
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # 빌드한 뒤: R SMB나 tools/fetch-devel-sdk.sh를 쓰는 빌드처럼 크로스 컴파일러로
     # 링크한 C++ 프로그램; 자기만의 unwinder가 들어 있으면 실패;
@@ -638,7 +700,8 @@ sshd가 응답은 했는지, ssh의 마지막 오류, 공유의 `config/settings
 GitHub Actions가 push마다 모두 돌립니다(`.github/workflows/ci.yml`, 부팅
 테스트는 arm64 러너에서 최신 릴리스의 live ISO로). 수동 실행하면 두 ISO를
 빌드하고 새 live ISO로 부팅 테스트를 돌립니다(`.github/workflows/build.yml`,
-Actions > Build ISO, 창 테스트는 macOS 러너에서).
+Actions > Build ISO, 창 테스트는 macOS 러너에서, Linux 호스트 테스트는 arm64
+Linux 러너에서).
 
 `tests/desktop-e2e.sh`에서 확인이 실패하면, 그때 게스트가 무엇을 하고 있었는지를
 로그 옆에 남깁니다. 게스트의 syslog, 프로세스, 실행기의 마지막 줄(`fail-<n>.txt`),

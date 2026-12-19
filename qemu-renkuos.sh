@@ -1,6 +1,8 @@
 #!/bin/bash
 # One-shot RenkuOS arm64 live session on QEMU for notched MacBooks.
-#   - installs QEMU with Homebrew if it is missing (never upgrades it)
+#   - installs QEMU with Homebrew if it is missing (never upgrades it); on
+#     Linux (arm64: a Raspberry Pi 5, an Ampere server) it says what to
+#     install instead, and runs nothing with sudo
 #   - fetches the launcher (run-qemu-renku-arm64.sh) and the notch dylib source
 #     from github.com/rainygirl/renkuos-arm64
 #   - downloads the live ISO from the latest release (again only when a newer
@@ -10,7 +12,7 @@
 # notch strip included, at the panel's native resolution (R Retina picks 2x).
 #
 # Data lives in ~/Library/Application Support/Renku, shared with MacRenkuOS
-# (`renkuos` command). Writes persist in renku-arm64-live-overlay.qcow2 there
+# (`renkuos` command); on Linux in ~/.local/share/renku ($XDG_DATA_HOME). Writes persist in renku-arm64-live-overlay.qcow2 there
 # (delete it to reset the system), the home folder in renku-arm64-live-home.qcow2
 # (kept when a new release replaces the overlay; delete it to reset the home
 # folder). Extra args pass to the launcher (e.g. --window, --bridged,
@@ -52,8 +54,13 @@
 #                           logs over 30 days old (--status says how much)
 set -euo pipefail
 
+OS="$(uname -s)"
 # (RENKU_DATA_DIR: another folder, for a test)
-DATA="${RENKU_DATA_DIR:-$HOME/Library/Application Support/Renku}"
+if [ "$OS" = Darwin ]; then
+  DATA="${RENKU_DATA_DIR:-$HOME/Library/Application Support/Renku}"
+else
+  DATA="${RENKU_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/renku}"
+fi
 REPO=rainygirl/renkuos-arm64
 # (RENKU_RAW: where the launcher files come from instead, for a test)
 RAW="${RENKU_RAW:-https://raw.githubusercontent.com/$REPO/main}"
@@ -172,13 +179,32 @@ if pgrep -fx "(.*/)?qemu-system-aarch64 .*-drive file=$(printf '%s' "$OVERLAY" |
 fi
 
 # ---------------------------------------------------------------- QEMU
+# Linux: what to install, said, not done (it needs sudo)
+linux_needs() {
+  local id="" like=""
+  [ -r /etc/os-release ] && { id="$(. /etc/os-release && echo "${ID:-}")"; like="$(. /etc/os-release && echo "${ID_LIKE:-}")"; }
+  case " $id $like " in
+    *" debian "*|*" ubuntu "*|*" raspbian "*) echo "sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui netcat-openbsd perl curl xclip" ;;
+    *" fedora "*|*" rhel "*|*" centos "*) echo "sudo dnf install qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk nmap-ncat perl curl xclip" ;;
+    *" arch "*|*" archarm "*|*" manjaro "*) echo "sudo pacman -S qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk openbsd-netcat perl curl xclip" ;;
+    *) echo "qemu-system-aarch64, its edk2/AAVMF aarch64 firmware, qemu-img, netcat (with -U), perl and curl" ;;
+  esac
+}
+if [ "$OS" != Darwin ]; then
+  [ "$(uname -m)" = aarch64 ] || echo "Note: this is not an arm64 machine ($(uname -m)); RenkuOS arm64 runs emulated, several times slower." >&2
+  missing=""
+  for c in qemu-system-aarch64 qemu-img nc perl curl openssl; do
+    command -v "$c" >/dev/null || missing="$missing $c"
+  done
+  [ -z "$missing" ] || die "missing:$missing -- install them: $(linux_needs)"
+fi
 [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 if ! command -v qemu-system-aarch64 >/dev/null; then
   command -v brew >/dev/null || die "Homebrew is required (https://brew.sh)"
   log "Installing QEMU"
   HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet qemu
 fi
-command -v clang >/dev/null || die "the notch dylib needs a compiler: xcode-select --install"
+[ "$OS" != Darwin ] || command -v clang >/dev/null || die "the notch dylib needs a compiler: xcode-select --install"
 
 # ---------------------------------------------------------------- launcher
 mkdir -p "$DATA/tools/qemu-notch"
@@ -201,10 +227,14 @@ fetch() {  # $1 = repo path; keeps the cached copy when offline
 }
 log "Fetching the launcher"
 fetch run-qemu-renku-arm64.sh
+if [ "$OS" = Darwin ]; then
 fetch tools/qemu-notch/build.sh
 fetch tools/qemu-notch/qemu-notch.m
 fetch tools/qemu-notch/mic-status.m
 fetch tools/qemu-notch/camera.m
+else
+fetch tools/linux-clipboard.py
+fi
 fetch tools/mac-folder.pl
 fetch tools/camera-test.pl
 fetch tools/iso-delta.pl
@@ -212,8 +242,9 @@ fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
 mkdir -p tools/qemu-virgl
 fetch tools/qemu-virgl/fetch.sh
-chmod +x run-qemu-renku-arm64.sh tools/qemu-notch/build.sh
-if [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; then
+chmod +x run-qemu-renku-arm64.sh
+[ "$OS" != Darwin ] || chmod +x tools/qemu-notch/build.sh
+if [ "$OS" = Darwin ] && { [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; }; then
   log "Building the notch dylib"
   tools/qemu-notch/build.sh >/dev/null || die "could not build libqemu-notch.dylib"
 fi
@@ -269,7 +300,11 @@ get_release() {
   fi
   if [ "$got" = 1 ] && [ -n "$want_sha" ]; then
     log "Checking the image"
-    have_sha=$(shasum -a 256 "$ISO.part" | cut -d' ' -f1)
+    if command -v shasum >/dev/null; then
+      have_sha=$(shasum -a 256 "$ISO.part" | cut -d' ' -f1)
+    else
+      have_sha=$(sha256sum "$ISO.part" | cut -d' ' -f1)
+    fi
     if [ "$have_sha" != "$want_sha" ]; then
       rm -f "$ISO.part" "$ISO.gz.part" "$ISO.part.tag"
       echo "The downloaded image is not the one released (SHA-256 $have_sha, expected $want_sha)." >&2
@@ -369,7 +404,11 @@ if [ "$FETCH_ONLY" = 1 ]; then
   exit 0
 fi
 export RENKU_ISO="$ISO" RENKU_DISK="$DATA/renku-arm64-vm.img"   # overlay goes next to RENKU_DISK
-log "Booting RenkuOS live, full screen over the notch. Cmd+F leaves full screen."
+if [ "$OS" = Darwin ]; then
+  log "Booting RenkuOS live, full screen over the notch. Cmd+F leaves full screen."
+else
+  log "Booting RenkuOS live, full screen (Ctrl-Alt-F leaves it; --window for a window)."
+fi
 if [ "${FOREGROUND:-0}" = 1 ]; then
   exec ./run-qemu-renku-arm64.sh --live "$@"
 fi
