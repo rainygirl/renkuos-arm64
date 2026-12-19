@@ -1,0 +1,808 @@
+From: RENKU arm64
+Subject: [PATCH] Welcome: what works between RenkuOS and the Mac, on the first desktop of a home folder
+
+A new user's first desktop said nothing of what RenkuOS does with the
+computer it runs on: one clipboard, files dropped on QEMU's window,
+seamless mode, the Mac folder, R AppMarket, and that closing the window
+keeps the session while Deskbar's Shutdown shuts RenkuOS down.
+
+- Welcome (src/apps/welcome, in /system/apps and Deskbar's
+  Applications): a window in the style of RenkuOS's own (SoftwareUpdater,
+  BAlert): the app's icon on a stripe, a bold header, then each of those
+  in a line or two, with a button that opens R AppMarket. In Korean or
+  English, the first of them in Locale preferences (a table in the
+  binary, as R AppMarket has: catkeys do not link alike on every
+  architecture), and again when Locale preferences change while it is
+  open -- renku_mac takes the Mac's languages a few seconds into the
+  first login. ~/config/cache/renku-mac/host, written by the launcher
+  ("mac" or "linux"), leaves out on Linux what only a Mac has (seamless,
+  files dropped on the window, the session kept on closing it).
+- data/launch/user: job renku-welcome starts `Welcome --first-run` on
+  the desktop while ~/config/settings/renku/welcome is not there. It
+  waits for Deskbar, shows the window and writes that file: once for a
+  home folder (the home disk, 0048, keeps it across new images). Not
+  named after the app's signature, which would have launch_daemon start
+  the job, condition and all, for Deskbar's entry too.
+- renku_mac (0074): ~/config/cache/renku-mac/launcher, a token the
+  launcher writes, is written back as .../desktop. renku_mac is a job of
+  the desktop's, so the launcher knows the desktop is up: it says so,
+  and on a first start (a home disk made for it) the Mac shows a
+  notification.
+
+The icon is FirstBootPrompt's "Desktop" (Haiku, MIT).
+---
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 4f369414..14183c4d 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -158,6 +158,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+ 	StyledEdit
+ 	Terminal
+ 	TextSearch
++	Welcome
+ 	Workspaces
+ ] ;
+ 
+@@ -174,6 +175,7 @@ DESKBAR_APPLICATIONS =
+ 	Installer
+ 	StyledEdit
+ 	Terminal
++	Welcome
+ ;
+ 
+ # The live medium (RENKU_LIVE_BUILD=1, set by build-renku-arm64-iso.sh) is
+diff --git a/data/launch/user b/data/launch/user
+index 0a3b5ab8..1d02509b 100644
+--- a/data/launch/user
++++ b/data/launch/user
+@@ -45,6 +45,19 @@ target desktop {
+ 		no_safemode
+ 	}
+ 
++	# A word of welcome on the first desktop of a home folder: what works
++	# between RenkuOS and the Mac (see src/apps/welcome); once, and again
++	# from Deskbar's Applications. Not named after the app's signature,
++	# which would make launch_daemon start this job, condition and all,
++	# for that app.
++	job renku-welcome {
++		if {
++			not file_exists ~/config/settings/renku/welcome
++		}
++		launch /system/apps/Welcome --first-run
++		no_safemode
++	}
++
+ 	job x-vnd.Renku-resize {
+ 		launch /bin/renku_resize
+ 		no_safemode
+diff --git a/src/apps/Jamfile b/src/apps/Jamfile
+index 0c5bc9c6..19785df4 100644
+--- a/src/apps/Jamfile
++++ b/src/apps/Jamfile
+@@ -60,4 +60,5 @@ HaikuSubInclude text_search ;
+ HaikuSubInclude tracker ;
+ HaikuSubInclude tv ;
+ HaikuSubInclude webpositive ;
++HaikuSubInclude welcome ;
+ HaikuSubInclude workspaces ;
+diff --git a/src/apps/welcome/Jamfile b/src/apps/welcome/Jamfile
+new file mode 100644
+index 00000000..db812471
+--- /dev/null
++++ b/src/apps/welcome/Jamfile
+@@ -0,0 +1,13 @@
++SubDir HAIKU_TOP src apps welcome ;
++
++# What works between RenkuOS and the computer it runs on, shown on the
++# first desktop of a home folder (data/launch/user's renku-welcome job)
++# and from Deskbar's Applications
++
++UsePrivateHeaders shared ;
++
++Application Welcome :
++	Welcome.cpp
++	: be shared [ TargetLibsupc++ ]
++	: Welcome.rdef
++;
+diff --git a/src/apps/welcome/Welcome.cpp b/src/apps/welcome/Welcome.cpp
+new file mode 100644
+index 00000000..3cd01bcf
+--- /dev/null
++++ b/src/apps/welcome/Welcome.cpp
+@@ -0,0 +1,566 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ *
++ * Welcome: what works between RenkuOS and the computer it runs on -- the
++ * clipboard, files dropped on the window, seamless mode, the Mac folder,
++ * R AppMarket, and shutting down -- shown on the first desktop of a home
++ * folder (`Welcome --first-run`, a job of data/launch/user's, which comes
++ * to nothing once ~/config/settings/renku/welcome is there) and from
++ * Deskbar's Applications at any time.
++ *
++ * The text follows the first language in Locale preferences it has (Korean
++ * or English; English otherwise), as R AppMarket does: a table here, not
++ * catkeys. It changes with Locale preferences while the window is open, as
++ * when renku_mac takes the Mac's languages a few seconds into the first
++ * login. ~/config/cache/renku-mac/host, written by the launcher, says what
++ * the computer is ("mac" or "linux"): on Linux there is no seamless mode,
++ * nothing is dropped on the window, and closing it does not save the
++ * session, so those are left out or said differently. Without that file
++ * (RenkuOS not started by its launcher), the Mac's.
++ */
++
++
++#include <Application.h>
++#include <Bitmap.h>
++#include <Button.h>
++#include <Directory.h>
++#include <File.h>
++#include <FindDirectory.h>
++#include <Font.h>
++#include <LayoutBuilder.h>
++#include <LocaleRoster.h>
++#include <MessageRunner.h>
++#include <NodeInfo.h>
++#include <Path.h>
++#include <Roster.h>
++#include <Screen.h>
++#include <String.h>
++#include <StringView.h>
++#include <TextView.h>
++#include <Window.h>
++
++#include <StripeView.h>
++
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++
++
++static const char* kSignature = "application/x-vnd.Renku-Welcome";
++static const char* kDeskbarSignature = "application/x-vnd.Be-TSKB";
++static const char* kAppMarketSignature = "application/x-vnd.RENKU-AppMarket";
++
++static const uint32 kMsgOpenAppMarket = 'oapm';
++static const uint32 kMsgWait = 'wait';
++static const uint32 kMsgLook = 'look';
++static const uint32 kMsgRebuild = 'rbld';
++
++enum Language { kEnglish = 0, kKorean, kLanguageCount };
++enum Host { kMac = 0, kLinux };
++
++enum {
++	kTitle = 0,
++	kHeader,
++	kIntro,
++	kClipboardHead,
++	kClipboardMac,
++	kClipboardLinux,
++	kDropHead,
++	kDropMac,
++	kSeamlessHead,
++	kSeamlessMac,
++	kFolderHead,
++	kFolderMac,
++	kFolderLinux,
++	kAppMarketHead,
++	kAppMarket,
++	kShutdownHead,
++	kShutdownMac,
++	kShutdownLinux,
++	kAgain,
++	kOpenAppMarket,
++	kClose,
++	kStringCount
++};
++
++static const char* kStrings[kStringCount][kLanguageCount] = {
++	/* kTitle */ {
++		"Welcome",
++		"처음 쓰는 분께" },
++	/* kHeader */ {
++		"Welcome to RenkuOS",
++		"RenkuOS에 오신 것을 환영합니다" },
++	/* kIntro */ {
++		"RenkuOS and %s work together. A few things worth knowing:",
++		"RenkuOS와 %s 함께 움직입니다. 알아 두면 좋은 몇 가지:" },
++	/* kClipboardHead */ {
++		"One clipboard",
++		"하나의 클립보드" },
++	/* kClipboardMac */ {
++		"Copy on the Mac and paste in RenkuOS, or the other way round: text, "
++		"styled text, pictures and files.",
++		"Mac에서 복사해 RenkuOS에 붙여 넣을 수 있고, 반대도 됩니다. 글, 서식 "
++		"있는 글, 그림, 파일 모두 됩니다." },
++	/* kClipboardLinux */ {
++		"Copy on this computer and paste in RenkuOS, or the other way round: "
++		"text and pictures.",
++		"이 컴퓨터에서 복사해 RenkuOS에 붙여 넣을 수 있고, 반대도 됩니다. 글과 "
++		"그림이 됩니다." },
++	/* kDropHead */ {
++		"Drop files on the window",
++		"창에 파일 끌어다 놓기" },
++	/* kDropMac */ {
++		"Files dragged from the Finder onto RenkuOS's window are copied into "
++		"the folder window they are dropped on, or onto the Desktop.",
++		"Finder에서 RenkuOS 창으로 끌어다 놓은 파일은 놓은 자리의 폴더 창에, "
++		"폴더 창이 없으면 데스크톱에 복사됩니다." },
++	/* kSeamlessHead */ {
++		"Seamless mode",
++		"심리스 모드" },
++	/* kSeamlessMac */ {
++		"View > Seamless (Control-Command-S) makes each RenkuOS window a "
++		"window of its own among the Mac's.",
++		"View > Seamless(Control-Command-S)를 고르면 RenkuOS의 창 하나하나가 "
++		"Mac의 창들 사이에 따로 놓입니다." },
++	/* kFolderHead */ {
++		"The Mac folder",
++		"Mac 폴더" },
++	/* kFolderMac */ {
++		"\"Mac\" on the Desktop is the RenkuOS folder in your home folder on "
++		"the Mac. What is put there on either side shows up on the other.",
++		"데스크톱의 \"Mac\"은 Mac의 홈 폴더에 있는 RenkuOS 폴더입니다. 어느 "
++		"쪽에서 넣은 파일이든 다른 쪽에도 나타납니다." },
++	/* kFolderLinux */ {
++		"\"Mac\" on the Desktop is the RenkuOS folder in your home folder on "
++		"this computer. What is put there on either side shows up on the "
++		"other.",
++		"데스크톱의 \"Mac\"은 이 컴퓨터의 홈 폴더에 있는 RenkuOS 폴더입니다. "
++		"어느 쪽에서 넣은 파일이든 다른 쪽에도 나타납니다." },
++	/* kAppMarketHead */ {
++		"R AppMarket",
++		"R AppMarket" },
++	/* kAppMarket */ {
++		"More applications, a click each: open it below, or from Deskbar's "
++		"Applications.",
++		"앱을 클릭 한 번으로 더 설치합니다. 아래 단추나 Deskbar의 Applications"
++		"(응용 프로그램)에서 여세요." },
++	/* kShutdownHead */ {
++		"Shutting down",
++		"끄기" },
++	/* kShutdownMac */ {
++		"Deskbar's Shutdown shuts RenkuOS down. Closing its window (or Cmd-Q) "
++		"keeps the session instead: the next start picks up where you left "
++		"off.",
++		"Deskbar의 '시스템 종료'로 RenkuOS를 끕니다. 창을 닫거나 Cmd-Q를 "
++		"누르면 그 대신 지금 상태가 저장되고, 다음에 열 때 그대로 이어집니다." },
++	/* kShutdownLinux */ {
++		"Deskbar's Shutdown, or Ctrl-C in the terminal that started RenkuOS, "
++		"shuts it down cleanly.",
++		"Deskbar의 '시스템 종료'나, RenkuOS를 시작한 터미널에서 Ctrl-C를 "
++		"누르면 깨끗하게 꺼집니다." },
++	/* kAgain */ {
++		"This window is in Deskbar's Applications as Welcome.",
++		"이 창은 Deskbar의 Applications(응용 프로그램)에 Welcome으로 있습니다." },
++	/* kOpenAppMarket */ {
++		"Open R AppMarket",
++		"R AppMarket 열기" },
++	/* kClose */ {
++		"Close",
++		"닫기" },
++};
++
++static const char* kThisComputer[2][kLanguageCount] = {
++	{ "your Mac", "Mac은" },
++	{ "this computer", "이 컴퓨터는" },
++};
++
++
++static Language
++pick_language()
++{
++	const char* forced = getenv("RENKU_WELCOME_LANG");
++	if (forced != NULL)
++		return strncmp(forced, "ko", 2) == 0 ? kKorean : kEnglish;
++
++	BLocaleRoster::Default()->Refresh();
++	BMessage languages;
++	if (BLocaleRoster::Default()->GetPreferredLanguages(&languages) != B_OK)
++		return kEnglish;
++	const char* language;
++	for (int32 i = 0; languages.FindString("language", i, &language) == B_OK;
++			i++) {
++		if (strncmp(language, "ko", 2) == 0)
++			return kKorean;
++		if (strncmp(language, "en", 2) == 0)
++			return kEnglish;
++	}
++	return kEnglish;
++}
++
++
++static Host
++pick_host()
++{
++	BPath path;
++	if (find_directory(B_USER_CACHE_DIRECTORY, &path) != B_OK
++		|| path.Append("renku-mac/host") != B_OK)
++		return kMac;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return kMac;
++	char line[32] = "";
++	if (fgets(line, sizeof(line), file) == NULL)
++		line[0] = '\0';
++	fclose(file);
++	return strncmp(line, "linux", 5) == 0 ? kLinux : kMac;
++}
++
++
++static bool
++get_flag_path(BPath& path)
++{
++	return find_directory(B_USER_SETTINGS_DIRECTORY, &path, true) == B_OK
++		&& path.Append("renku") == B_OK
++		&& create_directory(path.Path(), 0755) == B_OK
++		&& path.Append("welcome") == B_OK;
++}
++
++
++static bool
++was_shown()
++{
++	BPath path;
++	struct stat st;
++	return get_flag_path(path) && stat(path.Path(), &st) == 0;
++}
++
++
++static void
++mark_shown()
++{
++	BPath path;
++	if (!get_flag_path(path))
++		return;
++	BFile file(path.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
++	if (file.InitCheck() == B_OK) {
++		const char text[] = "shown\n";
++		file.Write(text, sizeof(text) - 1);
++	}
++}
++
++
++/*!	The body; recoloured with the rest (B_COLORS_UPDATED, dark mode) by
++	building it again.
++*/
++class BodyView : public BTextView {
++public:
++	BodyView()
++		:
++		BTextView("body")
++	{
++		MakeEditable(false);
++		MakeSelectable(false);
++		SetStylable(true);
++		SetWordWrap(true);
++		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
++	}
++
++	virtual void MessageReceived(BMessage* message)
++	{
++		BTextView::MessageReceived(message);
++		if (message->what == B_COLORS_UPDATED && Window() != NULL)
++			Window()->PostMessage(kMsgRebuild);
++	}
++};
++
++
++class WelcomeWindow : public BWindow {
++public:
++								WelcomeWindow();
++	virtual						~WelcomeWindow();
++
++	virtual	void				MessageReceived(BMessage* message);
++	virtual	bool				QuitRequested();
++
++private:
++			void				_Build();
++			BBitmap				_Icon(float size);
++
++			Language			fLanguage;
++			Host				fHost;
++			BStringView*		fHeader;
++			BodyView*			fBody;
++			BButton*			fAppMarket;
++			BButton*			fClose;
++			BMessageRunner*		fLook;
++};
++
++
++WelcomeWindow::WelcomeWindow()
++	:
++	BWindow(BRect(0, 0, 100, 100), "Welcome", B_TITLED_WINDOW,
++		B_NOT_RESIZABLE | B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS
++			| B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE),
++	fLanguage(pick_language()),
++	fHost(pick_host()),
++	fLook(NULL)
++{
++	int32 scale = icon_layout_scale();
++	BBitmap icon = _Icon(32 * scale);
++	BStripeView* stripe = new BStripeView(icon);
++
++	fHeader = new BStringView("header", "");
++	BFont font;
++	fHeader->GetFont(&font);
++	font.SetFace(B_BOLD_FACE);
++	font.SetSize(font.Size() * 1.5);
++	fHeader->SetFont(&font, B_FONT_FAMILY_AND_STYLE | B_FONT_SIZE
++		| B_FONT_FLAGS);
++	fHeader->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_TOP));
++
++	fBody = new BodyView();
++	fAppMarket = new BButton("appmarket", "", new BMessage(kMsgOpenAppMarket));
++	entry_ref appMarket;
++	fAppMarket->SetEnabled(be_roster->FindApp(kAppMarketSignature,
++		&appMarket) == B_OK);
++	fClose = new BButton("close", "", new BMessage(B_QUIT_REQUESTED));
++	fClose->MakeDefault(true);
++
++	BLayoutBuilder::Group<>(this, B_HORIZONTAL, B_USE_ITEM_SPACING)
++		.Add(stripe)
++		.AddGroup(B_VERTICAL, B_USE_ITEM_SPACING)
++			.SetInsets(0, B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING,
++				B_USE_WINDOW_SPACING)
++			.Add(fHeader)
++			.Add(fBody)
++			.AddGroup(B_HORIZONTAL)
++				.AddGlue()
++				.Add(fAppMarket)
++				.Add(fClose)
++			.End()
++		.End()
++	.End();
++
++	_Build();
++	CenterOnScreen();
++
++	// the launcher writes what the computer is shortly after the desktop
++	// is up: looked at for a minute
++	BMessage look(kMsgLook);
++	fLook = new BMessageRunner(this, &look, 1000000, 60);
++}
++
++
++WelcomeWindow::~WelcomeWindow()
++{
++	delete fLook;
++}
++
++
++bool
++WelcomeWindow::QuitRequested()
++{
++	be_app->PostMessage(B_QUIT_REQUESTED);
++	return true;
++}
++
++
++void
++WelcomeWindow::MessageReceived(BMessage* message)
++{
++	switch (message->what) {
++		case kMsgOpenAppMarket:
++			be_roster->Launch(kAppMarketSignature);
++			break;
++
++		case kMsgLook:
++		{
++			Host host = pick_host();
++			if (host != fHost) {
++				fHost = host;
++				_Build();
++			}
++			break;
++		}
++
++		case B_LOCALE_CHANGED:
++		{
++			Language language = pick_language();
++			if (language != fLanguage) {
++				fLanguage = language;
++				_Build();
++			}
++			break;
++		}
++
++		case kMsgRebuild:
++			_Build();
++			break;
++
++		default:
++			BWindow::MessageReceived(message);
++	}
++}
++
++
++BBitmap
++WelcomeWindow::_Icon(float size)
++{
++	BBitmap icon(BRect(0, 0, size - 1, size - 1), 0, B_RGBA32);
++	app_info info;
++	if (be_app->GetAppInfo(&info) == B_OK)
++		BNodeInfo::GetTrackerIcon(&info.ref, &icon, icon_size(size));
++	return icon;
++}
++
++
++void
++WelcomeWindow::_Build()
++{
++	const int l = fLanguage;
++	const bool onLinux = fHost == kLinux;
++
++	SetTitle(kStrings[kTitle][l]);
++	fHeader->SetText(kStrings[kHeader][l]);
++	fAppMarket->SetLabel(kStrings[kOpenAppMarket][l]);
++	fClose->SetLabel(kStrings[kClose][l]);
++
++	// each a head (bold) and its text
++	int items[6][2];
++	int count = 0;
++	#define ADD(head, body) items[count][0] = (head), items[count++][1] = (body)
++	ADD(kClipboardHead, onLinux ? kClipboardLinux : kClipboardMac);
++	if (!onLinux) {
++		ADD(kDropHead, kDropMac);
++		ADD(kSeamlessHead, kSeamlessMac);
++	}
++	ADD(kFolderHead, onLinux ? kFolderLinux : kFolderMac);
++	ADD(kAppMarketHead, kAppMarket);
++	ADD(kShutdownHead, onLinux ? kShutdownLinux : kShutdownMac);
++	#undef ADD
++
++	BString text;
++	text.SetToFormat(kStrings[kIntro][l], kThisComputer[onLinux ? 1 : 0][l]);
++	text << "\n";
++	int32 bold[6][2];
++	for (int i = 0; i < count; i++) {
++		text << "\n";
++		bold[i][0] = text.Length();
++		text << kStrings[items[i][0]][l];
++		bold[i][1] = text.Length();
++		text << "\n" << kStrings[items[i][1]][l] << "\n";
++	}
++	text << "\n" << kStrings[kAgain][l];
++
++	rgb_color color = ui_color(B_PANEL_TEXT_COLOR);
++	BFont plain(be_plain_font);
++	BFont boldFont(be_plain_font);
++	boldFont.SetFace(B_BOLD_FACE);
++	fBody->SetText(text.String());
++	fBody->SetFontAndColor(0, text.Length(), &plain, B_FONT_ALL, &color);
++	for (int i = 0; i < count; i++) {
++		fBody->SetFontAndColor(bold[i][0], bold[i][1], &boldFont, B_FONT_ALL,
++			&color);
++	}
++
++	// as wide as some 38 em, as tall as the text is then
++	float width = ceilf(plain.Size() * 38);
++	fBody->SetTextRect(BRect(0, 0, width, 1000000));
++	float height = ceilf(fBody->TextHeight(0, fBody->CountLines() - 1));
++	fBody->SetExplicitMinSize(BSize(width, height));
++	fBody->SetExplicitMaxSize(BSize(width, height));
++	fBody->SetExplicitPreferredSize(BSize(width, height));
++	// the window as large as its contents, again when the text changed
++	InvalidateLayout(true);
++	BSize size = GetLayout()->PreferredSize();
++	ResizeTo(size.width, size.height);
++	fBody->SetTextRect(BRect(0, 0, width, height));
++}
++
++
++class WelcomeApp : public BApplication {
++public:
++	WelcomeApp()
++		:
++		BApplication(kSignature),
++		fFirstRun(false),
++		fWaits(0)
++	{
++	}
++
++	virtual void ArgvReceived(int32 argc, char** argv)
++	{
++		for (int32 i = 1; i < argc; i++) {
++			if (strcmp(argv[i], "--first-run") == 0)
++				fFirstRun = true;
++		}
++	}
++
++	virtual void ReadyToRun()
++	{
++		if (fFirstRun) {
++			// once for a home folder; then on the desktop, once Deskbar
++			// is there (at most half a minute later)
++			if (was_shown()) {
++				Quit();
++				return;
++			}
++			PostMessage(kMsgWait);
++			return;
++		}
++		_Show();
++	}
++
++	virtual void MessageReceived(BMessage* message)
++	{
++		switch (message->what) {
++			case kMsgWait:
++				if (be_roster->IsRunning(kDeskbarSignature) || ++fWaits > 60) {
++					// (Deskbar's window, a moment later)
++					snooze(1000000);
++					_Show();
++				} else {
++					BMessage wait(kMsgWait);
++					BMessageRunner::StartSending(be_app_messenger, &wait,
++						500000, 1);
++				}
++				break;
++
++			case B_LOCALE_CHANGED:
++				if (WindowAt(0) != NULL)
++					WindowAt(0)->PostMessage(message);
++				break;
++
++			default:
++				BApplication::MessageReceived(message);
++		}
++	}
++
++	virtual void RefsReceived(BMessage*)
++	{
++	}
++
++private:
++	void _Show()
++	{
++		WelcomeWindow* window = new WelcomeWindow();
++		window->Show();
++		mark_shown();
++	}
++
++	bool	fFirstRun;
++	int32	fWaits;
++};
++
++
++int
++main()
++{
++	WelcomeApp app;
++	app.Run();
++	return 0;
++}
+diff --git a/src/apps/welcome/Welcome.rdef b/src/apps/welcome/Welcome.rdef
+new file mode 100644
+index 00000000..36a3f703
+--- /dev/null
++++ b/src/apps/welcome/Welcome.rdef
+@@ -0,0 +1,48 @@
++resource app_signature "application/x-vnd.Renku-Welcome";
++
++resource app_flags B_SINGLE_LAUNCH;
++
++resource app_version {
++	major  = 1,
++	middle = 0,
++	minor  = 0,
++
++	variety = B_APPV_FINAL,
++	internal = 0,
++
++	short_info = "Welcome",
++	long_info  = "Welcome: what works between RenkuOS and the computer it runs on"
++};
++
++// FirstBootPrompt's "Desktop" icon (src/apps/firstbootprompt/BootPrompt.rdef,
++// Haiku, MIT)
++resource vector_icon array {
++	$"6E6369660F050004006B020006023A498437D931BA09203C6B6D4B49E74A11B7"
++	$"01663300FF9B663203603307020006023393B0B84A2E3B59D6369E0646DFD84A"
++	$"A888007C3F03FF66330003CB986702000602B2F596355C9ABD515DBAEBB14A33"
++	$"354A96BF00A8733FFFD69E6803986432020006023E20000000000000003D8000"
++	$"49C00046000000FFEDDCFFFFCB98020006023A498437D931BA09203C6B6D4B39"
++	$"E749636E0089511AFF98622D05FF020116023C0F0A0000000000003C2F0A4AB5"
++	$"5C4766660080FF000201160338A28F00000000000038228F4AE1D748575C00FF"
++	$"54FFFF80020016023400000000000000003800004B0000478D1E00FFFF800201"
++	$"06023C7FE93652B8B419503A42244A941840DDAF0000FF00FF108E35180A032E"
++	$"543854384A0A0546605A4A5A47604A4E6008092638264E2E52364A3A4C3A5846"
++	$"5E5A495A390A062234223748485E375E3438280A04465E5A495A3846490A0438"
++	$"28223448445E340A032E462E52364A0A083A5846CBAD46C28926BD5B264E2E52"
++	$"2E463AC4870A042E482E46264226440A04B920C27C2E462E3EB920BF4D0A0446"
++	$"5446523A4C3A4E0A043A4C384B38433A440A0428C2762CC3422CC42628C35A0A"
++	$"0429C38D2CC4262CC4A429C40B0A0442C1EA56B9F138B3F824BBEF0A04484448"
++	$"485E375E340A0422342237484848440A0446303A392F353B3B0A043B2D46303A"
++	$"392F350A053C3439353CBBF7C187BBF7C187340A0854355138C7B738C81D3957"
++	$"395E34593456350606FE0A47264923C29FB48C49234B224B224D21562554B430"
++	$"58275929552B02045033C70133C53D334C354CBAEC4CBBCE5037C53D37C70137"
++	$"543554BBCE54BAEC0A044F344F2C512C5134200A01020100000A000102100117"
++	$"8400040A020104000A040106000A060107000A0704080A090B000A03010C0815"
++	$"FF0A03010C28201615FF0A03010C282A1C15FF0A03010C28362215FF0A03010C"
++	$"28362C15FF0A08010D0815FF0A08010D28201615FF0A08010D282A1C15FF0A08"
++	$"010D28362215FF0A08010D28362C15FF0A0001031815FF01178400040A000103"
++	$"18001501178600040A080105000A050110000A09010F000A050111000A0A0112"
++	$"000A000113000A0400000A050114000A0B0216171001178400040A0C0116000A"
++	$"0D0117000A0001151815FF01178402040A00011518001501178502040A0E0115"
++	$"00"
++};
+diff --git a/src/bin/renku_mac.cpp b/src/bin/renku_mac.cpp
+index d65a781d..944759ac 100644
+--- a/src/bin/renku_mac.cpp
++++ b/src/bin/renku_mac.cpp
+@@ -15,6 +15,9 @@
+  *			yet: a Locale settings file that is there keeps the
+  *			languages and formats, a Time settings file the time zone.
+  *			~/config/settings/renku/mac-locale marks it done.
++ *   launcher	written by the Mac: a token of the launcher's run,
++ *			written back as desktop once this runs -- it is a job
++ *			of the desktop's, so the Mac knows the desktop is up.
+  *   open/<name>	written by the Mac: an application to start, its
+  *			signature on the first line, its path on the second (used
+  *			when the signature is not known); taken, started, removed.
+@@ -99,6 +102,7 @@ public:
+ private:
+ 			void				_Poll();
+ 			void				_TakeLocale();
++			void				_AnswerLauncher();
+ 			void				_TakeOpenRequests();
+ 			void				_WriteApps();
+ 			void				_FindApps(const char* folder, int depth,
+@@ -107,6 +111,7 @@ private:
+ 			BPath				fFolder;
+ 			int					fPolls;
+ 			std::string			fLastList;
++			std::string			fLauncher;
+ };
+ 
+ 
+@@ -168,6 +173,7 @@ MacApp::_Poll()
+ 		fLastList.clear();
+ 		return;
+ 	}
++	_AnswerLauncher();
+ 	_TakeLocale();
+ 	_TakeOpenRequests();
+ 	if (fPolls++ % kAppsEvery == 0)
+@@ -175,6 +181,37 @@ MacApp::_Poll()
+ }
+ 
+ 
++void
++MacApp::_AnswerLauncher()
++{
++	BPath path(fFolder);
++	path.Append("launcher");
++	FILE* in = fopen(path.Path(), "r");
++	if (in == NULL)
++		return;
++	char line[256];
++	std::string token;
++	if (fgets(line, sizeof(line), in) != NULL)
++		token = trimmed(line);
++	fclose(in);
++	if (token.empty() || token == fLauncher)
++		return;
++
++	// through a new name: the Mac never reads half of it
++	BPath partial(fFolder);
++	partial.Append(".desktop");
++	FILE* out = fopen(partial.Path(), "w");
++	if (out == NULL)
++		return;
++	fprintf(out, "%s\n", token.c_str());
++	fclose(out);
++	BPath answer(fFolder);
++	answer.Append("desktop");
++	if (rename(partial.Path(), answer.Path()) == 0)
++		fLauncher = token;
++}
++
++
+ void
+ MacApp::_TakeLocale()
+ {

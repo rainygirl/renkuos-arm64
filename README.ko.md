@@ -28,6 +28,43 @@ GitHub가 릴리스 파일에 기록해 둔 SHA-256과 비교하고, 다르면 �
 나왔는지, 디스크들과 맥에서 차지하는 크기, RenkuOS가 실행 중인지를 보여 주고,
 아무것도 내려받지 않습니다.
 
+### 처음 시작할 때
+
+처음 시작할 때는 무엇을 하고 있는지 차례로 알려 줍니다:
+
+```
+==> Downloading RenkuOS 2026.12.19.1 (the live image, a few hundred MB; once)
+  Live image  170 MB of 389 MB   44%  14 MB/s  about 16 s left
+    Unpacking it
+==> Checking the image
+    It is the one released: it matches the SHA-256 in its list signed with this project's key.
+==> Booting RenkuOS live, full screen over the notch. Cmd+F leaves full screen.
+Started (log: ~/Library/Application Support/Renku/qemu.log).
+==> First start: your home disk, then the first boot (a minute or two)
+    Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated.
+==> RenkuOS is ready (74 s)
+    The Welcome window on its desktop shows what RenkuOS and this Mac share.
+```
+
+라이브 이미지, 새 릴리스의 바뀐 블록(`tools/iso-delta.pl`), virgl용 QEMU 등
+모든 다운로드는 크기, 진행률, 남은 시간을 보여 줍니다(`tools/progress.pl`).
+터미널에서는 한 줄이 제자리에서 갱신되고, 로그(CI 로그나 파이프로 넘긴
+출력)에서는 4분의 1마다 한 줄씩, 터미널 제어 문자 없이 남습니다. 처음
+시작할 때는 RenkuOS의 데스크톱이 뜰 때까지 첫 부팅을 터미널에서 따라가며
+보여 줍니다(런처의 `desktop:` 줄, `renku_mac`이 런처에 답하면 나옴: `0118`).
+Ctrl-C를 누르면 따라가기만 멈추고 RenkuOS는 계속 켜집니다. 데스크톱이 뜨면
+맥에도 알림이 뜹니다(처음 시작할 때만).
+
+새 홈 폴더의 첫 데스크톱에는 **처음 쓰는 분께**(Welcome, `0118`) 창이
+뜹니다. 하나의 클립보드, 창에 파일 끌어다 놓기, [심리스](#심리스),
+[맥 폴더](#맥-폴더), R AppMarket(여는 단추 포함), 그리고 끄기 -- 창을 닫으면
+세션이 저장되고 Deskbar의 '시스템 종료'로는 꺼진다는 것 -- 를 RenkuOS의 다른
+창과 같은 모양으로 한두 줄씩 알려 줍니다. Locale 설정에서 먼저 나오는
+언어에 따라 한국어나 영어로 나오고(창이 열려 있는 동안 RenkuOS가 맥의 언어를
+가져와 설정이 바뀌면 그대로 따라감), Linux에서는 맥에만 있는 것은 뺍니다.
+홈 폴더마다 한 번만 뜨고(`~/config/settings/renku/welcome`이 그 표시),
+Deskbar > Applications > Welcome으로 다시 열 수 있습니다.
+
 ## 순정 RenkuOS/Source와 다른 점
 
 RenkuOS/Source는 그 자체로 이미 arm64에서 빌드되고 부팅됩니다 -- 여기서
@@ -349,7 +386,9 @@ RENKU_USB="046d:0942" ./run-qemu-renku-arm64.sh
 진행률 알림은 RenkuOS 안에만). 처음 한 번은 macOS가 터미널(또는 실행기를 띄운
 프로그램)의 알림을 허용할지 물을 수 있습니다. `RENKU_NOTIFY=0`이면 끄고,
 `RENKU_NOTIFY_CMD`로 대신 실행할 명령을 정할 수 있습니다(제목, 내용, 앱 이름을
-인자로 받음).
+인자로 받음). 처음 시작할 때(이번 실행을 위해 홈 디스크를 만든 경우)는
+데스크톱이 뜨면 런처가 같은 알림으로 "RenkuOS is ready"도 띄웁니다
+([처음 시작할 때](#처음-시작할-때) 참고).
 
 ## 마이크
 
@@ -660,6 +699,7 @@ RenkuOS 안에서 앱이 죽어도 남습니다(`0075`). 충돌 알림에서 Kil
 ```sh
 tests/webdavd.sh                  # renku_webdavd를 맥(또는 Linux)에서 빌드해 테스트
 tests/patches-apply.sh            # 패치가 고정된 RenkuOS/Source 커밋에 적용되는지
+tests/progress.sh                 # 다운로드가 보여 주는 것, 로그와 터미널에서
 tests/boot-smoke.sh some-live.iso # 창 없이 부팅해서 정상 기동과 정상 종료 확인
 tests/desktop-e2e.sh some-live.iso
     # 두 번 부팅: 화면의 데스크톱(QMP screendump), HTTPS, WebPositive, 새 크기를

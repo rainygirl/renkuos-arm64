@@ -3,6 +3,9 @@
 #   webdavd     tests/webdavd.sh -- renku_webdavd (0047) built and tested on
 #               Linux and macOS: share keys, confinement, the shutdown request
 #   notch       tools/qemu-notch still builds against the current macOS SDK
+#   progress    tests/progress.sh -- what a download shows (tools/progress.pl,
+#               tools/iso-delta.pl), in a log and in a terminal, on Linux
+#               and macOS
 #   patches     tests/patches-apply.sh -- arm64-patch/patches applies to the
 #               RenkuOS/Source commit the build uses
 #   boot-smoke  tests/boot-smoke.sh -- the latest release's live ISO (or
@@ -56,6 +59,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/qemu-notch/build.sh
+
+  progress:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/progress.sh
 
   patches:
     runs-on: ubuntu-24.04

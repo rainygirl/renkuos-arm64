@@ -341,7 +341,14 @@ jobs:
           RENKU_DATA_DIR: ${{ runner.temp }}/renku-data
         run: |
           # the launcher files from this checkout, the image from the latest release
-          RENKU_RAW="file://$GITHUB_WORKSPACE" ./qemu-renkuos.sh --fetch-only
+          RENKU_RAW="file://$GITHUB_WORKSPACE" ./qemu-renkuos.sh --fetch-only 2>&1 \
+            | tee "$RUNNER_TEMP/qemu-renkuos.log"
+          # not a terminal: the download's progress in plain lines, with its
+          # size, and no carriage returns or escapes (tools/progress.pl)
+          grep -q '^  Live image  .* of .*%' "$RUNNER_TEMP/qemu-renkuos.log"
+          grep -q '^  Live image  .* in ' "$RUNNER_TEMP/qemu-renkuos.log"
+          if grep -q "$(printf '[\r\033]')" "$RUNNER_TEMP/qemu-renkuos.log"; then exit 1; fi
+          grep -q '^    It is the one released' "$RUNNER_TEMP/qemu-renkuos.log"
           test -x "$RENKU_DATA_DIR/run-qemu-renku-arm64.sh"
           test -f "$RENKU_DATA_DIR/tools/linux-clipboard.py"
           test ! -e "$RENKU_DATA_DIR/tools/qemu-notch/qemu-notch.m"
@@ -357,6 +364,7 @@ jobs:
             ${{ runner.temp }}/linux-window/*.log
             ${{ runner.temp }}/linux-window/*.ppm
             ${{ runner.temp }}/linux-window/reports/
+            ${{ runner.temp }}/qemu-renkuos.log
           if-no-files-found: ignore
 
   # Mesa's Virgl renderer add-on and glprobe, cross-compiled

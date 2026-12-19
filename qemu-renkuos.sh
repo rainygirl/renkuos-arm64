@@ -19,6 +19,12 @@
 # --restore to boot the copies kept after the last clean shutdown, --report).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
 #
+# Downloads show their size, how far they have come and the time left
+# (tools/progress.pl): one line that updates itself in a terminal, a line
+# now and then in a log. The first start -- no home disk here yet -- says
+# what it is doing at each step, and in a terminal follows the first boot
+# until RenkuOS's desktop is up (Ctrl-C stops following; RenkuOS goes on).
+#
 # Releases come in two channels: stable (the default: GitHub's latest
 # release, one that has run a few days as beta) and beta (the newest
 # release, prereleases included).
@@ -72,8 +78,13 @@ SKIP_FILE="$DATA/renku-arm64-live.skip"    # a release rolled back from
 PREV_FILE="$DATA/renku-arm64-live.prev"    # the release the current one replaced
 GPU_FILE="$DATA/renku-arm64-live.gpu"      # virgl or 2d (--gpu)
 LOG="$DATA/qemu.log"
+HOME_DISK="$DATA/renku-arm64-live-home.qcow2"
+# the first start here: the launcher makes the home disk (0048)
+FIRST=0
+[ -f "$HOME_DISK" ] || [ "${RENKU_HOME_VOLUME:-1}" = 0 ] || FIRST=1
 
-log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+log() { if [ -t 1 ]; then printf '\033[1m==> %s\033[0m\n' "$*"; else printf '==> %s\n' "$*"; fi; }
+say() { printf '    %s\n' "$*"; }	# what a step came to
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 ROLLBACK=""
@@ -240,6 +251,7 @@ fetch tools/camera-test.pl
 fetch tools/iso-delta.pl
 fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
+fetch tools/progress.pl
 mkdir -p tools/qemu-virgl
 fetch tools/qemu-virgl/fetch.sh
 chmod +x run-qemu-renku-arm64.sh
@@ -250,6 +262,19 @@ if [ "$OS" = Darwin ] && { [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! 
 fi
 
 # ---------------------------------------------------------------- live ISO
+# A download with its size, progress and time left (tools/progress.pl:
+# one line in a terminal, a few in a log); curl's own bar without it.
+# $1 = what it is, $2 = file, $3 = URL, then curl's options (-C -)
+download() {
+  local label="$1" out="$2" url="$3"
+  shift 3
+  if [ -f tools/progress.pl ]; then
+    perl tools/progress.pl "$label" "$out" "$url" --retry 3 "$@"
+  else
+    curl -fL --retry 3 --progress-bar "$@" -o "$out" "$url"
+  fi
+}
+
 # Puts release $1's live ISO in place of the one here: only the blocks that
 # changed, from the image already here, where the release lists them
 # (.blocks), else the whole .gz (or the .iso of releases from before it);
@@ -257,46 +282,55 @@ fi
 # copies and a saved session belong to the old image and go; the home disk
 # (renku-arm64-live-home.qcow2) stays. 1 when it could not be had.
 get_release() {
-  local tag="$1" want_sha="$2" got=0 have_sha signed rc=0
+  local tag="$1" want_sha="$2" got=0 have_sha signed rc=0 how=""
   # the SHA-256 from the release's signed list; GitHub's own only for a
   # release from before they were signed (tools/release-sums.sh)
   signed=$(bash tools/release-sums.sh "$tag" renku-arm64-live-current.iso) || rc=$?
   case "$rc" in
-    0) want_sha="$signed" ;;
-    2) ;;
+    0) want_sha="$signed" how="the SHA-256 in its list signed with this project's key" ;;
+    2) how="the SHA-256 GitHub gives (a release from before they were signed)" ;;
     *) echo "RenkuOS $tag is not signed by this project; not using it." >&2; return 1 ;;
   esac
   local base="https://github.com/$REPO/releases/download/$tag/renku-arm64-live-current.iso"
   # A partial download of a different release cannot be resumed.
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$tag" ] || rm -f "$ISO.part" "$ISO.gz.part"
   echo "$tag" > "$ISO.part.tag"
-  log "Downloading the RenkuOS live image ($tag)"
+  if [ -s "$ISO" ]; then
+    log "Downloading RenkuOS $tag"
+  else
+    log "Downloading RenkuOS $tag (the live image, a few hundred MB; once)"
+  fi
   # half a GB that is downloaded again anyway: not for Time Machine
   # (run-qemu-renku-arm64.sh does the same for the ISO itself)
   touch "$ISO.gz.part" "$ISO.part"
   tmutil addexclusion "$ISO.gz.part" "$ISO.part" >/dev/null 2>&1 || true
   if [ -s "$ISO" ] && [ -f tools/iso-delta.pl ] \
      && curl -fsSL --max-time 60 -o "$ISO.blocks" "$base.blocks" 2>/dev/null; then
-    log "Downloading only what changed"
-    perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" && got=1 \
-      || echo "That did not work; downloading the whole image."
+    # only the blocks that changed; its own line said as a summary
+    if perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" \
+        | sed -n 's/^delta: *\([0-9]*\) of \([0-9]*\) blocks here; \(.*\) to download.*/    only what changed: \3 (the rest is here already)/p'; then
+      got=1
+    else
+      say "That did not work; downloading the whole image."
+    fi
   fi
   rm -f "$ISO.blocks"
   # gzip'd, a fifth smaller; releases from before it only have the .iso
   if [ "$got" = 1 ]; then
     :
-  elif curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$base.gz"; then
+  elif download "Live image" "$ISO.gz.part" "$base.gz" -C -; then
+    say "Unpacking it"
     if gzip -dc "$ISO.gz.part" > "$ISO.part"; then
       rm -f "$ISO.gz.part"
       got=1
     else
       # a broken download: the plain image instead
       rm -f "$ISO.gz.part" "$ISO.part"
-      curl -fL --retry 3 --progress-bar -o "$ISO.part" "$base" && got=1
+      download "Live image" "$ISO.part" "$base" && got=1
     fi
   elif [ ! -s "$ISO.gz.part" ]; then
     rm -f "$ISO.gz.part"
-    curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$base" && got=1
+    download "Live image" "$ISO.part" "$base" -C - && got=1
   fi
   if [ "$got" = 1 ] && [ -n "$want_sha" ]; then
     log "Checking the image"
@@ -309,6 +343,8 @@ get_release() {
       rm -f "$ISO.part" "$ISO.gz.part" "$ISO.part.tag"
       echo "The downloaded image is not the one released (SHA-256 $have_sha, expected $want_sha)." >&2
       got=0
+    else
+      say "It is the one released: it matches $how."
     fi
   fi
   [ "$got" = 1 ] || return 1
@@ -413,4 +449,49 @@ if [ "${FOREGROUND:-0}" = 1 ]; then
   exec ./run-qemu-renku-arm64.sh --live "$@"
 fi
 nohup ./run-qemu-renku-arm64.sh --live "$@" > "$LOG" 2>&1 &
+pid=$!
 echo "Started (log: $LOG)."
+[ "$FIRST" = 1 ] || exit 0
+
+# ---------------------------------------------------------------- first start
+# What the first start does, step by step, from the launcher's log: the
+# home disk ("home:     created"), the first boot, the desktop ("desktop:",
+# once renku_mac answers the launcher, arm64-patch 0118). In a terminal
+# only; a log gets one line.
+if [ "$OS" = Darwin ]; then where="this Mac"; else where="this computer"; fi
+if [ ! -t 1 ]; then
+  say "First start: the launcher makes a home disk, then RenkuOS boots; $where shows a notification when its desktop is up."
+  exit 0
+fi
+log "First start: your home disk, then the first boot (a minute or two)"
+say "Ctrl-C stops following this; RenkuOS goes on starting."
+trap 'printf "\r\033[K"; say "RenkuOS goes on starting (log: $LOG)."; exit 0' INT
+t0=$SECONDS home=0
+while :; do
+  elapsed=$((SECONDS - t0))
+  if ! kill -0 "$pid" 2>/dev/null; then
+    printf '\r\033[K'
+    echo "RenkuOS stopped before its desktop came up. The log's last lines ($LOG):" >&2
+    tail -n 15 "$LOG" >&2
+    exit 1
+  fi
+  if [ "$home" = 0 ] && grep -q '^home:     created' "$LOG" 2>/dev/null; then
+    printf '\r\033[K'
+    say "Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated."
+    home=1
+  fi
+  if grep -q '^desktop:' "$LOG" 2>/dev/null; then
+    printf '\r\033[K'
+    log "RenkuOS is ready (${elapsed} s)"
+    say "The Welcome window on its desktop shows what RenkuOS and $where share."
+    exit 0
+  fi
+  if [ "$elapsed" -ge 600 ]; then
+    printf '\r\033[K'
+    say "RenkuOS has not said its desktop is up after 10 minutes; it may still be starting (log: $LOG)."
+    exit 0
+  fi
+  if [ "$home" = 0 ]; then step="making your home disk"; else step="first boot"; fi
+  printf '\r    %s  %d:%02d\033[K' "$step" $((elapsed / 60)) $((elapsed % 60))
+  sleep 1
+done

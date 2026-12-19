@@ -82,11 +82,17 @@ new="$dir/.qemu-virgl.new"
 cleanup() { rm -rf "$part" "$new"; }
 trap cleanup EXIT
 say "downloading the QEMU with virgl of RenkuOS $tag"
-progress=-sS
-[ -t 2 ] && progress=--progress-bar
 # (macOS's curl 8.14 can end 0 on an HTTP error with --retry: the file says)
 rm -f "$part"
-{ curl -fL --retry 3 $progress -o "$part" "$BASE/$tag/$ASSET" && [ -s "$part" ]; } || keep "could not download $ASSET"
+if [ -f "$HERE/../progress.pl" ]; then
+	# its size, how far, and the time left (tools/progress.pl)
+	{ perl "$HERE/../progress.pl" "QEMU with virgl" "$part" "$BASE/$tag/$ASSET" --retry 3 >&2 \
+		&& [ -s "$part" ]; } || keep "could not download $ASSET"
+else
+	progress=-sS
+	[ -t 2 ] && progress=--progress-bar
+	{ curl -fL --retry 3 $progress -o "$part" "$BASE/$tag/$ASSET" && [ -s "$part" ]; } || keep "could not download $ASSET"
+fi
 have="$(shasum -a 256 "$part" | cut -d' ' -f1)"
 [ "$have" = "$want" ] || keep "the downloaded $ASSET is not the one released (SHA-256 $have, expected $want)"
 rm -rf "$new"

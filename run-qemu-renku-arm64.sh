@@ -624,6 +624,7 @@ SNAPSHOT="${RENKU_SNAPSHOT:-1}"
 HOME_VOLUME="${RENKU_HOME_VOLUME:-1}"
 [ "$LIVE" = "1" ] || HOME_VOLUME=0
 HOME_DISK="${RENKU_HOME_DISK:-$(dirname "$DISK")/renku-arm64-live-home.qcow2}"
+FIRST_RUN=0	# 1: the home disk was made for this run (below)
 # Every disk a clean copy is kept of.
 SNAPSHOT_IMAGES=("$BOOT_IMAGE")
 [ "$HOME_VOLUME" = "1" ] && SNAPSHOT_IMAGES+=("$HOME_DISK")
@@ -1344,6 +1345,9 @@ if [ "$LIVE" = "1" ]; then
 				&& qemu-io -f qcow2 -c "write -q -s $marker 0 512" "$HOME_DISK.tmp" >/dev/null \
 				&& mv -f "$HOME_DISK.tmp" "$HOME_DISK"; then
 			echo "home:     created $HOME_DISK"
+			# RenkuOS's first start with this home folder: the Mac is told
+			# when its desktop is up (the bridge, below)
+			FIRST_RUN=1
 		else
 			rm -f "$HOME_DISK.tmp"
 			echo "could not create $HOME_DISK (needs qemu-img and qemu-io) -- the home folder stays in the overlay" >&2
@@ -2376,7 +2380,15 @@ if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ] || [ "${RE
 #     follow it once made (tools/mac-apps.pl, --mac-apps);
 #   - crashes (0075): a report debug_server writes into
 #     ~/config/cache/renku-mac-crashes is kept in RENKU_CRASH_DIR, and the
-#     Mac told which application quit.
+#     Mac told which application quit;
+#   - what kind of computer RenkuOS runs on (RENKU_HOST_KIND, mac or
+#     linux), written once to ~/config/cache/renku-mac/host: the Welcome
+#     window (0118) says only what works there;
+#   - the desktop: a token of this run's goes to
+#     ~/config/cache/renku-mac/launcher, and once renku_mac (a job of the
+#     desktop's, 0118) has written it back to .../desktop, a "desktop:"
+#     line, and with RENKU_FIRST_RUN=1 (the home disk made for this run) a
+#     notification that RenkuOS is ready.
 #
 # RENKU_TO_MAC=0 / RENKU_NOTIFY=0 / RENKU_MAC_BRIDGE=0 (the last four) leave
 # them out.
@@ -2397,6 +2409,9 @@ my $mac_apps = $ENV{RENKU_MAC_APPS_DIR} // '';
 my $mac_apps_tool = $ENV{RENKU_MAC_APPS_TOOL} // '';
 my @shortcut = split /\n/, ($ENV{RENKU_SHORTCUT_COMMAND} // '');
 my $crash_dir = $ENV{RENKU_CRASH_DIR} // '';
+my $host_kind = $ENV{RENKU_HOST_KIND} // '';
+my $first_run = ($ENV{RENKU_FIRST_RUN} // '0') eq '1';
+my $started = time;
 my $macdir = 'config/cache/renku-mac/';
 my $crashes = 'config/cache/renku-mac-crashes/';
 my $mac_dir = $ENV{RENKU_TO_MAC_DIR} || "$ENV{HOME}/Downloads";
@@ -2514,6 +2529,8 @@ my %seen;      # top-level "To Mac" entry -> its tree when last looked at
 my $made_drop = 0;
 my $made_notes = 0;
 my ($made_mac, $locale_sent, $made_crashes, $apps_seen, $tick) = (0, 0, 0, '', 0);
+my ($host_sent, $token_sent, $desktop_seen) = (0, 0, 0);
+my $token = sprintf('%d-%d-%d', $$, time, int(rand(1e9)));
 while (kill 0, $owner_pid) {
 	$tick++;
 	if ($mac) {
@@ -2526,6 +2543,29 @@ while (kill 0, $owner_pid) {
 			utf8::encode($text) if utf8::is_utf8($text);
 			my $r = $http->request('PUT', "$base${macdir}locale", { content => $text });
 			$locale_sent = 1 if $r->{success};
+		}
+		if ($made_mac && !$host_sent && $host_kind ne '') {
+			my $r = $http->request('PUT', "$base${macdir}host", { content => "$host_kind\n" });
+			$host_sent = 1 if $r->{success};
+		}
+		# the desktop is up once renku_mac, one of its jobs, has written
+		# this run's token back (it looks every 2 s)
+		if ($made_mac && !$token_sent) {
+			my $r = $http->request('PUT', "$base${macdir}launcher", { content => "$token\n" });
+			$token_sent = 1 if $r->{success};
+		}
+		if ($token_sent && !$desktop_seen) {
+			my $r = $http->get("$base${macdir}desktop");
+			if ($r->{success} && $r->{content} =~ /^\Q$token\E$/m) {
+				$desktop_seen = 1;
+				print "desktop:  RenkuOS's desktop is up (", time - $started, " s after the launcher started it)\n";
+				if ($first_run && $notify) {
+					my $where = $host_kind eq 'linux' ? 'this computer' : 'this Mac';
+					show_notification('RenkuOS is ready',
+						"Its desktop is up. The Welcome window shows what RenkuOS and $where share.",
+						'RenkuOS');
+				}
+			}
 		}
 		# applications to open, from --open
 		if ($made_mac && $spool ne '' && opendir(my $dh, $spool)) {
@@ -2648,6 +2688,7 @@ BRIDGE
 	RENKU_APPS_MIRROR="$APPS_MIRROR" RENKU_MAC_APPS_DIR="$MAC_APPS_DIR" \
 	RENKU_MAC_APPS_TOOL="$DIR/tools/mac-apps.pl" RENKU_SHORTCUT_COMMAND="$(shortcut_command)" \
 	RENKU_CRASH_DIR="${RENKU_REPORT_DIR:-$DIR/reports}/crashes" \
+	RENKU_HOST_KIND="$([ "$OS" = Darwin ] && echo mac || echo linux)" RENKU_FIRST_RUN="$FIRST_RUN" \
 		perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$$" &
 	BRIDGE_PID=$!
 fi
@@ -2727,7 +2768,7 @@ check_update() {
 	# only the blocks that changed, where the release lists them
 	if [ -n "$blocks" ] && [ -s "$ISO" ] && [ -f "$DIR/tools/iso-delta.pl" ] \
 		&& curl -fsSL --max-time 60 -o "$NEXT_ISO.blocks" "$blocks" 2>/dev/null \
-		&& nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
+		&& RENKU_PROGRESS=none nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
 			"${blocks%.blocks}" "$NEXT_ISO.part" \
 		&& { [ -z "$digest" ] || [ "$(shasum -a 256 "$NEXT_ISO.part" | cut -d' ' -f1)" = "$digest" ]; }; then
 		rm -f "$NEXT_ISO.blocks" "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"

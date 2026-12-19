@@ -30,6 +30,45 @@ differs is not booted. `./qemu-renkuos.sh --status` shows what is there --
 the release and whether a newer one is out, the disks and what they take
 on the Mac, whether RenkuOS is running -- and downloads nothing.
 
+### The first start
+
+What the first start does, it says as it goes:
+
+```
+==> Downloading RenkuOS 2026.12.19.1 (the live image, a few hundred MB; once)
+  Live image  170 MB of 389 MB   44%  14 MB/s  about 16 s left
+    Unpacking it
+==> Checking the image
+    It is the one released: it matches the SHA-256 in its list signed with this project's key.
+==> Booting RenkuOS live, full screen over the notch. Cmd+F leaves full screen.
+Started (log: ~/Library/Application Support/Renku/qemu.log).
+==> First start: your home disk, then the first boot (a minute or two)
+    Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated.
+==> RenkuOS is ready (74 s)
+    The Welcome window on its desktop shows what RenkuOS and this Mac share.
+```
+
+Every download -- the live image, the blocks of a new release
+(`tools/iso-delta.pl`), the QEMU with virgl -- shows its size, how far it
+has come and the time left (`tools/progress.pl`): one line that updates
+itself in a terminal, a line at each quarter in a log (CI's, or `--status`
+piped somewhere), with no terminal escapes. The first start follows the
+first boot in the terminal until RenkuOS's desktop is up (the launcher's
+`desktop:` line, once `renku_mac` answers it: `0118`); Ctrl-C stops
+following and RenkuOS goes on. The Mac also shows a notification when
+the desktop is up, on that first start only.
+
+The first desktop of a new home folder opens **Welcome** (`0118`): one
+clipboard, dropping files on the window, [seamless](#seamless), the
+[Mac folder](#mac-folder), R AppMarket (with a button that opens it), and
+shutting down -- that closing the window keeps the session, and Deskbar's
+Shutdown shuts RenkuOS down -- each in a line or two, in RenkuOS's own
+window style. It is in Korean or English, whichever comes first in Locale
+preferences (it follows them if they change while it is open, as when
+RenkuOS takes the Mac's languages), and on Linux leaves out what only a
+Mac has. It shows once for a home folder (`~/config/settings/renku/welcome`
+says it did); Deskbar > Applications > Welcome opens it again.
+
 ## What this adds over plain RenkuOS/Source
 
 RenkuOS/Source already builds and boots on arm64 by itself -- nothing here
@@ -372,7 +411,9 @@ Mac's Notification Center too (`0058`; progress ones stay in RenkuOS). The
 first one may make macOS ask whether the Terminal (or whatever starts the
 launcher) may show notifications. `RENKU_NOTIFY=0` turns it off,
 `RENKU_NOTIFY_CMD` is a command to run instead, given the title, the text
-and the app.
+and the app. On the first start (a home disk made for it) the launcher
+also says "RenkuOS is ready" once the desktop is up, through the same
+notifications (see [The first start](#the-first-start)).
 
 ## Microphone
 
@@ -719,6 +760,7 @@ shows which application quit, and the next report includes the last five.
 ```sh
 tests/webdavd.sh                  # renku_webdavd, built and tested on the Mac (or Linux)
 tests/patches-apply.sh            # the patches apply to the pinned RenkuOS/Source commit
+tests/progress.sh                 # what a download shows, in a log and in a terminal
 tests/boot-smoke.sh some-live.iso # boot headless, check it comes up and shuts down cleanly
 tests/desktop-e2e.sh some-live.iso
     # boot twice: the desktop on the screen (QMP screendump), HTTPS, WebPositive,

@@ -297,6 +297,8 @@ fi
 ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1 \
 	|| { fail "ssh: no login with the key put in through the share within ${SSH_TIMEOUT}s"; exit 1; }
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
+# (the Welcome window, 0118, is not one of the windows the checks below pick)
+close_welcome 180 || note "no Welcome window within 180 s"
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
 # RENKU_GPU=virgl (docs/virgl-plan.md): the QEMU of RENKU_QEMU_DIR, its GL

@@ -46,6 +46,10 @@
 #   - the Mac short of memory (RENKU_PRESSURE_FILE): the launcher takes what
 #     RenkuOS can spare from its balloon statistics, RenkuOS keeps
 #     answering, and it all comes back once the pressure is gone (0073);
+#   - the first start (0118): the Welcome window comes up once on the new
+#     home disk's first desktop, in the Mac's language, and is closed
+#     (welcome.ppm); the launcher says when the desktop is up, and the Mac
+#     gets one notification that RenkuOS is ready;
 #   - the power button: QMP system_powerdown alone powers the guest off
 #     (0049).
 # A failed check leaves fail-<n>.txt (the guest's syslog and processes, the
@@ -55,6 +59,8 @@
 #   - a file written in the first boot is still in the home folder, and the
 #     SSH key with it;
 #   - the app installed in the first boot is installed again (0052);
+#   - no Welcome window, and no second notification that RenkuOS is ready
+#     (0118);
 #   - renku_grow_boot left BFS its setting on the boot volume (0046, 0108).
 # Then a boot of that same overlay, after the session saved and picked up:
 #   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
@@ -559,6 +565,47 @@ if wait_for "$STEP_TIMEOUT" desktop_up; then
 	pass "Tracker and Deskbar run"
 else
 	fail "no Tracker and Deskbar after ${STEP_TIMEOUT}s"
+fi
+
+# The first start (0118): the Welcome window, once, on the new home disk's
+# first desktop -- English, the language the test gives the Mac -- closed
+# before the screen is looked at below; the launcher's "desktop:" line,
+# and one notification that RenkuOS is ready
+welcome_count() { guest 'ps' 2>/dev/null | grep -c '/system/apps/Welcome' || true; }
+desktop_said() { grep -q '^desktop:' "$LOG"; }
+ready_notes() { grep -c '^RenkuOS is ready|' "$E2E_DIR/notifications" 2>/dev/null || true; }
+WELCOME_TESTED=0
+if guest 'test -x /system/apps/Welcome'; then
+	WELCOME_TESTED=1
+	if wait_for 120 welcome_shown; then
+		title="$(guest 'hey application/x-vnd.Renku-Welcome get Title of Window 0' 2>/dev/null \
+			| sed -n 's/.*"result" (B_STRING_TYPE) : "\(.*\)"$/\1/p')"
+		count="$(welcome_count)"
+		if [ "$title" = Welcome ] && [ "$count" = 1 ]; then
+			pass "the Welcome window is up on the first desktop (\"$title\", one of it)"
+		else
+			fail "the Welcome window: title \"$title\", $count running"
+		fi
+		screenshot welcome >/dev/null || true
+		guest 'hey application/x-vnd.Renku-Welcome quit' >/dev/null 2>&1 || true
+		gone() { [ "$(welcome_count)" = 0 ]; }
+		wait_for 30 gone && pass "the Welcome window closes" || fail "Welcome still runs after quit"
+	else
+		fail "no Welcome window on the first desktop of a new home disk within 120s"
+	fi
+	if wait_for 60 desktop_said; then
+		pass "the launcher says the desktop is up ($(grep -m1 '^desktop:' "$LOG" | sed 's/^desktop: *//'))"
+	else
+		fail "the launcher never said the desktop is up"
+	fi
+	notes_one() { [ "$(ready_notes)" = 1 ]; }
+	if wait_for 30 notes_one; then
+		pass "the Mac got one notification that RenkuOS is ready ($(grep -m1 '^RenkuOS is ready|' "$E2E_DIR/notifications" | cut -d'|' -f2))"
+	else
+		fail "notifications that RenkuOS is ready: $(ready_notes)"
+	fi
+else
+	skip_check "no Welcome in the image (0118)"
 fi
 sleep 5
 read -r W H COLOURS < <(screenshot desktop || echo "0 0 0")
@@ -1372,6 +1419,25 @@ if [ "$TRIM_TESTED" = 1 ]; then
 		pass "a file in the home folder is intact after the boot's fstrim"
 	else
 		fail "the file written before the boot's fstrim reads differently now"
+	fi
+fi
+if [ "$WELCOME_TESTED" = 1 ]; then
+	# the desktop's jobs started (renku_mac answered), and a while more:
+	# Welcome's job would have shown it by then, as on the first boot
+	if wait_for "$STEP_TIMEOUT" desktop_said; then
+		sleep 20
+		if [ "$(welcome_count)" = 0 ] && welcome_shown; then
+			pass "no Welcome window on a later boot of the same home folder"
+		else
+			fail "a later boot: $(welcome_count) Welcome running"
+		fi
+		if [ "$(ready_notes)" = 1 ]; then
+			pass "no second notification that RenkuOS is ready"
+		else
+			fail "a later boot: $(ready_notes) notifications that RenkuOS is ready"
+		fi
+	else
+		fail "a later boot: the launcher never said the desktop is up"
 	fi
 fi
 if [ "$APPS_TESTED" = 1 ]; then
