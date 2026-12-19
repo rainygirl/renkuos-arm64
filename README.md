@@ -547,7 +547,8 @@ turns it off.
 instead (`0119`): faster, and with the Mac's file modes, but a file the Mac
 side adds or changes shows up in an open RenkuOS folder window only when it
 is opened again. `RENKU_9P_FOLDER=<folder>` shares one more folder that way,
-as `/<its name>`.
+as `/<its name>`. With either, quitting shuts RenkuOS down instead of saving
+the session: QEMU saves none while the guest has a 9P folder mounted.
 
 ## Home folder
 
