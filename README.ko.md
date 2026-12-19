@@ -382,29 +382,40 @@ HDA는 258 ms), 게스트가 바쁠 때도 잡음이 없으며, 소리를 낼 �
 
 ## Mac GPU로 OpenGL
 
-RenkuOS의 OpenGL(`0114`-`0116`: Mesa의 "Virgl" 렌더러, Deskbar의 Demos에 있는
-GLTeapot)은 기본적으로 소프트웨어로 그립니다. macOS 15 이상인 Apple silicon Mac에서는
-virtio-gpu의 virgl과 Metal 위의 ANGLE을 거쳐 Mac의 GPU가 대신 그릴 수 있고, 약 세 배
-빠릅니다(M4 Pro에서 240 fps, 소프트웨어는 73 fps). 이 Mac에서 한 번 켜 두면 됩니다:
+macOS 15 이상인 Apple silicon Mac에서는 RenkuOS의 OpenGL(`0114`-`0116`: Mesa의
+"Virgl" 렌더러, Deskbar의 Demos에 있는 GLTeapot)을 기본으로 Mac의 GPU가 그립니다.
+virtio-gpu의 virgl과 Metal 위의 ANGLE을 거치며, 소프트웨어보다 약 세 배
+빠릅니다(M4 Pro에서 240 fps, 소프트웨어는 73 fps). 그 밖의 환경이나 이것을 쓸 수
+없을 때는 소프트웨어(2D)로 그립니다.
+
+**대가: virgl에서는 종료할 때 세션을 저장하지 않습니다.** QEMU가 virgl 상태를
+저장하지 못하므로, 창 닫기, Cmd-Q, Ctrl-C는 RenkuOS를 끄고 다음 시작은 새로
+부팅합니다([종료와 이어하기](#종료와-이어하기) 참고). 종료하고 이어하기를 계속
+쓰려면 이 Mac에서 virgl을 끄면 됩니다:
 
 ```sh
-./qemu-renkuos.sh --gpu virgl     # 또는 renkuos --gpu virgl; --gpu 2d로 끕니다
+./qemu-renkuos.sh --gpu 2d      # 또는 renkuos --gpu 2d; --gpu auto(기본값)나 virgl로 다시 켭니다
 ```
+
+virgl이 기본이 되기 전에 2D로 저장해 둔 세션은 한 번만 2D로 이어서 엽니다. 그
+실행을 종료하면 RenkuOS가 꺼지고, 다음 시작부터는 Mac의 GPU로 OpenGL을 그립니다.
 
 Homebrew의 QEMU로는 안 되므로, 런처가 이 프로젝트 자체의 QEMU
 (`qemu-virgl-macos-arm64.tar.gz`, 약 20 MB, 릴리스마다 함께 올라갑니다)를 옆의
 `qemu-virgl/`에 내려받습니다. 릴리스의 서명된 `SHA256SUMS`와 일치할 때만 쓰고,
 릴리스가 그것을 바꿀 때만 다시 내려받습니다. 구할 수 없을 때(처음인데 오프라인,
-그것이 없는 릴리스, macOS 15 이전)나 `--headless`이면 RenkuOS는 평소처럼
-소프트웨어 OpenGL로 시작하고 런처가 이유를 알려 줍니다. 화면은 평소와 같은 장치에
-그대로 있고, 그 밖에 달라지는 것은 없습니다. virgl 세션은 종료할 때 저장되지
-않으므로(QEMU가 virgl 상태를 저장하지 못합니다) 창을 닫으면 RenkuOS가 종료됩니다.
-RenkuOS 안에서 `glprobe`로 어느 렌더러가 그리는지 볼 수 있고,
-`LIBGL_ALWAYS_SOFTWARE=1`이면 소프트웨어로 그립니다.
+그것이 없는 릴리스, macOS 15 이전)는 Homebrew의 QEMU로 2D로 시작하고 런처가
+이유를 알려 줍니다. virgl로 RenkuOS가 데스크톱까지 가지 못하면(QEMU가 OpenGL
+화면을 열지 못하거나, 부팅이 멈추거나, 4분 안에 데스크톱이 뜨지 않으면) 런처가
+한 번 2D로 다시 시작하고 그 이유를 한 줄로 알려 줍니다. `--headless`,
+`--install`, `--bridged`와 Linux 호스트는 2D입니다. 화면은 평소와 같은 장치에
+그대로 있고, 그 밖에 달라지는 것은 없습니다. RenkuOS 안에서 `glprobe`로 어느
+렌더러가 그리는지 볼 수 있고, `LIBGL_ALWAYS_SOFTWARE=1`이면 소프트웨어로 그립니다.
 
-`run-qemu-renku-arm64.sh`를 직접 쓸 때는 `RENKU_GPU=virgl`입니다(같은 다운로드로,
-라이브 이미지의 릴리스 것, 없으면 최신 릴리스 것). `RENKU_QEMU_DIR`을 주면 대신
-tools/qemu-virgl/build.sh로 직접 빌드한 QEMU를 씁니다. 이 QEMU는 QEMU(GPL-2.0)에
+`run-qemu-renku-arm64.sh`를 직접 쓸 때는 `RENKU_GPU=auto`(기본값), `virgl`, `2d`
+또는 `--gpu=2d`입니다(같은 다운로드로, 라이브 이미지의 릴리스 것, 없으면 최신
+릴리스 것). `RENKU_QEMU_DIR`을 주면 대신 tools/qemu-virgl/build.sh로 직접 빌드한
+QEMU를 씁니다(`RENKU_GPU=virgl`이 아니면 2D). 이 QEMU는 QEMU(GPL-2.0)에
 virglrenderer와 libepoxy(MIT), ANGLE(BSD-3-Clause), 그리고 이들이 쓰는
 라이브러리로 이루어지며, 각각의 라이선스는 번들의 `LICENSES/`에, 소스는
 `SOURCES`에 있습니다. 자세한 내용: [docs/virgl-plan.md](docs/virgl-plan.md).
@@ -566,12 +577,15 @@ RenkuOS가 내줄 수 있는 만큼을 더 가져옵니다. balloon 통계(`0073
 
 ## 종료와 이어하기
 
-QEMU 창 닫기, Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C는 RenkuOS를 끄지 않고
-세션을 저장합니다. 메모리를 디스크 옆 파일로 저장하고(몇 초, 크기는 게스트가
+Mac의 GPU로 OpenGL을 그릴 때(virgl, macOS 15 Mac의 기본값:
+[Mac GPU로 OpenGL](#mac-gpu로-opengl) 참고)는 QEMU 창 닫기, Cmd-Q, Ctrl-C가
+RenkuOS를 깨끗이 끄고, 다음 시작은 새로 부팅합니다. QEMU가 virgl 상태를 저장하지
+못하기 때문입니다. 2D(`--gpu 2d`, 그리고 virgl을 쓸 수 없는 곳)에서는 QEMU 창 닫기,
+Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C가 RenkuOS를 끄지 않고 세션을 저장합니다. 메모리를 디스크 옆 파일로 저장하고(몇 초, 크기는 게스트가
 쓰는 메모리 정도), 다음에 시작하면 부팅 대신 1-2초 만에 하던 그대로(열린 창,
 실행 중인 프로그램) 이어집니다. 이어갈 때 시계도 맞춥니다. 저장 이후 디스크,
 ISO, QEMU 버전, vCPU 수 가운데 하나라도 바뀌었으면 저장된 세션을 버리고(메시지를
-남깁니다) 새로 부팅합니다. `--install`과 `--bridged`는 저장하지 않고,
+남깁니다) 새로 부팅합니다. `--install`, `--bridged`, virgl은 저장하지 않고,
 `RENKU_RESUME=0`이면 끕니다. `--status`로 저장된 세션이 있는지 볼 수 있습니다.
 
 Deskbar > Shut Down은 예전처럼 RenkuOS를 끄고, 저장된 세션을 남기지 않습니다.
@@ -669,7 +683,8 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # 맥에서 QEMU 창으로: 가만히 있는 데스크톱이 다시 그리는 양, 폴더 창에 놓은
     # 파일, 심리스(창마다의 그림, 새 창, 클릭으로 옮겨 가는 초점), 두 번째
     # 모니터까지 덮는 전체 화면(그 창의 그림, 거기서의 클릭, 주 모니터에 남는
-    # Deskbar), 창을 닫으면 저장되는 세션
+    # Deskbar), 창 닫기(2D인 RENKU_GPU=2d에서는 세션 저장, 기본값 virgl에서는
+    # 종료, 그리고 기본값이 2D로 넘어가는 경우들)
 E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh some-live.iso
     # Linux arm64에서 QEMU의 GTK 창으로: 호스트 GIC를 쓰는 KVM, xrandr로 읽은
     # 화면 크기, xclip을 통한 클립보드, SIGTERM 뒤의 깨끗한 사본과 그것으로

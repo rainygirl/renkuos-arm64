@@ -14,9 +14,11 @@
 #     already here kept, if any; else none);
 #   - the test key is not taken from a release over http(s);
 #   - a ./qemu-virgl of one's own is used as it is, never replaced;
-#   - run-qemu-renku-arm64.sh with RENKU_GPU=virgl: takes the fetched one,
-#     or says it goes on in 2D when there is none (stopped before QEMU
-#     starts: no live medium is given).
+#   - run-qemu-renku-arm64.sh with RENKU_GPU=virgl, and by default: takes
+#     the fetched one, or says it goes on in 2D when there is none; with
+#     RENKU_GPU=2d, --gpu=2d, --headless, or a session saved in
+#     2D to pick up, 2D and nothing fetched (stopped before QEMU starts: no
+#     live medium is given).
 #
 #   tests/virgl-fetch.sh path/to/qemu-virgl-macos-arm64.tar.gz
 #
@@ -140,19 +142,55 @@ out="$(bash "$FETCH" 2099.01.01.1 "$T/own" 2> "$T/err")" && rc=0 || rc=$?
 	&& pass "a ./qemu-virgl of one's own: used as it is" || fail "own QEMU ($rc): $(cat "$T/err")"
 
 # ---- the launcher (stops at the missing live medium, before QEMU)
-launch() {	# release cache -> its output
-	env RENKU_GPU=virgl RENKU_VIRGL_RELEASE="$1" RENKU_VIRGL_CACHE="$2" \
+launch() {	# release cache gpu [options] -> its output
+	local rel="$1" cache="$2" gpu="$3"
+	shift 3
+	env ${gpu:+RENKU_GPU="$gpu"} RENKU_VIRGL_RELEASE="$rel" RENKU_VIRGL_CACHE="$cache" \
 		RENKU_ISO="$T/none.iso" RENKU_DISK="$T/run/vm.img" RENKU_QMP="$T/run/qmp" \
 		RENKU_SERIAL="$T/run/serial.log" RENKU_SSH_PORT="$port" RENKU_SHARE_PORT="$((port + 1))" \
 		RENKU_REPORT_DIR="$T/run/reports" \
-		"$DIR/run-qemu-renku-arm64.sh" --live 2>&1 || true
+		"$DIR/run-qemu-renku-arm64.sh" --live "$@" 2>&1 || true
 }
+gpu_lines() { grep -E '^(gpu|qemu-virgl|resume):' <<<"$1" | tr '\n' ' '; }
 mkdir -p "$T/run"
-out="$(launch 2099.01.01.1 "$T/d")"
+out="$(launch 2099.01.01.1 "$T/d" virgl)"
 grep -q "^gpu:      QEMU with virgl: $T/d/qemu-virgl (2099.01.01.1)" <<<"$out" \
-	&& pass "the launcher fetches it and takes it" || fail "launcher: $(grep -E '^(gpu|qemu-virgl):' <<<"$out" | tr '\n' ' ')"
-out="$(launch 2099.01.01.4 "$T/e")"
+	&& pass "the launcher fetches it and takes it" || fail "launcher: $(gpu_lines "$out")"
+out="$(launch 2099.01.01.4 "$T/e" virgl)"
 grep -q "^gpu:      no QEMU with virgl .* in 2D" <<<"$out" \
-	&& pass "the launcher goes on in 2D when there is none" || fail "launcher, none: $(grep -E '^(gpu|qemu-virgl):' <<<"$out" | tr '\n' ' ')"
+	&& pass "the launcher goes on in 2D when there is none" || fail "launcher, none: $(gpu_lines "$out")"
+# virgl by default (RENKU_GPU unset, or auto), with QEMU's window
+out="$(launch 2099.01.01.1 "$T/f" "")"
+grep -q "^gpu:      QEMU with virgl: $T/f/qemu-virgl (2099.01.01.1)" <<<"$out" \
+	&& pass "by default the launcher takes virgl" || fail "launcher, default: $(gpu_lines "$out")"
+out="$(launch 2099.01.01.1 "$T/f2" auto)"
+grep -q "^gpu:      QEMU with virgl: $T/f2/qemu-virgl" <<<"$out" \
+	&& pass "RENKU_GPU=auto: virgl" || fail "launcher, auto: $(gpu_lines "$out")"
+out="$(launch 2099.01.01.4 "$T/g" "")"
+grep -q "^gpu:      no QEMU with virgl .* in 2D" <<<"$out" \
+	&& pass "by default, without a QEMU with virgl: 2D, said in a line" || fail "launcher, default without: $(gpu_lines "$out")"
+# ... but not where it is 2D: RENKU_GPU=2d, --gpu=2d, --headless (not
+# --install, which would build the missing ISO)
+for how in "2d" "--gpu=2d" "--headless"; do
+	case "$how" in
+		--*) out="$(launch 2099.01.01.1 "$T/h" "" "$how")" ;;
+		*) out="$(launch 2099.01.01.1 "$T/h" "$how")" ;;
+	esac
+	[ ! -e "$T/h/qemu-virgl" ] && ! grep -q '^gpu:' <<<"$out" \
+		&& pass "$how: 2D, nothing fetched" || fail "$how: $(gpu_lines "$out")"
+done
+# a session saved in 2D: picked up in 2D, not with virgl (this one is
+# incomplete, and thrown away, but the run stays 2D)
+: > "$T/run/renku-arm64-live-overlay.qcow2.vmstate"
+out="$(launch 2099.01.01.1 "$T/i" "")"
+[ ! -e "$T/i/qemu-virgl" ] && grep -q '^resume:   the saved session is not used: it is incomplete' <<<"$out" \
+	&& pass "by default, with a session saved in 2D: 2D for it" || fail "a saved session: $(gpu_lines "$out")"
+# with RENKU_GPU=virgl one is not used, and the message says why
+: > "$T/run/renku-arm64-live-overlay.qcow2.vmstate"
+: > "$T/run/renku-arm64-live-overlay.qcow2.vmstate.info"
+out="$(launch 2099.01.01.1 "$T/d" virgl)"
+grep -q '^resume:   the saved session is not used: RenkuOS starts with virgl' <<<"$out" \
+	&& [ ! -e "$T/run/renku-arm64-live-overlay.qcow2.vmstate" ] \
+	&& pass "RENKU_GPU=virgl: a saved session is not used, and it says why" || fail "virgl, saved session: $(gpu_lines "$out")"
 
 [ "$FAILED" = 0 ] && echo "all passed" || { echo "some failed"; exit 1; }
