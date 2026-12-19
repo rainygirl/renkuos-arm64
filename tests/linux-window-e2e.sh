@@ -234,7 +234,9 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ "${RENKU_TCG:-0}" != 1 ]; then
 		&& pass "KVM, the host's GIC ($(grep -o 'gic-version=[a-z0-9]*' <<<"$cmdline"), -cpu host)" \
 		|| fail "not KVM with gic-version=host: $cmdline"
 else
-	grep -q -- '-accel tcg' <<<"$cmdline" && pass "TCG (no usable /dev/kvm)" || fail "not TCG: $cmdline"
+	grep -q -- '-accel tcg' <<<"$cmdline" && grep -q '^accel:    emulation (TCG): ' "$LOG" \
+		&& pass "TCG, and the launcher says why: $(sed -n 's/^accel:    emulation (TCG): //p' "$LOG" | head -1)" \
+		|| fail "not TCG, or no reason given: $cmdline"
 fi
 grep -q -- '-display gtk,window-close=off,zoom-to-fit=on,grab-on-hover=off,full-screen=on' <<<"$cmdline" \
 	&& pass "QEMU's GTK window, full screen, its close button off" \

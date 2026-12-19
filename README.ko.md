@@ -109,12 +109,13 @@ Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: �
   놓기](#파일-끌어다-놓기), 트랙패드의 부드러운 스크롤, 공유 폴더의 Finder
   마운트, 카메라 -- 는 Linux에서는 꺼지고, 꺼졌다고 한 줄로 알려 줍니다.
 
-CI는 GitHub의 `ubuntu-24.04-arm` 러너에서 KVM으로 이렇게 live ISO를
-띄웁니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
+CI는 GitHub의 `ubuntu-24.04-arm` 러너에서 이렇게 live ISO를 띄웁니다 --
+그 러너에는 `/dev/kvm`이 없어 TCG로 돌기 때문에 KVM 경로(`gic-version=host`)
+자체는 CI가 돌려 보지 못합니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
 Xvfb 위 QEMU의 GTK 창으로(`tests/linux-window-e2e.sh`: 창, 화면 크기, xclip을
 통한 클립보드, ext4에서의 깨끗한 사본과 `--restore`). `qemu-renkuos.sh
---fetch-only`로 최신 릴리스도 받아 봅니다. 실제 Raspberry Pi 5에서는 아직
-테스트하지 않았습니다.
+--fetch-only`로 최신 릴리스도 받아 봅니다. 실제 Raspberry Pi 5나 KVM 호스트에서는
+아직 테스트하지 않았습니다.
 
 ## 현재 ISO
 

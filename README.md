@@ -111,12 +111,13 @@ the command for this distribution, and nothing runs with sudo. Data lives in
   trackpad scrolling, the Finder mount of the [shared folder](#shared-folder),
   the camera -- is off on Linux, with a line saying so.
 
-CI boots the live ISO this way on GitHub's `ubuntu-24.04-arm` runner, with
-KVM: headless (`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), and in QEMU's
+CI boots the live ISO this way on GitHub's `ubuntu-24.04-arm` runner --
+under TCG, as those runners have no `/dev/kvm`, so the KVM path itself
+(`gic-version=host`) is not run by CI: headless (`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), and in QEMU's
 GTK window on Xvfb (`tests/linux-window-e2e.sh`: the window, the screen's
 size, the clipboard through xclip, a clean copy on ext4 and `--restore`),
 and fetches the latest release with `qemu-renkuos.sh --fetch-only`. A real
-Raspberry Pi 5 has not been tried by the tests.
+Raspberry Pi 5 or KVM host has not been tried by the tests.
 
 ## Current ISO
 

@@ -290,7 +290,7 @@ jobs:
           if-no-files-found: ignore
 
   # A Linux arm64 host (README's "Linux (arm64)"): the launcher on Ubuntu
-  # with KVM -- headless (boot-smoke), then in QEMU's GTK window on an X
+  # (TCG: these runners have no /dev/kvm) -- headless (boot-smoke), then in QEMU's GTK window on an X
   # display of its own (Xvfb; tests/linux-window-e2e.sh: the window, the
   # screen's size, the clipboard through xclip, a clean copy on ext4,
   # --restore), then the one-step qemu-renkuos.sh as a Linux user runs it
