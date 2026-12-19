@@ -50,7 +50,9 @@ This adds both halves, written for this port:
   and nothing probed that node again: no driver, ever (KDL dm_tree,
   Build ISO run 50451955375). Now it is left for /dev/misc to probe, by
   its IDs (1af4:1049, 1af4:1009), as 0083 has /dev/misc probe a
-  virtio-serial device.
+  virtio-serial device -- and only once packagefs is mounted
+  (gBootDevice set): devfs scans /dev/misc during boot too, and a node
+  made by that scan was, again, never probed after (run 50454484408).
 
 - renku-mac-folder mounts every virtio-9p device first, by tag:
   "renku_mac[:<name>]" as /Mac (then renku_macfs is not tried), any other
@@ -3248,7 +3250,7 @@ index 00000000..a6224173
 +	NULL,
 +};
 diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
-index 87d9893e..c6c9393f 100644
+index 87d9893e..49a71ba1 100644
 --- a/src/system/kernel/device_manager/device_manager.cpp
 +++ b/src/system/kernel/device_manager/device_manager.cpp
 @@ -1886,6 +1886,17 @@ device_node::_AlwaysRegisterDynamic()
@@ -3269,15 +3271,18 @@ index 87d9893e..c6c9393f 100644
  	switch (type) {
  		case PCI_serial_bus:
  		case PCI_bridge:
-@@ -2067,6 +2078,18 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+@@ -2067,6 +2078,21 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
  				// a VirtIO serial device: its ports are /dev/misc/virtio_ports
  				matches = type == PCI_simple_communications
  					&& subType == PCI_simple_communications_other;
 +				// a VirtIO 9P device (class 0x0002, no class of its own):
-+				// /dev/misc/virtio_9p
++				// /dev/misc/virtio_9p. Not before packagefs is mounted: its
++				// driver is in the system package, and the node made by a
++				// probe at boot (devfs scans /dev/misc then too) would not
++				// be probed again.
 +				uint16 vendor = 0;
 +				uint16 device = 0;
-+				if (!matches
++				if (!matches && gBootDevice >= 0
 +					&& get_attr_uint16(this, B_DEVICE_VENDOR_ID, &vendor, false)
 +						== B_OK
 +					&& get_attr_uint16(this, B_DEVICE_ID, &device, false)
