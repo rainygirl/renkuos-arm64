@@ -429,7 +429,7 @@
 #   has them (Btrfs, XFS), full copies elsewhere (ext4). --bridged uses
 #   QEMU's bridge helper on RENKU_NET_BRIDGE (br0; allowed in
 #   /etc/qemu/bridge.conf), no sudo. What needs the Mac's dylib -- the
-#   notch's full screen, seamless, --mac-apps, dropping files on the window,
+#   notch's full screen, seamless, dropping files on the window,
 #   smooth scrolling, the Mac's share mount and camera -- is off, with a
 #   line saying so; ~/RenkuOS is still /Mac in RenkuOS.
 #
@@ -467,10 +467,6 @@ if [ "$OS" != "Darwin" ]; then
 	if [ "$SEAMLESS" = "1" ]; then
 		echo "seamless: needs the Mac's dylib -- off on $OS, a plain window instead" >&2
 		SEAMLESS=0
-	fi
-	if [ "$MAC_APPS" = "1" ]; then
-		echo "--mac-apps makes shortcuts in the Mac's Applications folder -- not on $OS" >&2
-		exit 1
 	fi
 fi
 
@@ -515,14 +511,18 @@ fi
 # Linux: QEMU's own window (GTK, else SDL) on the desktop this runs in; none
 # without a desktop or a QEMU with neither (see "Linux" above).
 LINUX_UI=""
-if [ "$OS" != "Darwin" ] && [ "$STATUS" = "0" ] && [ "$REPORT" = "0" ] && [ "$CLEAN" = "0" ] \
-	&& ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+# (quiet for what only asks a running RenkuOS or this folder something:
+# --open, --mac-apps, --status, --report, --clean)
+LINUX_UI_SAY=1
+[ -z "$OPEN_APP" ] && [ "$MAC_APPS" = "0" ] && [ "$STATUS" = "0" ] && [ "$REPORT" = "0" ] \
+	&& [ "$CLEAN" = "0" ] || LINUX_UI_SAY=0
+if [ "$OS" != "Darwin" ] && [ "$LINUX_UI_SAY" = "1" ] && ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
 	echo "qemu-system-aarch64 not found -- install it: $(linux_install_hint)" >&2
 	exit 1
 fi
 if [ "$OS" != "Darwin" ] && [ "$HEADLESS" = "0" ]; then
 	if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-		echo "display:  no desktop here (DISPLAY, WAYLAND_DISPLAY) -- no window (RENKU_VNC=127.0.0.1:1 gives one over VNC)" >&2
+		[ "$LINUX_UI_SAY" = 0 ] || echo "display:  no desktop here (DISPLAY, WAYLAND_DISPLAY) -- no window (RENKU_VNC=127.0.0.1:1 gives one over VNC)" >&2
 		HEADLESS=1
 	else
 		displays="$(qemu-system-aarch64 -display help 2>/dev/null || true)"
@@ -531,7 +531,7 @@ if [ "$OS" != "Darwin" ] && [ "$HEADLESS" = "0" ]; then
 			LINUX_UI=""
 		done
 		if [ -z "$LINUX_UI" ]; then
-			echo "display:  this QEMU has no GTK or SDL window ($(linux_install_hint)) -- no window" >&2
+			[ "$LINUX_UI_SAY" = 0 ] || echo "display:  this QEMU has no GTK or SDL window ($(linux_install_hint)) -- no window" >&2
 			HEADLESS=1
 		fi
 	fi

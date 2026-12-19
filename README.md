@@ -106,8 +106,8 @@ the command for this distribution, and nothing runs with sudo. Data lives in
   -- with no sudo.
 - `~/RenkuOS` is `/Mac` in RenkuOS, printing goes to the host's CUPS, and
   notifications use `notify-send`, as on a Mac. What needs the Mac's
-  dylib -- full screen over the notch, [seamless](#seamless), [Mac
-  shortcuts](#mac-shortcuts), [dropping files](#dropping-files), smooth
+  dylib -- full screen over the notch, [seamless](#seamless), [dropping
+  files](#dropping-files), smooth
   trackpad scrolling, the Finder mount of the [shared folder](#shared-folder),
   the camera -- is off on Linux, with a line saying so.
 
