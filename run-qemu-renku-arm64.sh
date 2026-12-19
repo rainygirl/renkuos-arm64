@@ -409,9 +409,29 @@
 # the guest, as resizing the window does); RENKU_SHUTDOWN_REQUEST=0 leaves
 # shutting down to the power button alone.
 #
-# Linux (headless only, as CI runs it -- tests/boot-smoke.sh): firmware from
-# the qemu-efi-aarch64 package, KVM when /dev/kvm is usable, no audio, no
-# shared-folder mount.
+# Linux (an arm64 host: a Raspberry Pi 5, an Ampere or Graviton machine;
+# tests/linux-window-e2e.sh, and CI's boot-smoke):
+#   KVM when /dev/kvm is usable (-cpu host, gic-version=host: GICv2 on a
+#   Pi 5's GIC-400, GICv3 on a server), else TCG, and it says why. QEMU's
+#   GTK window (SDL when QEMU has no GTK), full screen unless --window
+#   (Ctrl-Alt-F toggles), the guest at the screen's size (xrandr, else the
+#   connected panel in /sys/class/drm, else 1920x1080). Its close button is
+#   off -- closing it would pull the power: shut RenkuOS down from its
+#   Deskbar, or press Ctrl-C here. Without a desktop (DISPLAY or
+#   WAYLAND_DISPLAY), as over SSH, or with --headless: no window
+#   (RENKU_VNC=127.0.0.1:1 gives one over VNC). Firmware from the distro's
+#   package (qemu-efi-aarch64 / AAVMF, edk2-aarch64); what to install is
+#   printed when something is missing, never installed here. Memory: half of
+#   the host's, at most 8 GB (RENKU_MEM). Sound through PipeWire,
+#   PulseAudio or ALSA with a window, none without. The clipboard (0065)
+#   through tools/linux-clipboard.py with wl-clipboard or xclip, text and
+#   pictures. --restore's clean copies are reflinks where the filesystem
+#   has them (Btrfs, XFS), full copies elsewhere (ext4). --bridged uses
+#   QEMU's bridge helper on RENKU_NET_BRIDGE (br0; allowed in
+#   /etc/qemu/bridge.conf), no sudo. What needs the Mac's dylib -- the
+#   notch's full screen, seamless, --mac-apps, dropping files on the window,
+#   smooth scrolling, the Mac's share mount and camera -- is off, with a
+#   line saying so; ~/RenkuOS is still /Mac in RenkuOS.
 #
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -443,7 +463,37 @@ for a in "$@"; do
 		*) echo "unknown option: $a" >&2; exit 1 ;;
 	esac
 done
-[ "$OS" = "Darwin" ] || HEADLESS=1
+if [ "$OS" != "Darwin" ]; then
+	if [ "$SEAMLESS" = "1" ]; then
+		echo "seamless: needs the Mac's dylib -- off on $OS, a plain window instead" >&2
+		SEAMLESS=0
+	fi
+	if [ "$MAC_APPS" = "1" ]; then
+		echo "--mac-apps makes shortcuts in the Mac's Applications folder -- not on $OS" >&2
+		exit 1
+	fi
+fi
+
+# What to install on this Linux, for a message (never run here: it needs sudo).
+linux_install_hint() {
+	local id="" like=""
+	if [ -r /etc/os-release ]; then
+		id="$(. /etc/os-release && echo "${ID:-}")"
+		like="$(. /etc/os-release && echo "${ID_LIKE:-}")"
+	fi
+	case " $id $like " in
+		*" debian "*|*" ubuntu "*|*" raspbian "*)
+			echo "sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui netcat-openbsd perl curl" ;;
+		*" fedora "*|*" rhel "*|*" centos "*)
+			echo "sudo dnf install qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk nmap-ncat perl curl" ;;
+		*" arch "*|*" archarm "*|*" manjaro "*)
+			echo "sudo pacman -S qemu-system-aarch64 qemu-img edk2-aarch64 qemu-ui-gtk openbsd-netcat perl curl" ;;
+		*" opensuse"*|*" suse "*)
+			echo "sudo zypper install qemu-arm qemu-uefi-aarch64 qemu-tools qemu-ui-gtk netcat-openbsd perl curl" ;;
+		*)
+			echo "your distribution's qemu-system-aarch64, its edk2/AAVMF aarch64 firmware, qemu-img, netcat (with -U), perl and curl" ;;
+	esac
+}
 
 # Which GPU, and which QEMU (see "OpenGL in the guest" above)
 GPU_MODE="${RENKU_GPU:-2d}"
@@ -462,12 +512,45 @@ if [ -n "$QEMU_DIR" ]; then
 	PATH="$QEMU_DIR/bin:$PATH"
 	export PATH
 fi
+# Linux: QEMU's own window (GTK, else SDL) on the desktop this runs in; none
+# without a desktop or a QEMU with neither (see "Linux" above).
+LINUX_UI=""
+if [ "$OS" != "Darwin" ] && [ "$STATUS" = "0" ] && [ "$REPORT" = "0" ] && [ "$CLEAN" = "0" ] \
+	&& ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+	echo "qemu-system-aarch64 not found -- install it: $(linux_install_hint)" >&2
+	exit 1
+fi
+if [ "$OS" != "Darwin" ] && [ "$HEADLESS" = "0" ]; then
+	if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+		echo "display:  no desktop here (DISPLAY, WAYLAND_DISPLAY) -- no window (RENKU_VNC=127.0.0.1:1 gives one over VNC)" >&2
+		HEADLESS=1
+	else
+		displays="$(qemu-system-aarch64 -display help 2>/dev/null || true)"
+		for LINUX_UI in ${RENKU_LINUX_UI:-gtk sdl}; do
+			printf '%s\n' "$displays" | grep -qx "$LINUX_UI" && break
+			LINUX_UI=""
+		done
+		if [ -z "$LINUX_UI" ]; then
+			echo "display:  this QEMU has no GTK or SDL window ($(linux_install_hint)) -- no window" >&2
+			HEADLESS=1
+		fi
+	fi
+fi
+# Linux: half of the host's memory, at most the 8 GB a Mac gets (a Pi 5 may
+# have 4 GB in all)
+if [ "$OS" != "Darwin" ] && [ -z "${RENKU_MEM:-}" ] && [ -r /proc/meminfo ]; then
+	host_mb="$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo)"
+	if [ -n "$host_mb" ] && [ "$host_mb" -lt 16384 ]; then
+		RENKU_MEM=$((host_mb / 2))
+		[ "$RENKU_MEM" -ge 2048 ] || RENKU_MEM=2048
+	fi
+fi
 RENDER_NODE=""
 if [ "$GPU_MODE" = virgl ]; then
 	if [ "$OS" = Darwin ] && [ "$HEADLESS" = 1 ]; then
 		echo "gpu:      virgl needs QEMU's window on a Mac (no OpenGL display without one) -- 2D" >&2
 		GPU_MODE=2d
-	elif [ "$OS" != Darwin ]; then
+	elif [ "$OS" != Darwin ] && [ "$HEADLESS" = 1 ]; then
 		for RENDER_NODE in /dev/dri/renderD*; do [ -r "$RENDER_NODE" ] && [ -w "$RENDER_NODE" ] && break; RENDER_NODE=""; done
 		if [ -z "$RENDER_NODE" ]; then
 			echo "gpu:      virgl headless needs a render node (/dev/dri/renderD*) for egl-headless -- 2D" >&2
@@ -529,7 +612,9 @@ clone_file() {	# $1 = from, $2 = to
 	rm -f "$tmp"
 	case "$OS" in
 		Darwin) cp -c "$1" "$tmp" 2>/dev/null ;;
-		*)      cp --reflink=always "$1" "$tmp" 2>/dev/null ;;
+		# (a reflink where the filesystem has them, Btrfs or XFS; a full,
+		# sparse copy elsewhere -- ext4, a Raspberry Pi's)
+		*)      cp --reflink=auto --sparse=always "$1" "$tmp" 2>/dev/null ;;
 	esac || { rm -f "$tmp"; return 1; }
 	mv -f "$tmp" "$2"
 }
@@ -1020,7 +1105,8 @@ SCROLL_FWD=""
 SCROLL_PORT=""
 # (a RENKU_SCROLL_PORT given is forwarded without a window too: the tests
 # reach the device the way the dylib does, from 10.0.2.2)
-if { [ "$HEADLESS" = "0" ] || [ -n "${RENKU_SCROLL_PORT:-}" ]; } && [ "${RENKU_SCROLL:-1}" = "1" ]; then
+# (on a Mac: nothing else sends the trackpad's amounts)
+if { { [ "$HEADLESS" = "0" ] && [ "$OS" = "Darwin" ]; } || [ -n "${RENKU_SCROLL_PORT:-}" ]; } && [ "${RENKU_SCROLL:-1}" = "1" ]; then
 	SCROLL_PORT="${RENKU_SCROLL_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$SCROLL_PORT" ] && SCROLL_FWD=",hostfwd=tcp:127.0.0.1:$SCROLL_PORT-:2283"
 fi
@@ -1041,6 +1127,20 @@ CLIP_PORT=""
 if [ "$OS" = "Darwin" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
 	CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
 	[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285"
+fi
+# Linux, with a window: tools/linux-clipboard.py instead of the dylib, with
+# wl-clipboard or xclip (see "Linux" above)
+LINUX_CLIP=0
+if [ "$OS" != "Darwin" ] && [ "$HEADLESS" = "0" ] && [ "${RENKU_CLIPBOARD:-1}" = "1" ]; then
+	if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$DIR/tools/linux-clipboard.py" ]; then
+		echo "clipboard: off (needs python3 and tools/linux-clipboard.py)" >&2
+	elif { [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null 2>&1 && command -v wl-copy >/dev/null 2>&1; } \
+		|| { [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; }; then
+		CLIP_PORT="${RENKU_CLIPBOARD_PORT:-$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0)->sockport')}"
+		[ -n "$CLIP_PORT" ] && CLIP_FWD=",hostfwd=tcp:127.0.0.1:$CLIP_PORT-:2285" && LINUX_CLIP=1
+	else
+		echo "clipboard: off -- install wl-clipboard (Wayland) or xclip (X11) to share it with RenkuOS" >&2
+	fi
 fi
 # The camera (arm64-patch 0111; see "Camera" above): QEMU starts the camera
 # helper, or the test pattern, for each connection the guest makes to
@@ -1086,7 +1186,13 @@ fi
 NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$SHARE_PORT-:2280$EXTRA_FWD$SCROLL_FWD$CLIP_FWD$SEAM_FWD,guestfwd=tcp:10.0.2.100:2281-cmd:/bin/cat $RUN_DIR/keys$PRINT_FWD$MAC_FOLDER_FWD$CAMERA_FWD"
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
-if [ "$BRIDGED" = "1" ]; then
+if [ "$BRIDGED" = "1" ] && [ "$OS" != "Darwin" ]; then
+	# QEMU's setuid bridge helper attaches a tap to an existing bridge, as
+	# the user (see "Linux" above): no sudo, so no files of root's either
+	BRIDGE="${RENKU_NET_BRIDGE:-br0}"
+	NET_ARGS+=(-netdev bridge,id=n1,br="$BRIDGE" -device virtio-net-pci,netdev=n1)
+	echo "bridged:  $BRIDGE, through qemu-bridge-helper (needs \"allow $BRIDGE\" in /etc/qemu/bridge.conf)"
+elif [ "$BRIDGED" = "1" ]; then
 	QMP="${RENKU_QMP:-/tmp/renku-arm64-bridged.qmp}"
 	SERIAL="${RENKU_SERIAL:-$DIR/serial-bridged.log}"
 	IFACE="${RENKU_NET_IFACE:-$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')}"
@@ -1132,18 +1238,38 @@ for c in ${QEMU_DIR:+"$QEMU_DIR/share/qemu/edk2-aarch64-code.fd"} \
          /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
          /usr/local/share/qemu/edk2-aarch64-code.fd \
          /usr/share/qemu/edk2-aarch64-code.fd \
-         /usr/share/qemu-efi-aarch64/QEMU_EFI.fd; do
+         /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+         /usr/share/AAVMF/AAVMF_CODE.fd \
+         /usr/share/edk2/aarch64/QEMU_EFI.fd \
+         /usr/share/edk2-armvirt/aarch64/QEMU_EFI.fd \
+         /usr/share/qemu/aavmf-aarch64-code.bin; do
 	[ -z "$FW" ] && [ -f "$c" ] && FW="$c"
 done
+if [ -z "$FW" ] && [ "$OS" != "Darwin" ]; then
+	echo "no aarch64 EFI firmware found -- install it: $(linux_install_hint) (or give its path as RENKU_FIRMWARE)" >&2
+	exit 1
+fi
 [ -n "$FW" ] || { echo "no aarch64 EFI firmware found (brew install qemu; on Linux, apt install qemu-efi-aarch64)" >&2; exit 1; }
 
 ACCEL=tcg; CPU=max
+MACHINE=virt
 if [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] \
    && qemu-system-aarch64 -accel help 2>/dev/null | grep -q hvf; then
 	ACCEL=hvf; CPU=host
 elif [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Linux" ] && [ "$(uname -m)" = "aarch64" ] \
    && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
 	ACCEL=kvm; CPU=host
+	# the host's own interrupt controller: GICv2 on a Pi 5, GICv3 on a
+	# server (one without GICv2 emulation cannot give a guest that)
+	MACHINE="virt,gic-version=${RENKU_GIC:-host}"
+elif [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Linux" ]; then
+	if [ "$(uname -m)" != "aarch64" ]; then
+		echo "accel:    emulation (TCG): this is not an arm64 machine ($(uname -m)) -- several times slower" >&2
+	elif [ ! -e /dev/kvm ]; then
+		echo "accel:    emulation (TCG): no /dev/kvm (KVM off in this kernel or this VM) -- several times slower" >&2
+	else
+		echo "accel:    emulation (TCG): /dev/kvm is not this user's -- sudo usermod -aG kvm $(id -un), then log in again" >&2
+	fi
 fi
 
 MEDIA=()
@@ -1261,6 +1387,28 @@ if [ -z "$RES" ] && command -v system_profiler >/dev/null 2>&1; then
 	RES="$(system_profiler SPDisplaysDataType 2>/dev/null \
 		| awk '/Resolution:/ { print $2 "x" $4; exit }' || true)"
 fi
+# Linux: the primary output's mode (xrandr; XWayland's under Wayland), else
+# the first connected panel's preferred mode, else Full HD
+if [ -z "$RES" ] && [ "$OS" != "Darwin" ]; then
+	if [ -n "${DISPLAY:-}" ] && command -v xrandr >/dev/null 2>&1; then
+		RES="$(xrandr --current 2>/dev/null | awk '
+			/ connected/ { for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+\+/) { split($i, m, "+");
+				if ($3 == "primary") { print m[1]; found = 1; exit } else if (!first) first = m[1] } }
+			END { if (!found && first) print first }' || true)"
+		[ -n "$RES" ] || RES="$(xrandr --current 2>/dev/null | sed -n 's/.*current \([0-9]*\) x \([0-9]*\),.*/\1x\2/p' | head -1)"
+	fi
+	if [ -z "$RES" ]; then
+		for c in /sys/class/drm/card*-*; do
+			[ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+			RES="$(head -1 "$c/modes" 2>/dev/null || true)"
+			[ -n "$RES" ] && break
+		done
+	fi
+	case "$RES" in
+		[0-9]*x[0-9]*) RES="${RES%%[!0-9x]*}" ;;
+		*) RES=1920x1080 ;;
+	esac
+fi
 case "$RES" in
 	[0-9]*x[0-9]*) ;;
 	*) RES=2560x1600 ;;
@@ -1306,6 +1454,18 @@ if [ "$HEADLESS" = "1" ]; then
 			|| "$DIR/tools/qemu-notch/build.sh" >/dev/null 2>&1 || true
 		[ -f "$NOTCH" ] && ENV_ARGS=(env DYLD_INSERT_LIBRARIES="$NOTCH" QEMU_NOTCH_HEADLESS=1)
 	fi
+elif [ "$OS" != "Darwin" ]; then
+	# Linux (see "Linux" above): QEMU's own window, scaled to fit; the guest
+	# follows its size. Its close button is off: QEMU would quit at once,
+	# the guest's writes unflushed (AGENTS.md).
+	LINUX_DISPLAY="$LINUX_UI,window-close=off"
+	[ "$LINUX_UI" = gtk ] && LINUX_DISPLAY="$LINUX_DISPLAY,zoom-to-fit=on,grab-on-hover=off"
+	[ "$FULLSCREEN" = "1" ] && LINUX_DISPLAY="$LINUX_DISPLAY,full-screen=on"
+	[ "$GPU_MODE" = virgl ] && LINUX_DISPLAY="$LINUX_DISPLAY,gl=on"
+	DISPLAY_ARGS=(-display "$LINUX_DISPLAY" "${GPU[@]}" "${SERIAL_ARGS[@]}")
+	[ -n "${RENKU_VNC:-}" ] && DISPLAY_ARGS+=(-vnc "$RENKU_VNC")
+	echo "window:   QEMU's $LINUX_UI window$([ "$FULLSCREEN" = 1 ] && echo ", full screen (Ctrl-Alt-F leaves it; --window starts in a window)"); its close button is off -- shut RenkuOS down from its Deskbar, or Ctrl-C here"
+	echo "mac only: the notch's full screen, seamless, drag and drop and smooth scrolling need the Mac's dylib -- off here"
 else
 	# zoom-interpolation: the guest is scaled into the window's backing store
 	# (2940x1912 on a 2560x1664 panel set to "looks like 1470x956"), and
@@ -1410,11 +1570,26 @@ echo "serial:   $SERIAL"
 echo "qmp:      $QMP"
 echo "screen:   $RES"
 [ -z "$QEMU_DIR" ] || echo "qemu:     $QEMU_DIR ($(qemu-system-aarch64 --version 2>/dev/null | head -1))"
-[ "$GPU_MODE" = 2d ] || echo "gpu:      virgl ($([ "$OS" = Darwin ] && echo "cocoa, gl=$GPU_GL" || echo "egl-headless, $RENDER_NODE"))"
+[ "$GPU_MODE" = 2d ] || echo "gpu:      virgl ($([ "$OS" = Darwin ] && echo "cocoa, gl=$GPU_GL" || { [ "$HEADLESS" = 0 ] && echo "$LINUX_UI, gl=on"; } || echo "egl-headless, $RENDER_NODE"))"
 [ -z "$MAC_FOLDER" ] || echo "folder:   $MAC_FOLDER, /Mac in RenkuOS"
 
 AUDIO="${RENKU_AUDIO:-coreaudio}"
 [ "$OS" = "Darwin" ] || AUDIO="${RENKU_AUDIO:-none}"
+# Linux with a window: the desktop's sound server, as QEMU has it
+if [ "$OS" != "Darwin" ] && [ -z "${RENKU_AUDIO:-}" ] && [ "$HEADLESS" = "0" ]; then
+	audiodevs="$(qemu-system-aarch64 -audiodev help 2>/dev/null || true)"
+	for a in pipewire pa alsa; do
+		if printf '%s\n' "$audiodevs" | grep -qx "$a"; then
+			case "$a" in
+				pipewire) [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pipewire-0" ] || continue ;;
+				pa) [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ] || continue ;;
+			esac
+			AUDIO="$a"
+			break
+		fi
+	done
+	echo "audio:    $AUDIO"
+fi
 
 QEMU_BIN="$(command -v qemu-system-aarch64)"
 [ -n "$QEMU_BIN" ] || { echo "qemu-system-aarch64 not found in PATH" >&2; exit 1; }
@@ -1460,7 +1635,7 @@ esac
 qemu_args_for() {
 	# $1 = vCPU count for this attempt
 	printf '%s\n' \
-		-M virt -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m "${RENKU_MEM:-8192}" \
+		-M "$MACHINE" -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m "${RENKU_MEM:-8192}" \
 		-bios "$FW" -boot menu=on,splash-time="${RENKU_FW_WAIT:-0}" \
 		-device qemu-xhci,id=usb
 	printf '%s\n' "${MEDIA[@]}"
@@ -2090,7 +2265,7 @@ cleanup() {
 	# that already ended -- would turn the exit status into 1)
 	# (a download under way ends with it; the next run goes on with it)
 	[ -n "${UPDATE_LOOP_PID:-}" ] && pkill -P "$UPDATE_LOOP_PID" 2>/dev/null || true
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${PRESSURE_LOOP_PID:-}" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${PRESSURE_LOOP_PID:-}" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}" "${LINUX_CLIP_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
@@ -2474,6 +2649,8 @@ notify_mac() {	# $1 = title, $2 = text
 		osascript -e 'on run argv' \
 			-e 'display notification (item 2 of argv) with title (item 1 of argv)' \
 			-e 'end run' "$1" "$2" >/dev/null 2>&1 || true
+	elif command -v notify-send >/dev/null 2>&1; then
+		notify-send "$1" "$2" >/dev/null 2>&1 || true
 	fi
 }
 check_update() {
@@ -2655,6 +2832,14 @@ fi
 
 wake_loop "$QEMU_PID" &
 WAKE_LOOP_PID=$!
+
+# Linux: the clipboard's host end (see "Linux" above); it ends with this script
+LINUX_CLIP_PID=""
+if [ "$LINUX_CLIP" = "1" ]; then
+	python3 -I "$DIR/tools/linux-clipboard.py" "$CLIP_PORT" "$$" </dev/null &
+	LINUX_CLIP_PID=$!
+	echo "clipboard: shared with this desktop ($([ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null 2>&1 && echo wl-clipboard || echo xclip))"
+fi
 
 PRESSURE_LOOP_PID=""
 if [ "${RENKU_BALLOON:-1}" = "1" ] && [ "${RENKU_MEMORY_RETURN:-1}" = "1" ]; then
