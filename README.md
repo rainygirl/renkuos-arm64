@@ -102,8 +102,12 @@ the command for this distribution, and nothing runs with sudo. Data lives in
 - **`--restore`'s clean copies** are reflinks on Btrfs or XFS, and full copies
   on ext4 (a Pi's), as large as the overlay.
 - **`--bridged`** attaches a second NIC to the bridge `RENKU_NET_BRIDGE`
-  (`br0`) through QEMU's bridge helper -- allow it in `/etc/qemu/bridge.conf`
-  -- with no sudo.
+  (`br0`) through QEMU's bridge helper, with no sudo once two things are
+  set up: the bridge allowed in `/etc/qemu/bridge.conf` (`allow br0`), and
+  the helper allowed to make network devices -- Debian and Ubuntu ship it
+  without, so once: `sudo setcap cap_net_admin+ep
+  /usr/lib/qemu/qemu-bridge-helper`. The launcher checks the bridge, the
+  helper and `bridge.conf` before QEMU starts, and says which one is missing.
 - `~/RenkuOS` is `/Mac` in RenkuOS, printing goes to the host's CUPS, and
   notifications use `notify-send`, as on a Mac. What needs the Mac's
   dylib -- full screen over the notch, [seamless](#seamless), [dropping
@@ -112,12 +116,28 @@ the command for this distribution, and nothing runs with sudo. Data lives in
   the camera -- is off on Linux, with a line saying so.
 
 CI boots the live ISO this way on GitHub's `ubuntu-24.04-arm` runner --
-under TCG, as those runners have no `/dev/kvm`, so the KVM path itself
-(`gic-version=host`) is not run by CI: headless (`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), and in QEMU's
+under TCG, as those runners have no `/dev/kvm`: headless (`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), and in QEMU's
 GTK window on Xvfb (`tests/linux-window-e2e.sh`: the window, the screen's
 size, the clipboard through xclip, a clean copy on ext4 and `--restore`),
-and fetches the latest release with `qemu-renkuos.sh --fetch-only`. A real
-Raspberry Pi 5 or KVM host has not been tried by the tests.
+and fetches the latest release with `qemu-renkuos.sh --fetch-only`.
+
+KVM itself runs on a Mac instead, with `tests/kvm-lima.sh some-live.iso`
+(an M3 or later, macOS 15 or later, and Lima's `limactl`): an Ubuntu 24.04
+VM of its own with nested virtualization, so with a `/dev/kvm`, QEMU 8.2
+from apt, and in it `tests/boot-smoke.sh` and `tests/desktop-e2e.sh` (all
+of it) under KVM -- `-accel kvm -cpu host -M virt,gic-version=host`, which
+was GICv3 there -- and `--bridged` on a bridge of the VM's own (a dummy
+port, dnsmasq on it): the launcher naming the `setcap` above while Ubuntu's
+helper had no capability, then the guest's second NIC taking a lease
+there and its sshd answering on it, all as the user. That is KVM nested in
+Apple's hypervisor, where every exit costs far more than on hardware: it
+shows the launcher's KVM path works, not how fast it is (the boot took
+about as long as under TCG in the same VM, 22 s to the Deskbar; the
+guest's disk writes ran at 2-12 MB/s against 240 MB/s under TCG on CI's
+runner, and in one of three runs desktop-e2e lost its SSH connection
+during a 300 MB write for it; idle, QEMU used a tenth of a core). Not tried yet: real hardware -- a
+Raspberry Pi 5 (GICv2), an arm64 server -- and `--bridged` onto a real
+LAN.
 
 ## Current ISO
 
@@ -734,6 +754,11 @@ E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh 
     # on Linux arm64, in QEMU's GTK window: KVM with the host's GIC, the
     # screen's size from xrandr, the clipboard through xclip, a clean copy
     # after SIGTERM and --restore booting it
+tests/kvm-lima.sh some-live.iso
+    # on a Mac (M3 or later) with limactl: an Ubuntu VM with nested
+    # virtualization, and in it boot-smoke and desktop-e2e under KVM (-cpu
+    # host, gic-version=host) and --bridged through qemu-bridge-helper;
+    # KVM_TCG=1 times a TCG boot next to it; the VM is deleted at the end
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # after a build: a C++ program the cross-compiler links as R SMB and
     # tools/fetch-devel-sdk.sh users do; fails if it has an unwinder of its own;

@@ -418,7 +418,8 @@
 # shutting down to the power button alone.
 #
 # Linux (an arm64 host: a Raspberry Pi 5, an Ampere or Graviton machine;
-# tests/linux-window-e2e.sh, and CI's boot-smoke):
+# tests/linux-window-e2e.sh, and CI's boot-smoke; KVM itself through
+# tests/kvm-lima.sh, nested in a Mac's Lima VM):
 #   KVM when /dev/kvm is usable (-cpu host, gic-version=host: GICv2 on a
 #   Pi 5's GIC-400, GICv3 on a server), else TCG, and it says why. QEMU's
 #   GTK window (SDL when QEMU has no GTK), full screen unless --window
@@ -436,7 +437,10 @@
 #   pictures. --restore's clean copies are reflinks where the filesystem
 #   has them (Btrfs, XFS), full copies elsewhere (ext4). --bridged uses
 #   QEMU's bridge helper on RENKU_NET_BRIDGE (br0; allowed in
-#   /etc/qemu/bridge.conf), no sudo. What needs the Mac's dylib -- the
+#   /etc/qemu/bridge.conf), no sudo -- the helper setuid or with
+#   cap_net_admin (Debian and Ubuntu ship it with neither: sudo setcap
+#   cap_net_admin+ep once), all three checked before QEMU starts, as QEMU
+#   itself says only "bridge helper failed". What needs the Mac's dylib -- the
 #   notch's full screen, seamless, dropping files on the window,
 #   smooth scrolling, the Mac's share mount and camera -- is off, with a
 #   line saying so; ~/RenkuOS is still /Mac in RenkuOS.
@@ -1211,10 +1215,45 @@ NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:12
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ] && [ "$OS" != "Darwin" ]; then
-	# QEMU's setuid bridge helper attaches a tap to an existing bridge, as
-	# the user (see "Linux" above): no sudo, so no files of root's either
+	# QEMU's bridge helper (setuid, or with cap_net_admin) attaches a tap to
+	# an existing bridge, as the user (see "Linux" above): no sudo, so no
+	# files of root's either
 	BRIDGE="${RENKU_NET_BRIDGE:-br0}"
-	NET_ARGS+=(-netdev bridge,id=n1,br="$BRIDGE" -device virtio-net-pci,netdev=n1)
+	# what QEMU would only say as "bridge helper failed", said here
+	if [ ! -d "/sys/class/net/$BRIDGE/bridge" ]; then
+		echo "--bridged: there is no bridge $BRIDGE on this machine -- make one with your network's port in it (NetworkManager: nmcli connection add type bridge ifname $BRIDGE ...), or name yours with RENKU_NET_BRIDGE" >&2
+		exit 1
+	fi
+	HELPER="${RENKU_BRIDGE_HELPER:-}"
+	if [ -z "$HELPER" ]; then
+		for HELPER in ${QEMU_DIR:+"$QEMU_DIR/libexec/qemu-bridge-helper"} \
+				/usr/lib/qemu/qemu-bridge-helper /usr/libexec/qemu-bridge-helper \
+				/usr/lib/qemu-bridge-helper /usr/local/libexec/qemu-bridge-helper; do
+			[ -x "$HELPER" ] && break
+			HELPER=""
+		done
+	fi
+	if [ -z "$HELPER" ]; then
+		echo "--bridged: QEMU's qemu-bridge-helper is not here -- it comes with QEMU (Debian/Ubuntu: qemu-system-common)" >&2
+		exit 1
+	fi
+	# Debian and Ubuntu ship it without setuid or a capability: it cannot
+	# make the tap device then ("failed to create tun device")
+	if [ "$(id -u)" != 0 ] && [ ! -u "$HELPER" ] \
+			&& ! { PATH="$PATH:/usr/sbin:/sbin" getcap "$HELPER" 2>/dev/null | grep -q cap_net_admin; }; then
+		echo "--bridged: $HELPER may not make network devices -- allow it once: sudo setcap cap_net_admin+ep $HELPER" >&2
+		exit 1
+	fi
+	if [ -r /etc/qemu/bridge.conf ]; then
+		grep -Eq "^[[:space:]]*(include|allow[[:space:]]+($BRIDGE|all)[[:space:]]*$)" /etc/qemu/bridge.conf || {
+			echo "--bridged: /etc/qemu/bridge.conf does not allow $BRIDGE -- add the line: allow $BRIDGE" >&2
+			exit 1
+		}
+	elif [ ! -e /etc/qemu/bridge.conf ]; then
+		echo "--bridged: no /etc/qemu/bridge.conf -- make it, with the line: allow $BRIDGE" >&2
+		exit 1
+	fi
+	NET_ARGS+=(-netdev bridge,id=n1,br="$BRIDGE",helper="$HELPER" -device virtio-net-pci,netdev=n1)
 	echo "bridged:  $BRIDGE, through qemu-bridge-helper (needs \"allow $BRIDGE\" in /etc/qemu/bridge.conf)"
 elif [ "$BRIDGED" = "1" ]; then
 	QMP="${RENKU_QMP:-/tmp/renku-arm64-bridged.qmp}"

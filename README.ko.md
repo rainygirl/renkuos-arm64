@@ -101,8 +101,12 @@ Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: �
 - **`--restore`의 깨끗한 사본**은 Btrfs나 XFS에서는 reflink, ext4(Pi의
   파일 시스템)에서는 overlay 크기만 한 전체 복사본입니다.
 - **`--bridged`**는 QEMU의 bridge helper로 `RENKU_NET_BRIDGE`(`br0`)
-  브리지에 두 번째 NIC를 붙입니다 -- `/etc/qemu/bridge.conf`에 허용해 두면
-  sudo가 필요 없습니다.
+  브리지에 두 번째 NIC를 붙입니다. 두 가지를 한 번 해 두면 sudo가 필요
+  없습니다: `/etc/qemu/bridge.conf`에 브리지를 허용하고(`allow br0`),
+  helper가 네트워크 장치를 만들 수 있게 하는 것 -- Debian과 Ubuntu는 그 권한
+  없이 배포하므로 한 번 `sudo setcap cap_net_admin+ep
+  /usr/lib/qemu/qemu-bridge-helper`. 런처가 QEMU를 띄우기 전에 브리지,
+  helper, `bridge.conf`를 확인하고 무엇이 빠졌는지 알려 줍니다.
 - `~/RenkuOS`가 RenkuOS의 `/Mac`이 되고, 인쇄는 호스트의 CUPS로, 알림은
   `notify-send`로 가는 것은 맥과 같습니다. 맥의 dylib이 필요한 기능 -- 노치까지
   덮는 전체 화면, [심리스](#심리스), [파일 끌어다 놓기](#파일-끌어다-놓기),
@@ -110,12 +114,26 @@ Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: �
   마운트, 카메라 -- 는 Linux에서는 꺼지고, 꺼졌다고 한 줄로 알려 줍니다.
 
 CI는 GitHub의 `ubuntu-24.04-arm` 러너에서 이렇게 live ISO를 띄웁니다 --
-그 러너에는 `/dev/kvm`이 없어 TCG로 돌기 때문에 KVM 경로(`gic-version=host`)
-자체는 CI가 돌려 보지 못합니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
+그 러너에는 `/dev/kvm`이 없어 TCG로 돕니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
 Xvfb 위 QEMU의 GTK 창으로(`tests/linux-window-e2e.sh`: 창, 화면 크기, xclip을
 통한 클립보드, ext4에서의 깨끗한 사본과 `--restore`). `qemu-renkuos.sh
---fetch-only`로 최신 릴리스도 받아 봅니다. 실제 Raspberry Pi 5나 KVM 호스트에서는
-아직 테스트하지 않았습니다.
+--fetch-only`로 최신 릴리스도 받아 봅니다.
+
+KVM 자체는 대신 맥에서 `tests/kvm-lima.sh some-live.iso`로 돌립니다(M3 이상,
+macOS 15 이상, Lima의 `limactl`): 중첩 가상화를 켠 전용 Ubuntu 24.04 VM이라
+`/dev/kvm`이 있고, apt의 QEMU 8.2로 그 안에서 `tests/boot-smoke.sh`와
+`tests/desktop-e2e.sh`(전부)를 KVM으로 -- `-accel kvm -cpu host -M
+virt,gic-version=host`, 거기서는 GICv3 -- 돌리고, VM 자체의 브리지(dummy
+포트에 dnsmasq)로 `--bridged`도 돌립니다: Ubuntu의 helper에 권한이 없을 때
+런처가 위의 `setcap`을 알려 주고, 그 뒤에는 게스트의 두 번째 NIC가 그
+브리지에서 주소를 받아 sshd가 그 주소로 응답합니다. 모두 일반 사용자로.
+이것은 Apple 하이퍼바이저 안에 중첩된 KVM이라 exit 하나하나가 실제 하드웨어보다
+훨씬 비쌉니다: 런처의 KVM 경로가 동작한다는 것은 보여 주지만 속도는 말해 주지
+않습니다(같은 VM에서 TCG와 부팅 시간이 비슷해 Deskbar까지 22초 정도였고,
+게스트의 디스크 쓰기는 CI 러너의 TCG에서 240 MB/s인 것이 2-12 MB/s였으며,
+세 번 중 한 번은 그 때문에 desktop-e2e가 300 MB를 쓰는 동안 SSH 연결을
+잃었습니다. 유휴 상태의 QEMU는 코어 0.1개 정도를 썼습니다). 아직 해 보지 않은 것: 실제 하드웨어 --
+Raspberry Pi 5(GICv2), arm64 서버 -- 와 실제 LAN으로의 `--bridged`.
 
 ## 현재 ISO
 
@@ -674,6 +692,10 @@ E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh 
     # Linux arm64에서 QEMU의 GTK 창으로: 호스트 GIC를 쓰는 KVM, xrandr로 읽은
     # 화면 크기, xclip을 통한 클립보드, SIGTERM 뒤의 깨끗한 사본과 그것으로
     # 부팅하는 --restore
+tests/kvm-lima.sh some-live.iso
+    # 맥(M3 이상)에서 limactl로: 중첩 가상화를 켠 Ubuntu VM 안에서 boot-smoke와
+    # desktop-e2e를 KVM으로(-cpu host, gic-version=host), qemu-bridge-helper로
+    # --bridged까지; KVM_TCG=1이면 TCG 부팅 시간도 재고, 끝나면 VM을 지웁니다
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # 빌드한 뒤: R SMB나 tools/fetch-devel-sdk.sh를 쓰는 빌드처럼 크로스 컴파일러로
     # 링크한 C++ 프로그램; 자기만의 unwinder가 들어 있으면 실패;
