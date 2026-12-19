@@ -18,6 +18,7 @@
 #     front window's menus, and an item chosen there is chosen in RenkuOS
 #     (0080); files dragged out of one are fetched for the Finder (0081);
 #     a window another covers in RenkuOS shows its own pixels there (0095);
+#     after the restart renku_grow_boot asks for, the Welcome window (0118);
 #     with two displays RenkuOS's screen spans both; leaving
 #     seamless puts QEMU's window back;
 #   - full screen with a second display (0112): RenkuOS's screen spans both,
@@ -799,6 +800,17 @@ guest '(sleep 1; shutdown -r) </dev/null >/dev/null 2>&1 &' || true
 if wait_for 120 seam_gone; then
 	if wait_for 900 seam_back && wait_for 300 desktop_up; then
 		pass "after a restart RenkuOS's windows are the Mac's again ($(seam_count) of them)"
+		# the first desktop after renku_grow_boot's restart is the one the
+		# Welcome window waited for (0118): there, and then closed, not one
+		# of the windows the checks below pick
+		if guest 'test -x /system/apps/Welcome' 2>/dev/null; then
+			if wait_for 120 welcome_shown; then
+				pass "the Welcome window came up after the first restart"
+			else
+				fail "no Welcome window after the first restart"
+			fi
+			close_welcome 30 || true
+		fi
 		# the windows are new ones after a restart, with new tokens: the home
 		# folder's is found again by its title
 		if [ -n "${home_title0:-}" ]; then
