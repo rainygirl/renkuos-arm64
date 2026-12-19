@@ -753,6 +753,17 @@ Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 
 그 사본을 씁니다. 매일 도는 워크플로(`.github/workflows/deps.yml`,
 `tools/build-deps.py`)는 원본도 사본도 없는 패키지가 생기면 실패합니다.
 
+빌드는 `arm64-patch/patches`를 고정된 RenkuOS/Source 커밋 하나에 적용하는데,
+업스트림은 계속 나아가며 그중 일부를 스스로 갖추게 됩니다. 매일 도는 Patches
+upstream 워크플로(`.github/workflows/patches-upstream.yml`,
+`tools/patch-upstream.py`)는 패치를 순서대로 업스트림의 현재 main에 적용해
+보고, main에 이미 다 들어 있는 패치(거꾸로 적용되거나 hunk마다 그런 것), 일부만
+들어 있는 패치, 더는 적용되지 않는 패치, 그리고 `arm64-patch/upstream-prs.tsv`에
+적힌 PR마다의 상태를 실행 요약에 보고합니다. 실패하는 것은 지금 할 일이 있을
+때뿐입니다: 패치 전체가 업스트림에 들어갔거나 목록의 PR이 병합됐을 때(그 패치를
+폐기). main과 충돌하는 패치는 고정 커밋을 옮길 때에만 문제라서 실패로 치지
+않습니다. 같은 확인을 여기서는 `tools/patch-upstream.py [--ref <ref>]`로 돌립니다.
+
 이 포트의 자체 패키지(R AppMarket, 이미지 트랜슬레이터, 한국어 입력기, R
 Chromium)는 RENKU Apps에 배포되어 있습니다. 고정한 버전이 아직 배포 중이면
 RENKU Apps가 배포하는 바로 그 파일을, 서명된 `SHA256SUMS`로 확인해서 이미지에
