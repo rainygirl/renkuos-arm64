@@ -66,7 +66,8 @@
 #   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
 #     has nothing more to do (and took its setting away);
 #   - the Welcome window comes up, once, in the Mac's language (welcome.ppm),
-#     and closes (0118); and on the boot after that it does not.
+#     and closes (0118); and on the boot after that it does not, but opens
+#     when asked, in Korean too (welcome-ko.ppm).
 # And a last one: the power button pressed right after the ssh login (under
 # TCG before the desktop is up, the login's scripts running) powers the
 # guest off (0109).
@@ -1582,6 +1583,24 @@ if [ "$WELCOME_TESTED" = 1 ]; then
 	if [ "$WELCOME_SEEN" = 1 ] && start_guest; then
 		if ssh_login "$SSH_TIMEOUT" "ssh on the boot after Welcome"; then
 			check_welcome "boot $BOOT"
+			# opened again, as from Deskbar's Applications -- in Korean
+			# (welcome-ko.ppm)
+			guest '(RENKU_WELCOME_LANG=ko /system/apps/Welcome >/dev/null 2>&1 &)' || true
+			welcome_up() { [ "$(welcome_count)" = 1 ]; }
+			if wait_for 60 welcome_up; then
+				sleep 3
+				title="$(guest 'hey application/x-vnd.Renku-Welcome get Title of Window 0' 2>/dev/null \
+					| sed -n 's/.*"result" (B_STRING_TYPE) : "\(.*\)"$/\1/p')"
+				if [ "$title" = "처음 쓰는 분께" ]; then
+					pass "Welcome opens again when asked, in Korean (\"$title\")"
+				else
+					fail "Welcome opened again, titled \"$title\""
+				fi
+				screenshot welcome-ko >/dev/null || true
+				guest 'hey application/x-vnd.Renku-Welcome quit' >/dev/null 2>&1 || true
+			else
+				fail "Welcome did not open again when asked"
+			fi
 		else
 			fail "ssh: no login on the boot after Welcome"
 		fi

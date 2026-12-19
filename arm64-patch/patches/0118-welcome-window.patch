@@ -109,10 +109,10 @@ index 00000000..db812471
 +;
 diff --git a/src/apps/welcome/Welcome.cpp b/src/apps/welcome/Welcome.cpp
 new file mode 100644
-index 00000000..0638c72e
+index 00000000..45e10751
 --- /dev/null
 +++ b/src/apps/welcome/Welcome.cpp
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,700 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -141,6 +141,7 @@ index 00000000..0638c72e
 +#include <Bitmap.h>
 +#include <Button.h>
 +#include <Directory.h>
++#include <Entry.h>
 +#include <File.h>
 +#include <FindDirectory.h>
 +#include <Font.h>
@@ -153,7 +154,6 @@ index 00000000..0638c72e
 +#include <Screen.h>
 +#include <String.h>
 +#include <StringView.h>
-+#include <TextView.h>
 +#include <Window.h>
 +
 +#include <StripeView.h>
@@ -166,6 +166,8 @@ index 00000000..0638c72e
 +#include <string.h>
 +#include <sys/stat.h>
 +
++#include <vector>
++
 +
 +static const char* kSignature = "application/x-vnd.Renku-Welcome";
 +static const char* kDeskbarSignature = "application/x-vnd.Be-TSKB";
@@ -174,7 +176,6 @@ index 00000000..0638c72e
 +static const uint32 kMsgOpenAppMarket = 'oapm';
 +static const uint32 kMsgWait = 'wait';
 +static const uint32 kMsgLook = 'look';
-+static const uint32 kMsgRebuild = 'rbld';
 +
 +enum Language { kEnglish = 0, kKorean, kLanguageCount };
 +enum Host { kMac = 0, kLinux };
@@ -360,6 +361,28 @@ index 00000000..0638c72e
 +}
 +
 +
++/*!	R AppMarket (0020): its package gives its file no signature, so it is
++	looked for where it is installed, then by its signature.
++*/
++static bool
++find_app_market(entry_ref& ref)
++{
++	const directory_which folders[] = {
++		B_SYSTEM_APPS_DIRECTORY, B_USER_APPS_DIRECTORY
++	};
++	for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
++		BPath path;
++		if (find_directory(folders[i], &path) != B_OK
++			|| path.Append("R AppMarket") != B_OK)
++			continue;
++		BEntry entry(path.Path());
++		if (entry.Exists() && entry.GetRef(&ref) == B_OK)
++			return true;
++	}
++	return be_roster->FindApp(kAppMarketSignature, &ref) == B_OK;
++}
++
++
 +static bool
 +get_flag_path(BPath& path)
 +{
@@ -393,38 +416,118 @@ index 00000000..0638c72e
 +}
 +
 +
-+/*!	The body; recoloured with the rest (B_COLORS_UPDATED, dark mode) by
-+	building it again.
++/*!	The body: paragraphs, each bold or not, wrapped here at a width of
++	its own and drawn line by line -- its size is known before it is
++	laid out, which a BTextView's is not (it wrapped at whatever width it
++	had then, and the window came out too short). Its colours are the
++	panel's, so they follow dark mode by themselves.
 +*/
-+class BodyView : public BTextView {
++class BodyView : public BView {
 +public:
 +	BodyView()
 +		:
-+		BTextView("body")
++		BView("body", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
++		fWidth(100),
++		fHeight(100)
 +	{
-+		MakeEditable(false);
-+		MakeSelectable(false);
-+		SetStylable(true);
-+		SetWordWrap(true);
-+		// (the text where _Build() measured it: no insets)
-+		SetInsets(0, 0, 0, 0);
 +		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 +		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
++		SetHighUIColor(B_PANEL_TEXT_COLOR);
 +	}
 +
-+	virtual void MessageReceived(BMessage* message)
++	void MakeEmpty()
 +	{
-+		BTextView::MessageReceived(message);
-+		if (message->what == B_COLORS_UPDATED && Window() != NULL)
-+			Window()->PostMessage(kMsgRebuild);
++		fParagraphs.clear();
 +	}
 +
-+	// the size _Build() gives it, not one the layout works out from the
-+	// width: that left the buttons below the window's bottom
-+	virtual bool HasHeightForWidth()
++	void AddParagraph(const char* text, bool bold, bool spaceBefore)
 +	{
-+		return false;
++		Paragraph paragraph = { BString(text), bold, spaceBefore };
++		fParagraphs.push_back(paragraph);
 +	}
++
++	//!	Wraps the paragraphs at \a width; the view's size follows.
++	void Wrap(float width)
++	{
++		fWidth = width;
++		fLines.clear();
++		float y = 0;
++		for (size_t p = 0; p < fParagraphs.size(); p++) {
++			const Paragraph& paragraph = fParagraphs[p];
++			BFont font(be_plain_font);
++			if (paragraph.bold)
++				font.SetFace(B_BOLD_FACE);
++			font_height fh;
++			font.GetHeight(&fh);
++			float lineHeight = ceilf(fh.ascent + fh.descent + fh.leading);
++			if (paragraph.spaceBefore)
++				y += ceilf(lineHeight * 0.6f);
++
++			// word by word (spaces separate Korean words too); a word
++			// wider than the line has a line of its own
++			BString line;
++			const char* text = paragraph.text.String();
++			while (*text != '\0') {
++				const char* space = strchr(text, ' ');
++				int32 length = space != NULL ? space - text : strlen(text);
++				BString word(text, length);
++				BString longer(line);
++				if (!longer.IsEmpty())
++					longer << " ";
++				longer << word;
++				if (!line.IsEmpty() && font.StringWidth(longer.String()) > width) {
++					_AddLine(line, paragraph.bold, y + ceilf(fh.ascent));
++					y += lineHeight;
++					line = word;
++				} else
++					line = longer;
++				text += length;
++				while (*text == ' ')
++					text++;
++			}
++			_AddLine(line, paragraph.bold, y + ceilf(fh.ascent));
++			y += lineHeight;
++		}
++		fHeight = ceilf(y);
++		SetExplicitMinSize(BSize(fWidth, fHeight));
++		SetExplicitMaxSize(BSize(fWidth, fHeight));
++		SetExplicitPreferredSize(BSize(fWidth, fHeight));
++		Invalidate();
++	}
++
++	virtual void Draw(BRect)
++	{
++		BFont plain(be_plain_font);
++		BFont bold(be_plain_font);
++		bold.SetFace(B_BOLD_FACE);
++		for (size_t i = 0; i < fLines.size(); i++) {
++			SetFont(fLines[i].bold ? &bold : &plain);
++			DrawString(fLines[i].text.String(), BPoint(0, fLines[i].baseline));
++		}
++	}
++
++private:
++	struct Paragraph {
++		BString	text;
++		bool	bold;
++		bool	spaceBefore;
++	};
++	struct Line {
++		BString	text;
++		bool	bold;
++		float	baseline;
++	};
++
++	void _AddLine(const BString& text, bool bold, float baseline)
++	{
++		Line line = { text, bold, baseline };
++		fLines.push_back(line);
++	}
++
++	std::vector<Paragraph>	fParagraphs;
++	std::vector<Line>		fLines;
++	float					fWidth;
++	float					fHeight;
 +};
 +
 +
@@ -475,8 +578,7 @@ index 00000000..0638c72e
 +	fBody = new BodyView();
 +	fAppMarket = new BButton("appmarket", "", new BMessage(kMsgOpenAppMarket));
 +	entry_ref appMarket;
-+	fAppMarket->SetEnabled(be_roster->FindApp(kAppMarketSignature,
-+		&appMarket) == B_OK);
++	fAppMarket->SetEnabled(find_app_market(appMarket));
 +	fClose = new BButton("close", "", new BMessage(B_QUIT_REQUESTED));
 +	fClose->MakeDefault(true);
 +
@@ -524,8 +626,12 @@ index 00000000..0638c72e
 +{
 +	switch (message->what) {
 +		case kMsgOpenAppMarket:
-+			be_roster->Launch(kAppMarketSignature);
++		{
++			entry_ref ref;
++			if (find_app_market(ref))
++				be_roster->Launch(&ref);
 +			break;
++		}
 +
 +		case kMsgLook:
 +		{
@@ -546,10 +652,6 @@ index 00000000..0638c72e
 +			}
 +			break;
 +		}
-+
-+		case kMsgRebuild:
-+			_Build();
-+			break;
 +
 +		default:
 +			BWindow::MessageReceived(message);
@@ -593,44 +695,23 @@ index 00000000..0638c72e
 +	ADD(kShutdownHead, onLinux ? kShutdownLinux : kShutdownMac);
 +	#undef ADD
 +
-+	BString text;
-+	text.SetToFormat(kStrings[kIntro][l], kThisComputer[onLinux ? 1 : 0][l]);
-+	text << "\n";
-+	int32 bold[6][2];
++	BString intro;
++	intro.SetToFormat(kStrings[kIntro][l], kThisComputer[onLinux ? 1 : 0][l]);
++	fBody->MakeEmpty();
++	fBody->AddParagraph(intro.String(), false, false);
 +	for (int i = 0; i < count; i++) {
-+		text << "\n";
-+		bold[i][0] = text.Length();
-+		text << kStrings[items[i][0]][l];
-+		bold[i][1] = text.Length();
-+		text << "\n" << kStrings[items[i][1]][l] << "\n";
++		fBody->AddParagraph(kStrings[items[i][0]][l], true, true);
++		fBody->AddParagraph(kStrings[items[i][1]][l], false, false);
 +	}
-+	text << "\n" << kStrings[kAgain][l];
++	fBody->AddParagraph(kStrings[kAgain][l], false, true);
 +
-+	rgb_color color = ui_color(B_PANEL_TEXT_COLOR);
-+	BFont plain(be_plain_font);
-+	BFont boldFont(be_plain_font);
-+	boldFont.SetFace(B_BOLD_FACE);
-+	fBody->SetText(text.String());
-+	fBody->SetFontAndColor(0, text.Length(), &plain, B_FONT_ALL, &color);
-+	for (int i = 0; i < count; i++) {
-+		fBody->SetFontAndColor(bold[i][0], bold[i][1], &boldFont, B_FONT_ALL,
-+			&color);
-+	}
++	// some 38 em wide, as tall as the text is then
++	fBody->Wrap(ceilf(be_plain_font->Size() * 38));
 +
-+	// as wide as some 38 em, as tall as the text is then
-+	float width = ceilf(plain.Size() * 38);
-+	fBody->SetTextRect(BRect(0, 0, width, 1000000));
-+	// (and half a line more, should a font round otherwise than measured)
-+	float height = ceilf(fBody->TextHeight(0, fBody->CountLines() - 1)
-+		+ plain.Size() / 2);
-+	fBody->SetExplicitMinSize(BSize(width, height));
-+	fBody->SetExplicitMaxSize(BSize(width, height));
-+	fBody->SetExplicitPreferredSize(BSize(width, height));
 +	// the window as large as its contents, again when the text changed
 +	InvalidateLayout(true);
 +	BSize size = GetLayout()->PreferredSize();
 +	ResizeTo(size.width, size.height);
-+	fBody->SetTextRect(BRect(0, 0, width, height));
 +}
 +
 +
