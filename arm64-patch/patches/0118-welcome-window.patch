@@ -106,10 +106,10 @@ index 00000000..db812471
 +;
 diff --git a/src/apps/welcome/Welcome.cpp b/src/apps/welcome/Welcome.cpp
 new file mode 100644
-index 00000000..3cd01bcf
+index 00000000..0824ad96
 --- /dev/null
 +++ b/src/apps/welcome/Welcome.cpp
-@@ -0,0 +1,566 @@
+@@ -0,0 +1,570 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -377,6 +377,8 @@ index 00000000..3cd01bcf
 +		MakeSelectable(false);
 +		SetStylable(true);
 +		SetWordWrap(true);
++		// (the text where _Build() measured it: no insets)
++		SetInsets(0, 0, 0, 0);
 +		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 +		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
 +	}
@@ -582,7 +584,9 @@ index 00000000..3cd01bcf
 +	// as wide as some 38 em, as tall as the text is then
 +	float width = ceilf(plain.Size() * 38);
 +	fBody->SetTextRect(BRect(0, 0, width, 1000000));
-+	float height = ceilf(fBody->TextHeight(0, fBody->CountLines() - 1));
++	// (and half a line more, should a font round otherwise than measured)
++	float height = ceilf(fBody->TextHeight(0, fBody->CountLines() - 1)
++		+ plain.Size() / 2);
 +	fBody->SetExplicitMinSize(BSize(width, height));
 +	fBody->SetExplicitMaxSize(BSize(width, height));
 +	fBody->SetExplicitPreferredSize(BSize(width, height));
