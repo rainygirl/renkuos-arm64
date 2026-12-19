@@ -185,11 +185,20 @@ RenkuOS/Source 자체 코드의 실제 버그를 고친 것으로, 이 포트가
 QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트가 있든 없든
 업스트림에 들어가야 할 수정입니다. PR 준비를 위해 따로 뽑았습니다:
 
-**이미 업스트림에 보낸 것:**
+**이미 업스트림에 보낸 것** — `tools/patch-upstream.py`가 읽는 목록은
+[`upstream-prs.tsv`](upstream-prs.tsv)입니다(PR을 보내면 거기에 한 줄
+추가). 매일 도는 Patches upstream 워크플로가 PR마다 상태를 보고하고, 병합된
+것이 생기면 실패합니다:
 
 | 패치 | PR |
 | --- | --- |
-| *(0026 폐기)* | `0026-vm-free-shadowed-modified-pages`: RenkuOS/Source#343으로 병합. |
+| `0013-kernel-sock-nonblock` | [RenkuOS/Source#1670](https://github.com/RenkuOS/Source/pull/1670) |
+| `0024-libbe-app-launched-by-exec` | [RenkuOS/Source#1672](https://github.com/RenkuOS/Source/pull/1672) |
+| *(0026 폐기)* `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343)(병합, 패치 폐기) |
+| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675). 닫힌 [#419](https://github.com/RenkuOS/Source/pull/419)를 대신함. |
+| `0051-pci-io-bar-port-address` | [RenkuOS/Source#1671](https://github.com/RenkuOS/Source/pull/1671) |
+| `0056-deskbar-stop-icon-preloader` | [RenkuOS/Source#1673](https://github.com/RenkuOS/Source/pull/1673) |
+| `0087-airos-kernel-fixes`(packagefs 부분만) | [RenkuOS/Source#1676](https://github.com/RenkuOS/Source/pull/1676)(`UnpackingDirectory.cpp`), [#1677](https://github.com/RenkuOS/Source/pull/1677)(`LastModifiedIndex.cpp`) |
 
 **위 설명에서 이미 업스트림 대상이라고 적어뒀지만 아직 안 보낸 것:**
 
@@ -207,12 +216,9 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | *(0019 폐기)* | `0019-net-notifications-keep-loaded`: upstream에 같은 변경. |
 | *(0021 폐기)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc`와 같은 수정. |
 | *(0023 폐기)* | `0023-arm64-kernel-empty-translation-map`: upstream에 같은 변경. |
-| `0024-libbe-app-launched-by-exec` | `BApplication`/roster의 looper 포트를 `exec()` 너머로 넘기는 부분 — 일반 libbe, 아키텍처 무관. |
 | *(0025 폐기)* | `0025-usb-disk-recover-after-timeout`: upstream에 같은 변경. |
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()`가 할당 실패 시 해제된 메모리를 언락하는 부분(업스트림 `c02707824b`에 뿌리를 둠) — 일반 VFS 코드, 아키텍처 무관. |
-| `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()`가 I/O BAR를 메모리 주소로 바꾸는 부분 — x86이 아닌 모든 아키텍처의 PCI 버스 매니저. |
 | `0054-virtio-block-discard` | 버그가 아니라 기능: `virtio_block`의 discard 지원. thin 디스크를 쓰는 모든 VM 호스트에 쓸모가 있습니다. |
-| `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
 | `0109-early-power-button` (registrar만) | 첫 데스크톱이 생기기 전에 요청된 종료가 registrar와 app server를 교착시키고(`ShutdownProcess::Init()`가 registrar의 루퍼에서 app server에 연결), 종료 중에 뜬 input_server가 사용자 애플리케이션으로 취급되어 종료를 취소합니다: 아키텍처 무관. |
 | `0110-network-device-handler-deadlock` | 네트워크 스택이 교착될 수 있었습니다. 장치 수신 스레드는 처리기가 도는 동안 인터페이스의 `receive_lock`을 쥐고, TCP 처리기는 ACK를 보내려고 인터페이스 잠금을 원합니다. 그사이 소켓이 그 인터페이스에 처음 ioctl을 하면(`CreateDomainDatalinkIfNeeded()`) 인터페이스 잠금을 쥔 채, datalink 프로토콜이 처리기(`ipv6_datalink_init()`)나 deframer(`ethernet_frame_init()`)를 등록하려고 `receive_lock`을 기다렸습니다. 그러면 SSH, 공유 폴더, 네트워크를 쓰는 모든 것이 멈췄습니다(`tests/kdl-dump.py`로 찾음). 이제 `receive_lock`을 바로 잡을 수 없는 처리기는 별도 목록에 두고 수신 스레드가 다음 패킷 전에 추가하며, deframer 등록은 전용 잠금을 씁니다. |

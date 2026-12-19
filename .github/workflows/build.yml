@@ -277,6 +277,9 @@ jobs:
           E2E_DIR: ${{ runner.temp }}/window
           E2E_WINDOWS: "1"
           BOOT_TIMEOUT: "1500"
+          # (the 2D path, quitting and resuming included; virgl, the
+          # default, is virgl-e2e's)
+          RENKU_GPU: 2d
         run: tests/window-e2e.sh out/renku-arm64-live.iso
       - name: Keep the logs
         if: always()
@@ -425,9 +428,11 @@ jobs:
           if-no-files-found: ignore
 
   # OpenGL through virgl (docs/virgl-plan.md): the ISO booted on a Mac with
-  # the QEMU a QEMU with virgl run built, RENKU_GPU=virgl, which the launcher
-  # fetches and checks as from a release (tools/qemu-virgl/fetch.sh);
-  # window-e2e's virgl part alone (E2E_VIRGL_ONLY), virgl_probe included.
+  # the QEMU a QEMU with virgl run built, with virgl, which the launcher
+  # fetches and checks as from a release (tools/qemu-virgl/fetch.sh), as it
+  # does by default (RENKU_GPU unset); window-e2e's virgl part alone
+  # (E2E_VIRGL_ONLY), virgl_probe included -- with virgl_full the whole
+  # test, and where the default goes to 2D.
   virgl-e2e:
     needs: [build, mesa-virgl]
     if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
@@ -454,6 +459,9 @@ jobs:
       # signature refused, the fallback to 2D (tests/virgl-fetch.sh)
       - name: Fetching it as from a release
         run: tests/virgl-fetch.sh qv-dl/qemu-virgl-macos-arm64.tar.gz
+      # (what goes to 2D runs Homebrew's QEMU)
+      - name: Install QEMU
+        run: brew install qemu
       # ... and the test below boots with no RENKU_QEMU_DIR: the launcher
       # fetches it itself, from a "release" on this runner's disk signed
       # with a key of this job's own (RENKU_RELEASE_TEST_PUBKEY, taken only
@@ -488,7 +496,6 @@ jobs:
           E2E_WINDOWS: "1"
           E2E_VIRGL_ONLY: ${{ inputs.virgl_full && '0' || '1' }}
           BOOT_TIMEOUT: "1500"
-          RENKU_GPU: virgl
         run: tests/window-e2e.sh out/renku-arm64-live.iso
       - name: Keep the logs
         if: always()

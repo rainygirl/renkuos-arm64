@@ -192,12 +192,20 @@ exercises arm64 and QEMU/hvf harder than most testing does, and a fix
 belongs upstream whether or not this port exists. Separated out for PR
 prep:
 
-**Already sent upstream:**
+**Already sent upstream** -- the list `tools/patch-upstream.py` reads is
+[`upstream-prs.tsv`](upstream-prs.tsv) (add a line there when a PR is
+sent); the daily Patches upstream workflow reports each PR's state and fails
+once one is merged:
 
 | Patch | PR |
 | --- | --- |
-| `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343) (merged; patch retired) |
-| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675) (open; with #1676 and #1677 for 0087's other two packagefs fixes). Replaces [#419](https://github.com/RenkuOS/Source/pull/419), closed. |
+| `0013-kernel-sock-nonblock` | [RenkuOS/Source#1670](https://github.com/RenkuOS/Source/pull/1670) |
+| `0024-libbe-app-launched-by-exec` | [RenkuOS/Source#1672](https://github.com/RenkuOS/Source/pull/1672) |
+| *(0026 retired)* `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343) (merged; patch retired) |
+| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675). Replaces [#419](https://github.com/RenkuOS/Source/pull/419), closed. |
+| `0051-pci-io-bar-port-address` | [RenkuOS/Source#1671](https://github.com/RenkuOS/Source/pull/1671) |
+| `0056-deskbar-stop-icon-preloader` | [RenkuOS/Source#1673](https://github.com/RenkuOS/Source/pull/1673) |
+| `0087-airos-kernel-fixes` (packagefs only) | [RenkuOS/Source#1676](https://github.com/RenkuOS/Source/pull/1676) (`UnpackingDirectory.cpp`), [#1677](https://github.com/RenkuOS/Source/pull/1677) (`LastModifiedIndex.cpp`) |
 
 **Flagged in the notes above as upstream material, not yet sent:**
 
@@ -211,11 +219,8 @@ look before deciding:**
 
 | Patch | Where |
 | --- | --- |
-| `0024-libbe-app-launched-by-exec` | `BApplication`/the roster's looper-port handoff across `exec()` -- generic libbe, any architecture. |
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()` not destroying the context's lock before freeing it on an allocation failure -- generic VFS code, any architecture. |
-| `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()` turning I/O BARs into memory addresses -- the PCI bus manager on every non-x86 architecture. |
 | `0054-virtio-block-discard` | Not a bug: discard support for `virtio_block`, useful to any VM host with thin disks. |
-| `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 | `0057-print-to-mac` (`ServerFont.cpp` only) | `GetGlyphShapes()` turning quadratic outline segments into the wrong cubics -- app_server, any architecture. |
 | `0109-early-power-button` (registrar only) | A shutdown asked for before the first desktop exists deadlocks the registrar and the app server (`ShutdownProcess::Init()` connects to the app server from the registrar's looper), and an input_server launched during a shutdown cancels it (taken for a user application) -- any architecture. |
 | `0110-network-device-handler-deadlock` | The network stack could deadlock: the device consumer thread holds its interface's `receive_lock` while handlers run, and TCP's wants the interface's lock for an ACK, while a socket's first ioctl for the interface (`CreateDomainDatalinkIfNeeded()`) holds that lock and its datalink protocols waited for `receive_lock` to register a handler (`ipv6_datalink_init()`) or a deframer (`ethernet_frame_init()`). SSH, the share and everything else on the network then stopped (found with `tests/kdl-dump.py`). A handler that cannot take `receive_lock` at once is now left on a list of its own for the consumer thread to add before its next packet, and the deframer's registration takes a lock of its own. |

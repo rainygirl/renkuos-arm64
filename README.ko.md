@@ -141,8 +141,12 @@ Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: �
 - **`--restore`의 깨끗한 사본**은 Btrfs나 XFS에서는 reflink, ext4(Pi의
   파일 시스템)에서는 overlay 크기만 한 전체 복사본입니다.
 - **`--bridged`**는 QEMU의 bridge helper로 `RENKU_NET_BRIDGE`(`br0`)
-  브리지에 두 번째 NIC를 붙입니다 -- `/etc/qemu/bridge.conf`에 허용해 두면
-  sudo가 필요 없습니다.
+  브리지에 두 번째 NIC를 붙입니다. 두 가지를 한 번 해 두면 sudo가 필요
+  없습니다: `/etc/qemu/bridge.conf`에 브리지를 허용하고(`allow br0`),
+  helper가 네트워크 장치를 만들 수 있게 하는 것 -- Debian과 Ubuntu는 그 권한
+  없이 배포하므로 한 번 `sudo setcap cap_net_admin+ep
+  /usr/lib/qemu/qemu-bridge-helper`. 런처가 QEMU를 띄우기 전에 브리지,
+  helper, `bridge.conf`를 확인하고 무엇이 빠졌는지 알려 줍니다.
 - `~/RenkuOS`가 RenkuOS의 `/Mac`이 되고, 인쇄는 호스트의 CUPS로, 알림은
   `notify-send`로 가는 것은 맥과 같습니다. 맥의 dylib이 필요한 기능 -- 노치까지
   덮는 전체 화면, [심리스](#심리스), [파일 끌어다 놓기](#파일-끌어다-놓기),
@@ -150,12 +154,26 @@ Linux에서는 두 스크립트 모두 아무것도 설치하지 않습니다: �
   마운트, 카메라 -- 는 Linux에서는 꺼지고, 꺼졌다고 한 줄로 알려 줍니다.
 
 CI는 GitHub의 `ubuntu-24.04-arm` 러너에서 이렇게 live ISO를 띄웁니다 --
-그 러너에는 `/dev/kvm`이 없어 TCG로 돌기 때문에 KVM 경로(`gic-version=host`)
-자체는 CI가 돌려 보지 못합니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
+그 러너에는 `/dev/kvm`이 없어 TCG로 돕니다: 창 없이(`tests/boot-smoke.sh`, `tests/desktop-e2e.sh`), 그리고
 Xvfb 위 QEMU의 GTK 창으로(`tests/linux-window-e2e.sh`: 창, 화면 크기, xclip을
 통한 클립보드, ext4에서의 깨끗한 사본과 `--restore`). `qemu-renkuos.sh
---fetch-only`로 최신 릴리스도 받아 봅니다. 실제 Raspberry Pi 5나 KVM 호스트에서는
-아직 테스트하지 않았습니다.
+--fetch-only`로 최신 릴리스도 받아 봅니다.
+
+KVM 자체는 대신 맥에서 `tests/kvm-lima.sh some-live.iso`로 돌립니다(M3 이상,
+macOS 15 이상, Lima의 `limactl`): 중첩 가상화를 켠 전용 Ubuntu 24.04 VM이라
+`/dev/kvm`이 있고, apt의 QEMU 8.2로 그 안에서 `tests/boot-smoke.sh`와
+`tests/desktop-e2e.sh`(전부)를 KVM으로 -- `-accel kvm -cpu host -M
+virt,gic-version=host`, 거기서는 GICv3 -- 돌리고, VM 자체의 브리지(dummy
+포트에 dnsmasq)로 `--bridged`도 돌립니다: Ubuntu의 helper에 권한이 없을 때
+런처가 위의 `setcap`을 알려 주고, 그 뒤에는 게스트의 두 번째 NIC가 그
+브리지에서 주소를 받아 sshd가 그 주소로 응답합니다. 모두 일반 사용자로.
+이것은 Apple 하이퍼바이저 안에 중첩된 KVM이라 exit 하나하나가 실제 하드웨어보다
+훨씬 비쌉니다: 런처의 KVM 경로가 동작한다는 것은 보여 주지만 속도는 말해 주지
+않습니다(같은 VM에서 TCG와 부팅 시간이 비슷해 Deskbar까지 22초 정도였고,
+게스트의 디스크 쓰기는 CI 러너의 TCG에서 240 MB/s인 것이 2-12 MB/s였으며,
+세 번 중 한 번은 그 때문에 desktop-e2e가 300 MB를 쓰는 동안 SSH 연결을
+잃었습니다. 유휴 상태의 QEMU는 코어 0.1개 정도를 썼습니다). 아직 해 보지 않은 것: 실제 하드웨어 --
+Raspberry Pi 5(GICv2), arm64 서버 -- 와 실제 LAN으로의 `--bridged`.
 
 ## 현재 ISO
 
@@ -424,29 +442,40 @@ HDA는 258 ms), 게스트가 바쁠 때도 잡음이 없으며, 소리를 낼 �
 
 ## Mac GPU로 OpenGL
 
-RenkuOS의 OpenGL(`0114`-`0116`: Mesa의 "Virgl" 렌더러, Deskbar의 Demos에 있는
-GLTeapot)은 기본적으로 소프트웨어로 그립니다. macOS 15 이상인 Apple silicon Mac에서는
-virtio-gpu의 virgl과 Metal 위의 ANGLE을 거쳐 Mac의 GPU가 대신 그릴 수 있고, 약 세 배
-빠릅니다(M4 Pro에서 240 fps, 소프트웨어는 73 fps). 이 Mac에서 한 번 켜 두면 됩니다:
+macOS 15 이상인 Apple silicon Mac에서는 RenkuOS의 OpenGL(`0114`-`0116`: Mesa의
+"Virgl" 렌더러, Deskbar의 Demos에 있는 GLTeapot)을 기본으로 Mac의 GPU가 그립니다.
+virtio-gpu의 virgl과 Metal 위의 ANGLE을 거치며, 소프트웨어보다 약 세 배
+빠릅니다(M4 Pro에서 240 fps, 소프트웨어는 73 fps). 그 밖의 환경이나 이것을 쓸 수
+없을 때는 소프트웨어(2D)로 그립니다.
+
+**대가: virgl에서는 종료할 때 세션을 저장하지 않습니다.** QEMU가 virgl 상태를
+저장하지 못하므로, 창 닫기, Cmd-Q, Ctrl-C는 RenkuOS를 끄고 다음 시작은 새로
+부팅합니다([종료와 이어하기](#종료와-이어하기) 참고). 종료하고 이어하기를 계속
+쓰려면 이 Mac에서 virgl을 끄면 됩니다:
 
 ```sh
-./qemu-renkuos.sh --gpu virgl     # 또는 renkuos --gpu virgl; --gpu 2d로 끕니다
+./qemu-renkuos.sh --gpu 2d      # 또는 renkuos --gpu 2d; --gpu auto(기본값)나 virgl로 다시 켭니다
 ```
+
+virgl이 기본이 되기 전에 2D로 저장해 둔 세션은 한 번만 2D로 이어서 엽니다. 그
+실행을 종료하면 RenkuOS가 꺼지고, 다음 시작부터는 Mac의 GPU로 OpenGL을 그립니다.
 
 Homebrew의 QEMU로는 안 되므로, 런처가 이 프로젝트 자체의 QEMU
 (`qemu-virgl-macos-arm64.tar.gz`, 약 20 MB, 릴리스마다 함께 올라갑니다)를 옆의
 `qemu-virgl/`에 내려받습니다. 릴리스의 서명된 `SHA256SUMS`와 일치할 때만 쓰고,
 릴리스가 그것을 바꿀 때만 다시 내려받습니다. 구할 수 없을 때(처음인데 오프라인,
-그것이 없는 릴리스, macOS 15 이전)나 `--headless`이면 RenkuOS는 평소처럼
-소프트웨어 OpenGL로 시작하고 런처가 이유를 알려 줍니다. 화면은 평소와 같은 장치에
-그대로 있고, 그 밖에 달라지는 것은 없습니다. virgl 세션은 종료할 때 저장되지
-않으므로(QEMU가 virgl 상태를 저장하지 못합니다) 창을 닫으면 RenkuOS가 종료됩니다.
-RenkuOS 안에서 `glprobe`로 어느 렌더러가 그리는지 볼 수 있고,
-`LIBGL_ALWAYS_SOFTWARE=1`이면 소프트웨어로 그립니다.
+그것이 없는 릴리스, macOS 15 이전)는 Homebrew의 QEMU로 2D로 시작하고 런처가
+이유를 알려 줍니다. virgl로 RenkuOS가 데스크톱까지 가지 못하면(QEMU가 OpenGL
+화면을 열지 못하거나, 부팅이 멈추거나, 4분 안에 데스크톱이 뜨지 않으면) 런처가
+한 번 2D로 다시 시작하고 그 이유를 한 줄로 알려 줍니다. `--headless`,
+`--install`, `--bridged`와 Linux 호스트는 2D입니다. 화면은 평소와 같은 장치에
+그대로 있고, 그 밖에 달라지는 것은 없습니다. RenkuOS 안에서 `glprobe`로 어느
+렌더러가 그리는지 볼 수 있고, `LIBGL_ALWAYS_SOFTWARE=1`이면 소프트웨어로 그립니다.
 
-`run-qemu-renku-arm64.sh`를 직접 쓸 때는 `RENKU_GPU=virgl`입니다(같은 다운로드로,
-라이브 이미지의 릴리스 것, 없으면 최신 릴리스 것). `RENKU_QEMU_DIR`을 주면 대신
-tools/qemu-virgl/build.sh로 직접 빌드한 QEMU를 씁니다. 이 QEMU는 QEMU(GPL-2.0)에
+`run-qemu-renku-arm64.sh`를 직접 쓸 때는 `RENKU_GPU=auto`(기본값), `virgl`, `2d`
+또는 `--gpu=2d`입니다(같은 다운로드로, 라이브 이미지의 릴리스 것, 없으면 최신
+릴리스 것). `RENKU_QEMU_DIR`을 주면 대신 tools/qemu-virgl/build.sh로 직접 빌드한
+QEMU를 씁니다(`RENKU_GPU=virgl`이 아니면 2D). 이 QEMU는 QEMU(GPL-2.0)에
 virglrenderer와 libepoxy(MIT), ANGLE(BSD-3-Clause), 그리고 이들이 쓰는
 라이브러리로 이루어지며, 각각의 라이선스는 번들의 `LICENSES/`에, 소스는
 `SOURCES`에 있습니다. 자세한 내용: [docs/virgl-plan.md](docs/virgl-plan.md).
@@ -608,12 +637,15 @@ RenkuOS가 내줄 수 있는 만큼을 더 가져옵니다. balloon 통계(`0073
 
 ## 종료와 이어하기
 
-QEMU 창 닫기, Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C는 RenkuOS를 끄지 않고
-세션을 저장합니다. 메모리를 디스크 옆 파일로 저장하고(몇 초, 크기는 게스트가
+Mac의 GPU로 OpenGL을 그릴 때(virgl, macOS 15 Mac의 기본값:
+[Mac GPU로 OpenGL](#mac-gpu로-opengl) 참고)는 QEMU 창 닫기, Cmd-Q, Ctrl-C가
+RenkuOS를 깨끗이 끄고, 다음 시작은 새로 부팅합니다. QEMU가 virgl 상태를 저장하지
+못하기 때문입니다. 2D(`--gpu 2d`, 그리고 virgl을 쓸 수 없는 곳)에서는 QEMU 창 닫기,
+Cmd-Q, 실행기를 띄운 터미널에서의 Ctrl-C가 RenkuOS를 끄지 않고 세션을 저장합니다. 메모리를 디스크 옆 파일로 저장하고(몇 초, 크기는 게스트가
 쓰는 메모리 정도), 다음에 시작하면 부팅 대신 1-2초 만에 하던 그대로(열린 창,
 실행 중인 프로그램) 이어집니다. 이어갈 때 시계도 맞춥니다. 저장 이후 디스크,
 ISO, QEMU 버전, vCPU 수 가운데 하나라도 바뀌었으면 저장된 세션을 버리고(메시지를
-남깁니다) 새로 부팅합니다. `--install`과 `--bridged`는 저장하지 않고,
+남깁니다) 새로 부팅합니다. `--install`, `--bridged`, virgl은 저장하지 않고,
 `RENKU_RESUME=0`이면 끕니다. `--status`로 저장된 세션이 있는지 볼 수 있습니다.
 
 Deskbar > Shut Down은 예전처럼 RenkuOS를 끄고, 저장된 세션을 남기지 않습니다.
@@ -712,11 +744,16 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # 맥에서 QEMU 창으로: 가만히 있는 데스크톱이 다시 그리는 양, 폴더 창에 놓은
     # 파일, 심리스(창마다의 그림, 새 창, 클릭으로 옮겨 가는 초점), 두 번째
     # 모니터까지 덮는 전체 화면(그 창의 그림, 거기서의 클릭, 주 모니터에 남는
-    # Deskbar), 창을 닫으면 저장되는 세션
+    # Deskbar), 창 닫기(2D인 RENKU_GPU=2d에서는 세션 저장, 기본값 virgl에서는
+    # 종료, 그리고 기본값이 2D로 넘어가는 경우들)
 E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh some-live.iso
     # Linux arm64에서 QEMU의 GTK 창으로: 호스트 GIC를 쓰는 KVM, xrandr로 읽은
     # 화면 크기, xclip을 통한 클립보드, SIGTERM 뒤의 깨끗한 사본과 그것으로
     # 부팅하는 --restore
+tests/kvm-lima.sh some-live.iso
+    # 맥(M3 이상)에서 limactl로: 중첩 가상화를 켠 Ubuntu VM 안에서 boot-smoke와
+    # desktop-e2e를 KVM으로(-cpu host, gic-version=host), qemu-bridge-helper로
+    # --bridged까지; KVM_TCG=1이면 TCG 부팅 시간도 재고, 끝나면 VM을 지웁니다
 tests/cxx-exceptions.sh /root/renku-arm64-work out/cxx-exceptions
     # 빌드한 뒤: R SMB나 tools/fetch-devel-sdk.sh를 쓰는 빌드처럼 크로스 컴파일러로
     # 링크한 C++ 프로그램; 자기만의 unwinder가 들어 있으면 실패;
@@ -795,6 +832,17 @@ Chromium은 몇 시간 만에 revision이 바뀌기도 합니다). Build ISO가 
 사본을 이 저장소의 `build-deps` 프리릴리스에 보관하고, 원본이 사라지면 빌드가
 그 사본을 씁니다. 매일 도는 워크플로(`.github/workflows/deps.yml`,
 `tools/build-deps.py`)는 원본도 사본도 없는 패키지가 생기면 실패합니다.
+
+빌드는 `arm64-patch/patches`를 고정된 RenkuOS/Source 커밋 하나에 적용하는데,
+업스트림은 계속 나아가며 그중 일부를 스스로 갖추게 됩니다. 매일 도는 Patches
+upstream 워크플로(`.github/workflows/patches-upstream.yml`,
+`tools/patch-upstream.py`)는 패치를 순서대로 업스트림의 현재 main에 적용해
+보고, main에 이미 다 들어 있는 패치(거꾸로 적용되거나 hunk마다 그런 것), 일부만
+들어 있는 패치, 더는 적용되지 않는 패치, 그리고 `arm64-patch/upstream-prs.tsv`에
+적힌 PR마다의 상태를 실행 요약에 보고합니다. 실패하는 것은 지금 할 일이 있을
+때뿐입니다: 패치 전체가 업스트림에 들어갔거나 목록의 PR이 병합됐을 때(그 패치를
+폐기). main과 충돌하는 패치는 고정 커밋을 옮길 때에만 문제라서 실패로 치지
+않습니다. 같은 확인을 여기서는 `tools/patch-upstream.py [--ref <ref>]`로 돌립니다.
 
 이 포트의 자체 패키지(R AppMarket, 이미지 트랜슬레이터, 한국어 입력기, R
 Chromium)는 RENKU Apps에 배포되어 있습니다. 고정한 버전이 아직 배포 중이면

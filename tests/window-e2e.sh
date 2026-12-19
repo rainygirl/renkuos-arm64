@@ -24,8 +24,19 @@
 #   - full screen with a second display (0112): RenkuOS's screen spans both,
 #     the second display's window shows its part and passes a click on, the
 #     Deskbar stays on the main display's part; unplugged, one display again;
-#   - closing the window saves the session, and the next start picks it up;
-#     the power button then shuts the guest down.
+#   - closing the window saves the session, and the next start picks it up
+#     (2D; with virgl it shuts the guest down, and the next start boots
+#     afresh); the power button then shuts the guest down;
+#   - by default (RENKU_GPU unset or auto) the launcher takes virgl, and
+#     goes to 2D where it should: a session saved in 2D is picked up in 2D
+#     once, then quitting shuts it down; a QEMU that cannot open its OpenGL
+#     display, and a guest with no desktop, are started again in 2D, with a
+#     line saying why (RENKU_GPU_TEST_FAIL).
+#
+#   The GPU: virgl by default, which takes the QEMU with virgl of a release
+#   (the launcher fetches it; RENKU_QEMU_DIR, RENKU_VIRGL_RELEASE...);
+#   RENKU_GPU=2d for the 2D path, RENKU_GPU=virgl for virgl without the
+#   fallbacks' part.
 #
 #   tests/window-e2e.sh path/to/renku-arm64-live.iso
 #
@@ -95,6 +106,12 @@ else
 fi
 OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
 SHARE="http://127.0.0.1:$SHARE_PORT/$SHARE_KEY/RenkuOS"
+# The GPU the launcher is to take (see above)
+case "${RENKU_GPU:-auto}" in
+	2d)    GPU_WANT=2d; GPU_AUTO=0 ;;
+	virgl) GPU_WANT=virgl; GPU_AUTO=0 ;;
+	*)     GPU_WANT=virgl; GPU_AUTO=1 ;;
+esac
 
 KEY="$E2E_DIR/id_ed25519"
 rm -f "$KEY" "$KEY.pub"
@@ -302,9 +319,9 @@ wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"
 close_welcome 180 || note "no Welcome window within 180 s"
 [ "$(notch cpu | cut -d' ' -f1)" = ok ] && pass "the dylib's test socket answers" \
 	|| { fail "no test socket at $RENKU_NOTCH_TEST"; exit 1; }
-# RENKU_GPU=virgl (docs/virgl-plan.md): the QEMU of RENKU_QEMU_DIR, its GL
-# display and device, and a picture that is not blank
-if [ "${RENKU_GPU:-2d}" = virgl ]; then
+# virgl (docs/virgl-plan.md): the QEMU of RENKU_QEMU_DIR, its GL display and
+# device, and a picture that is not blank
+if [ "$GPU_WANT" = virgl ]; then
 	if grep -q -- 'virtio-gpu-gl-pci' "$RENKU_SERIAL.qemu-args" 2>/dev/null \
 			&& grep -q -- ',gl=' "$RENKU_SERIAL.qemu-args"; then
 		pass "virgl: virtio-gpu-gl-pci on a GL display ($(head -1 "$RENKU_SERIAL.qemu-args"))"
@@ -1176,7 +1193,7 @@ note "(before: RenkuOS's screen $one_size)"
 section "closing the window"
 # --- closing the window saves the session -------------------------------------
 notch close >/dev/null || true
-if [ "${RENKU_GPU:-2d}" = virgl ]; then
+if [ "$GPU_WANT" = virgl ]; then
 	# (virgl's state does not migrate: the launcher shuts the guest down)
 	if wait_launcher 300 && [ ! -f "$OVERLAY.vmstate" ]; then
 		pass "closing the window shut the guest down (virgl: no session is saved)"
@@ -1190,7 +1207,7 @@ else
 fi
 LAUNCHER=""
 start_guest || exit 1
-if [ "${RENKU_GPU:-2d}" = virgl ]; then
+if [ "$GPU_WANT" = virgl ]; then
 	wait_for 300 desktop_up || true
 	if wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
 		pass "the next start booted afresh, the home folder kept"
@@ -1211,4 +1228,71 @@ else
 	fail "the guest did not shut down cleanly: launcher $(kill -0 "$LAUNCHER" 2>/dev/null && echo running || echo gone), session $([ -f "$OVERLAY.vmstate" ] && echo left || echo none); $(grep -E '^shutdown:' "$LOG" | tail -1)"
 fi
 LAUNCHER=""
+
+# --- virgl by default, and where it goes to 2D --------------------------------
+if [ "$GPU_AUTO" = 1 ]; then
+	no_gl() { ! grep -q -- 'virtio-gpu-gl-pci' "$RENKU_SERIAL.qemu-args"; }
+	gpu_lines() { grep -E '^(gpu|resume|suspend|shutdown):' "$LOG" | tr '\n' ' '; }
+	power_off() {	# $1 = what
+		qmp system_powerdown || true
+		if wait_launcher 240; then
+			pass "$1: the power button shut it down"
+		else
+			fail "$1: it did not shut down: $(gpu_lines)"
+		fi
+		LAUNCHER=""
+	}
+
+	section "a session saved in 2D, picked up in 2D once"
+	export RENKU_GPU=2d
+	start_guest || exit 1
+	unset RENKU_GPU
+	wait_for 300 desktop_up || fail "RENKU_GPU=2d: no desktop"
+	notch close >/dev/null || true
+	if wait_launcher 300 && grep -q '^suspend:  saved' "$LOG" && [ -f "$OVERLAY.vmstate" ]; then
+		pass "RENKU_GPU=2d: closing the window saved the session"
+	else
+		fail "RENKU_GPU=2d: closing the window did not save the session: $(gpu_lines)"
+	fi
+	LAUNCHER=""
+	start_guest || exit 1
+	if grep -q '^resume:   picking up' "$LOG" && grep -q '^gpu:      2D this once' "$LOG" && no_gl \
+			&& wait_for 60 guest 'test -f /boot/home/e2e-window-drop.txt'; then
+		pass "by default, the session saved in 2D was picked up in 2D"
+	else
+		fail "by default, the session saved in 2D: $(gpu_lines)"
+	fi
+	notch close >/dev/null || true
+	if wait_launcher 300 && [ ! -f "$OVERLAY.vmstate" ] && grep -q '^shutdown:' "$LOG"; then
+		pass "... and closing the window then shut it down, saving none"
+	else
+		fail "... closing the window then: $(gpu_lines)"
+	fi
+	LAUNCHER=""
+
+	section "virgl's QEMU that cannot open its display: 2D"
+	export RENKU_GPU_TEST_FAIL=gl
+	start_guest || exit 1
+	unset RENKU_GPU_TEST_FAIL
+	if grep -q '^gpu:      QEMU quit (status [0-9]*) before RenkuOS booted with virgl.* -- starting RenkuOS again in 2D' "$LOG" \
+			&& no_gl && wait_for 300 desktop_up; then
+		pass "a QEMU that could not open its OpenGL display: started again in 2D, said in a line"
+	else
+		fail "a QEMU that could not open its OpenGL display: $(gpu_lines)"
+	fi
+	power_off "2D after virgl's QEMU quit"
+
+	section "virgl with no desktop: 2D"
+	export RENKU_GPU_TEST_FAIL=desktop RENKU_GPU_DESKTOP_WAIT=30
+	start_guest || exit 1
+	unset RENKU_GPU_TEST_FAIL RENKU_GPU_DESKTOP_WAIT
+	if wait_for "$BOOT_TIMEOUT" grep -q '^gpu:      RenkuOS did not reach its desktop with virgl in [0-9]*s -- starting RenkuOS again in 2D' "$LOG" \
+			&& wait_for 120 no_gl && wait_for 600 desktop_up; then
+		pass "no desktop with virgl: RenkuOS shut down and started again in 2D, said in a line"
+	else
+		fail "no desktop with virgl: $(gpu_lines)"
+	fi
+	grep -q '^shutdown:  *RenkuOS is shutting down' "$LOG" && note "(the virgl guest was shut down cleanly first)"
+	power_off "2D after no desktop with virgl"
+fi
 COMPLETED=1
