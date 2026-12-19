@@ -348,17 +348,34 @@ it. The microphone works the same way as with HDA.
 ## OpenGL on the Mac's GPU
 
 RenkuOS's OpenGL (`0114`-`0116`: Mesa's "Virgl" renderer, GLTeapot in
-Deskbar's Demos) draws in software by default. `RENKU_GPU=virgl` has the
-Mac's GPU draw it instead -- through virtio-gpu's virgl and ANGLE over
-Metal -- with a QEMU of this repository's own, which Homebrew's cannot do:
-tools/qemu-virgl/build.sh builds it (the QEMU with virgl workflow keeps
-one), and the launcher takes it from `RENKU_QEMU_DIR` (default
-`./qemu-virgl`). The screen stays the usual one; nothing else changes. A
-virgl session is not saved on quitting (QEMU cannot save virgl's state):
-closing the window shuts RenkuOS down. Without that QEMU, or with
-`--headless`, the launcher says so and goes on as usual. In RenkuOS,
-`glprobe` shows which renderer draws; `LIBGL_ALWAYS_SOFTWARE=1` asks for
-software. Details: [docs/virgl-plan.md](docs/virgl-plan.md).
+Deskbar's Demos) draws in software by default. On an Apple silicon Mac with
+macOS 15 or later, the Mac's GPU can draw it instead -- through virtio-gpu's
+virgl and ANGLE over Metal, about three times as fast (240 fps against 73 in
+software on an M4 Pro). Turn it on once for this Mac:
+
+```sh
+./qemu-renkuos.sh --gpu virgl     # or renkuos --gpu virgl; --gpu 2d turns it off
+```
+
+Homebrew's QEMU cannot do this, so the launcher downloads a QEMU of this
+project's own (`qemu-virgl-macos-arm64.tar.gz`, about 20 MB, published with
+each release) into `qemu-virgl/` next to it, takes it only as the
+release's signed `SHA256SUMS` gives it, and downloads it again only when a
+release changes it. Where it cannot be had -- offline the first time, a
+release without it, macOS before 15 -- or with `--headless`, RenkuOS starts
+as usual with software OpenGL and the launcher says why. The screen stays
+the usual one; nothing else changes. A virgl session is not saved on
+quitting (QEMU cannot save virgl's state): closing the window shuts RenkuOS
+down. In RenkuOS, `glprobe` shows which renderer draws;
+`LIBGL_ALWAYS_SOFTWARE=1` asks for software.
+
+With `run-qemu-renku-arm64.sh` directly it is `RENKU_GPU=virgl` (the same
+download, for the live image's release or else the latest);
+`RENKU_QEMU_DIR` takes a QEMU of your own instead, as
+tools/qemu-virgl/build.sh builds it. That QEMU is QEMU (GPL-2.0) with
+virglrenderer and libepoxy (MIT), ANGLE (BSD-3-Clause) and the libraries
+they use; the bundle carries each one's license in `LICENSES/` and its
+source in `SOURCES`. Details: [docs/virgl-plan.md](docs/virgl-plan.md).
 
 ## Shared folder
 

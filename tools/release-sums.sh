@@ -17,7 +17,10 @@
 # list, a bad signature, the file not in it): the image is not to be used.
 #
 # RENKU_RELEASE_DOWNLOAD replaces https://github.com/<repo>/releases/download
-# (a test's file:// copy).
+# (a test's file:// copy). With a file:// one only, RENKU_RELEASE_TEST_PUBKEY
+# (a PEM file) is a third key a list may be signed with: a test's own, for
+# a "release" it made on the disk (tests/virgl-fetch.sh). A release from
+# GitHub is taken only as this project's two keys sign it.
 set -euo pipefail
 
 REPO="${RENKU_REPO:-rainygirl/renkuos-arm64}"
@@ -58,8 +61,16 @@ if ! get SHA256SUMS "$BASE/$tag/SHA256SUMS" || ! get sig "$BASE/$tag/SHA256SUMS.
 fi
 printf '%s\n' "$PUBKEY" > "$t/signing.pem"
 printf '%s\n' "$PUBKEY_BACKUP" > "$t/backup.pem"
+keys="signing backup"
+case "$BASE" in
+	file://*)
+		if [ -n "${RENKU_RELEASE_TEST_PUBKEY:-}" ]; then
+			cp "$RENKU_RELEASE_TEST_PUBKEY" "$t/test.pem"
+			keys="$keys test"
+		fi ;;
+esac
 ok=""
-for key in signing backup; do
+for key in $keys; do
 	if openssl dgst -sha256 -verify "$t/$key.pem" -signature "$t/sig" "$t/SHA256SUMS" >/dev/null 2>&1; then
 		ok="$key"
 		break

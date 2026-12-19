@@ -68,8 +68,14 @@ with QEMU's hvf entitlement. The result is a tarball,
 `qemu-virgl-macos-arm64.tar.gz`: `bin/qemu-system-aarch64`, `qemu-img`,
 `qemu-io`, `lib/` (ANGLE's libEGL/libGLESv2, libepoxy, virglrenderer, the
 Homebrew ones), `share/qemu/` (firmware, keymaps) and `SOURCES` (every
-commit and patch, for the GPL's source offer). For now it is a workflow
-artifact; publishing it is a separate decision (no releases from this branch).
+commit and patch, for the GPL's source offer), and `LICENSES/` (each
+part's license: QEMU, virglrenderer, libepoxy, ANGLE and the third_party
+code gn says it builds in, each Homebrew library's). Each release publishes
+it (the Release workflow takes the newest QEMU with virgl run on main that
+passed, else the release before's), signed in the same `SHA256SUMS` as the
+images; the launcher fetches it from there with `RENKU_GPU=virgl`
+(`qemu-renkuos.sh --gpu virgl`), through `tools/qemu-virgl/fetch.sh`, and
+`tests/virgl-fetch.sh` (Build ISO's virgl-e2e) checks that path.
 
 ### The launcher
 
