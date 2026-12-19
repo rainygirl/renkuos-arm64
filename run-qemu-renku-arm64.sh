@@ -2763,6 +2763,15 @@ install_update() {
 }
 UPDATE_LOOP_PID=""
 
+# Linux: the clipboard's host end (see "Linux" above); from before the boot
+# (what is copied while RenkuOS boots is not lost), and ends with this script
+LINUX_CLIP_PID=""
+if [ "$LINUX_CLIP" = "1" ]; then
+	python3 -I "$DIR/tools/linux-clipboard.py" "$CLIP_PORT" "$$" </dev/null &
+	LINUX_CLIP_PID=$!
+	echo "clipboard: shared with this desktop ($([ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null 2>&1 && echo wl-clipboard || echo xclip))"
+fi
+
 PANIC_MARKER="/tmp/renku-arm64-panic.$$"
 rm -f "$PANIC_MARKER"
 
@@ -2832,14 +2841,6 @@ fi
 
 wake_loop "$QEMU_PID" &
 WAKE_LOOP_PID=$!
-
-# Linux: the clipboard's host end (see "Linux" above); it ends with this script
-LINUX_CLIP_PID=""
-if [ "$LINUX_CLIP" = "1" ]; then
-	python3 -I "$DIR/tools/linux-clipboard.py" "$CLIP_PORT" "$$" </dev/null &
-	LINUX_CLIP_PID=$!
-	echo "clipboard: shared with this desktop ($([ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null 2>&1 && echo wl-clipboard || echo xclip))"
-fi
 
 PRESSURE_LOOP_PID=""
 if [ "${RENKU_BALLOON:-1}" = "1" ] && [ "${RENKU_MEMORY_RETURN:-1}" = "1" ]; then
