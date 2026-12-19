@@ -45,7 +45,8 @@ Started (log: ~/Library/Application Support/Renku/qemu.log).
 ==> First start: your home disk, then the first boot (a minute or two)
     Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated.
 ==> RenkuOS is ready (74 s)
-    The Welcome window on its desktop shows what RenkuOS and this Mac share.
+    It asks to restart once, to give its disk the whole virtual drive: let it.
+    The Welcome window on the desktop after that shows what RenkuOS and this Mac share.
 ```
 
 Every download -- the live image, the blocks of a new release
@@ -67,7 +68,9 @@ window style. It is in Korean or English, whichever comes first in Locale
 preferences (it follows them if they change while it is open, as when
 RenkuOS takes the Mac's languages), and on Linux leaves out what only a
 Mac has. It shows once for a home folder (`~/config/settings/renku/welcome`
-says it did); Deskbar > Applications > Welcome opens it again.
+says it did) -- on a new overlay, after the one restart RenkuOS asks for
+to give its disk the whole virtual drive, not under that alert. Deskbar >
+Applications > Welcome opens it again.
 
 ## What this adds over plain RenkuOS/Source
 

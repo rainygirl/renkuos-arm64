@@ -43,7 +43,8 @@ Started (log: ~/Library/Application Support/Renku/qemu.log).
 ==> First start: your home disk, then the first boot (a minute or two)
     Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated.
 ==> RenkuOS is ready (74 s)
-    The Welcome window on its desktop shows what RenkuOS and this Mac share.
+    It asks to restart once, to give its disk the whole virtual drive: let it.
+    The Welcome window on the desktop after that shows what RenkuOS and this Mac share.
 ```
 
 라이브 이미지, 새 릴리스의 바뀐 블록(`tools/iso-delta.pl`), virgl용 QEMU 등
@@ -62,8 +63,10 @@ Ctrl-C를 누르면 따라가기만 멈추고 RenkuOS는 계속 켜집니다. �
 창과 같은 모양으로 한두 줄씩 알려 줍니다. Locale 설정에서 먼저 나오는
 언어에 따라 한국어나 영어로 나오고(창이 열려 있는 동안 RenkuOS가 맥의 언어를
 가져와 설정이 바뀌면 그대로 따라감), Linux에서는 맥에만 있는 것은 뺍니다.
-홈 폴더마다 한 번만 뜨고(`~/config/settings/renku/welcome`이 그 표시),
-Deskbar > Applications > Welcome으로 다시 열 수 있습니다.
+홈 폴더마다 한 번만 뜨고(`~/config/settings/renku/welcome`이 그 표시), 새
+overlay에서는 RenkuOS가 디스크에 가상 드라이브 전체를 주려고 청하는 한 번의
+재시작 알림 밑이 아니라, 재시작한 뒤의 데스크톱에 뜹니다. Deskbar >
+Applications > Welcome으로 다시 열 수 있습니다.
 
 ## 순정 RenkuOS/Source와 다른 점
 

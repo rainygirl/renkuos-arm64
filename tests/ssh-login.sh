@@ -86,11 +86,18 @@ ssh_login() {	# $1 = seconds, $2 = the check's name, $3 = 1: put the key again w
 # -- it writes ~/config/settings/renku/welcome as it shows the window --
 # and quits it. True at once for an image without it; false when it never
 # came.
+# On a new overlay renku_grow_boot (0046) asks, in an alert, to restart,
+# and Welcome waits for the desktop after that: then there is none to close.
 welcome_shown() { guest 'test -f /boot/home/config/settings/renku/welcome' 2>/dev/null; }
+grow_restart_pending() {
+	local p
+	p="$(guest ps 2>/dev/null)" && grep -q renku_grow_boot <<<"$p" && grep -q alert <<<"$p"
+}
 close_welcome() {
 	local limit="${1:-120}" waited=0
 	guest 'test -x /system/apps/Welcome' 2>/dev/null || return 0
 	until welcome_shown; do
+		grow_restart_pending && return 0
 		[ "$waited" -lt "$limit" ] || return 1
 		sleep 2
 		waited=$((waited + 2))

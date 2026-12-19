@@ -65,7 +65,7 @@ sub line {
 		$text .= ' of ' . size($total) . sprintf('  %3d%%', $now * 100 / $total);
 	}
 	$text .= sprintf('  %s/s', size($rate)) if $rate;
-	if ($total && $rate && $now < $total) {
+	if ($total && $rate && $now < $total && ($total - $now) / $rate >= 1) {
 		$text .= '  about ' . duration(($total - $now) / $rate) . ' left';
 	}
 	return $text;

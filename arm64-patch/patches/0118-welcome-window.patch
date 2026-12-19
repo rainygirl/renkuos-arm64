@@ -20,7 +20,10 @@ keeps the session while Deskbar's Shutdown shuts RenkuOS down.
 - data/launch/user: job renku-welcome starts `Welcome --first-run` on
   the desktop while ~/config/settings/renku/welcome is not there. It
   waits for Deskbar, shows the window and writes that file: once for a
-  home folder (the home disk, 0048, keeps it across new images). Not
+  home folder (the home disk, 0048, keeps it across new images). While
+  renku_grow_boot (0046) asks to restart -- on every new live overlay,
+  the first start's included -- it leaves it to the desktop after the
+  restart, rather than show under that alert and go with it. Not
   named after the app's signature, which would have launch_daemon start
   the job, condition and all, for Deskbar's entry too.
 - renku_mac (0074): ~/config/cache/renku-mac/launcher, a token the
@@ -106,10 +109,10 @@ index 00000000..db812471
 +;
 diff --git a/src/apps/welcome/Welcome.cpp b/src/apps/welcome/Welcome.cpp
 new file mode 100644
-index 00000000..0824ad96
+index 00000000..0638c72e
 --- /dev/null
 +++ b/src/apps/welcome/Welcome.cpp
-@@ -0,0 +1,570 @@
+@@ -0,0 +1,619 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
 + * Distributed under the terms of the MIT License.
@@ -119,7 +122,8 @@ index 00000000..0824ad96
 + * R AppMarket, and shutting down -- shown on the first desktop of a home
 + * folder (`Welcome --first-run`, a job of data/launch/user's, which comes
 + * to nothing once ~/config/settings/renku/welcome is there) and from
-+ * Deskbar's Applications at any time.
++ * Deskbar's Applications at any time. On a new live overlay it waits for
++ * the restart renku_grow_boot asks for, and shows on the desktop after it.
 + *
 + * The text follows the first language in Locale preferences it has (Korean
 + * or English; English otherwise), as R AppMarket does: a table here, not
@@ -153,6 +157,8 @@ index 00000000..0824ad96
 +#include <Window.h>
 +
 +#include <StripeView.h>
++
++#include <OS.h>
 +
 +#include <math.h>
 +#include <stdio.h>
@@ -331,6 +337,29 @@ index 00000000..0824ad96
 +}
 +
 +
++/*!	Where renku_grow_boot (0046) is: on a new live overlay it gives the
++	boot volume the whole disk and asks, in an alert, to restart. Welcome
++	waits for the desktop that comes after the restart, rather than show
++	itself under that alert and be gone with the restart.
++*/
++enum GrowState { kGrowDone = 0, kGrowWorking, kGrowRestart };
++
++static GrowState
++grow_state()
++{
++	GrowState state = kGrowDone;
++	int32 cookie = 0;
++	team_info info;
++	while (get_next_team_info(&cookie, &info) == B_OK) {
++		if (strstr(info.args, "RenkuOS is giving its disk") != NULL)
++			return kGrowRestart;
++		if (strstr(info.args, "renku_grow_boot") != NULL)
++			state = kGrowWorking;
++	}
++	return state;
++}
++
++
 +static bool
 +get_flag_path(BPath& path)
 +{
@@ -388,6 +417,13 @@ index 00000000..0824ad96
 +		BTextView::MessageReceived(message);
 +		if (message->what == B_COLORS_UPDATED && Window() != NULL)
 +			Window()->PostMessage(kMsgRebuild);
++	}
++
++	// the size _Build() gives it, not one the layout works out from the
++	// width: that left the buttons below the window's bottom
++	virtual bool HasHeightForWidth()
++	{
++		return false;
 +	}
 +};
 +
@@ -604,7 +640,8 @@ index 00000000..0824ad96
 +		:
 +		BApplication(kSignature),
 +		fFirstRun(false),
-+		fWaits(0)
++		fWaits(0),
++		fSettled(0)
 +	{
 +	}
 +
@@ -635,9 +672,22 @@ index 00000000..0824ad96
 +	{
 +		switch (message->what) {
 +			case kMsgWait:
-+				if (be_roster->IsRunning(kDeskbarSignature) || ++fWaits > 60) {
-+					// (Deskbar's window, a moment later)
-+					snooze(1000000);
++			{
++				// Deskbar there, and renku_grow_boot done -- or waiting
++				// to restart, and then not now (at most a minute)
++				GrowState grow = grow_state();
++				if (grow == kGrowRestart) {
++					Quit();
++					break;
++				}
++				// (two seconds of that: renku_grow_boot, a job of the same
++				// login, may start a moment after Deskbar)
++				if (be_roster->IsRunning(kDeskbarSignature)
++						&& grow == kGrowDone)
++					fSettled++;
++				else
++					fSettled = 0;
++				if (fSettled >= 4 || ++fWaits > 120) {
 +					_Show();
 +				} else {
 +					BMessage wait(kMsgWait);
@@ -645,6 +695,7 @@ index 00000000..0824ad96
 +						500000, 1);
 +				}
 +				break;
++			}
 +
 +			case B_LOCALE_CHANGED:
 +				if (WindowAt(0) != NULL)
@@ -670,6 +721,7 @@ index 00000000..0824ad96
 +
 +	bool	fFirstRun;
 +	int32	fWaits;
++	int32	fSettled;
 +};
 +
 +

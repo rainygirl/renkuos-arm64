@@ -46,10 +46,10 @@
 #   - the Mac short of memory (RENKU_PRESSURE_FILE): the launcher takes what
 #     RenkuOS can spare from its balloon statistics, RenkuOS keeps
 #     answering, and it all comes back once the pressure is gone (0073);
-#   - the first start (0118): the Welcome window comes up once on the new
-#     home disk's first desktop, in the Mac's language, and is closed
-#     (welcome.ppm); the launcher says when the desktop is up, and the Mac
-#     gets one notification that RenkuOS is ready;
+#   - the first start (0118): the launcher says when the desktop is up,
+#     and the Mac gets one notification that RenkuOS is ready; the Welcome
+#     window waits for the restart renku_grow_boot asks for on a new
+#     overlay (it comes up on the third boot below);
 #   - the power button: QMP system_powerdown alone powers the guest off
 #     (0049).
 # A failed check leaves fail-<n>.txt (the guest's syslog and processes, the
@@ -59,12 +59,14 @@
 #   - a file written in the first boot is still in the home folder, and the
 #     SSH key with it;
 #   - the app installed in the first boot is installed again (0052);
-#   - no Welcome window, and no second notification that RenkuOS is ready
-#     (0118);
+#   - no second notification that RenkuOS is ready, and the Welcome window
+#     waits again (a new overlay, 0118);
 #   - renku_grow_boot left BFS its setting on the boot volume (0046, 0108).
 # Then a boot of that same overlay, after the session saved and picked up:
 #   - /boot fills the overlay, the home folder is intact, and renku_grow_boot
-#     has nothing more to do (and took its setting away).
+#     has nothing more to do (and took its setting away);
+#   - the Welcome window comes up, once, in the Mac's language (welcome.ppm),
+#     and closes (0118); and on the boot after that it does not.
 # And a last one: the power button pressed right after the ssh login (under
 # TCG before the desktop is up, the login's scripts running) powers the
 # guest off (0109).
@@ -567,32 +569,67 @@ else
 	fail "no Tracker and Deskbar after ${STEP_TIMEOUT}s"
 fi
 
-# The first start (0118): the Welcome window, once, on the new home disk's
-# first desktop -- English, the language the test gives the Mac -- closed
-# before the screen is looked at below; the launcher's "desktop:" line,
-# and one notification that RenkuOS is ready
+# The first start (0118): the launcher's "desktop:" line and one
+# notification that RenkuOS is ready. The Welcome window comes up once for
+# the home disk, on a desktop renku_grow_boot asks no restart on (check_welcome,
+# on every boot below)
 welcome_count() { guest 'ps' 2>/dev/null | grep -c '/system/apps/Welcome' || true; }
 desktop_said() { grep -q '^desktop:' "$LOG"; }
 ready_notes() { grep -c '^RenkuOS is ready|' "$E2E_DIR/notifications" 2>/dev/null || true; }
 WELCOME_TESTED=0
+WELCOME_SEEN=0
+check_welcome() {	# $1 = which boot
+	[ "$WELCOME_TESTED" = 1 ] || return 0
+	if ! wait_for "$STEP_TIMEOUT" desktop_said; then
+		fail "$1: the launcher never said the desktop is up"
+		return 0
+	fi
+	local i decided="" title count
+	if [ "$WELCOME_SEEN" = 1 ]; then
+		# the desktop's jobs started (renku_mac answered), and a while
+		# more: Welcome would have shown itself by then
+		sleep 30
+		if [ "$(welcome_count)" = 0 ]; then
+			pass "$1: no Welcome window, it was shown on an earlier boot"
+		else
+			fail "$1: Welcome runs again ($(welcome_count))"
+		fi
+		return 0
+	fi
+	for i in $(seq 1 60); do
+		if welcome_shown; then decided=shown; break; fi
+		if grow_restart_pending; then decided=restart; break; fi
+		sleep 2
+	done
+	case "$decided" in
+		restart)
+			sleep 10
+			if [ "$(welcome_count)" = 0 ] && ! welcome_shown; then
+				pass "$1: Welcome waits for the restart renku_grow_boot asks for"
+			else
+				fail "$1: Welcome came up under renku_grow_boot's restart alert"
+			fi ;;
+		shown)
+			WELCOME_SEEN=1
+			title="$(guest 'hey application/x-vnd.Renku-Welcome get Title of Window 0' 2>/dev/null \
+				| sed -n 's/.*"result" (B_STRING_TYPE) : "\(.*\)"$/\1/p')"
+			count="$(welcome_count)"
+			if [ "$title" = Welcome ] && [ "$count" = 1 ]; then
+				pass "$1: the Welcome window is up (\"$title\", one of it)"
+			else
+				fail "$1: the Welcome window: title \"$title\", $count running"
+			fi
+			sleep 2
+			screenshot welcome >/dev/null || true
+			guest 'hey application/x-vnd.Renku-Welcome quit' >/dev/null 2>&1 || true
+			gone() { [ "$(welcome_count)" = 0 ]; }
+			wait_for 30 gone && pass "$1: the Welcome window closes" || fail "$1: Welcome still runs after quit" ;;
+		*)
+			fail "$1: no Welcome window, and no restart asked for, within 120s" ;;
+	esac
+}
 if guest 'test -x /system/apps/Welcome'; then
 	WELCOME_TESTED=1
-	if wait_for 120 welcome_shown; then
-		title="$(guest 'hey application/x-vnd.Renku-Welcome get Title of Window 0' 2>/dev/null \
-			| sed -n 's/.*"result" (B_STRING_TYPE) : "\(.*\)"$/\1/p')"
-		count="$(welcome_count)"
-		if [ "$title" = Welcome ] && [ "$count" = 1 ]; then
-			pass "the Welcome window is up on the first desktop (\"$title\", one of it)"
-		else
-			fail "the Welcome window: title \"$title\", $count running"
-		fi
-		screenshot welcome >/dev/null || true
-		guest 'hey application/x-vnd.Renku-Welcome quit' >/dev/null 2>&1 || true
-		gone() { [ "$(welcome_count)" = 0 ]; }
-		wait_for 30 gone && pass "the Welcome window closes" || fail "Welcome still runs after quit"
-	else
-		fail "no Welcome window on the first desktop of a new home disk within 120s"
-	fi
 	if wait_for 60 desktop_said; then
 		pass "the launcher says the desktop is up ($(grep -m1 '^desktop:' "$LOG" | sed 's/^desktop: *//'))"
 	else
@@ -604,6 +641,7 @@ if guest 'test -x /system/apps/Welcome'; then
 	else
 		fail "notifications that RenkuOS is ready: $(ready_notes)"
 	fi
+	check_welcome "boot 1"
 else
 	skip_check "no Welcome in the image (0118)"
 fi
@@ -1422,22 +1460,11 @@ if [ "$TRIM_TESTED" = 1 ]; then
 	fi
 fi
 if [ "$WELCOME_TESTED" = 1 ]; then
-	# the desktop's jobs started (renku_mac answered), and a while more:
-	# Welcome's job would have shown it by then, as on the first boot
-	if wait_for "$STEP_TIMEOUT" desktop_said; then
-		sleep 20
-		if [ "$(welcome_count)" = 0 ] && welcome_shown; then
-			pass "no Welcome window on a later boot of the same home folder"
-		else
-			fail "a later boot: $(welcome_count) Welcome running"
-		fi
-		if [ "$(ready_notes)" = 1 ]; then
-			pass "no second notification that RenkuOS is ready"
-		else
-			fail "a later boot: $(ready_notes) notifications that RenkuOS is ready"
-		fi
+	check_welcome "boot 2"
+	if [ "$(ready_notes)" = 1 ]; then
+		pass "no second notification that RenkuOS is ready"
 	else
-		fail "a later boot: the launcher never said the desktop is up"
+		fail "boot 2: $(ready_notes) notifications that RenkuOS is ready"
 	fi
 fi
 if [ "$APPS_TESTED" = 1 ]; then
@@ -1525,6 +1552,7 @@ if [ "$GROW_TESTED" = 1 ]; then
 		else
 			fail "the home folder lost its file when /boot grew"
 		fi
+		check_welcome "boot 4"
 		# nothing more to do: no second move, no restart, the setting gone
 		again="$(guest '/bin/renku_grow_boot; echo "exit $?"' 2>&1 || true)"
 		if grep -q 'already fills' <<<"$again" && grep -q '^exit 0$' <<<"$again" \
@@ -1545,6 +1573,26 @@ if [ "$GROW_TESTED" = 1 ]; then
 	else
 		fail "the guest did not power off within 180s of the power button"
 		stop_guest
+	fi
+fi
+
+# --- and the boot after: no Welcome window again ----------------------------
+if [ "$WELCOME_TESTED" = 1 ]; then
+	[ "$WELCOME_SEEN" = 1 ] || fail "the Welcome window never came up"
+	if [ "$WELCOME_SEEN" = 1 ] && start_guest; then
+		if ssh_login "$SSH_TIMEOUT" "ssh on the boot after Welcome"; then
+			check_welcome "boot $BOOT"
+		else
+			fail "ssh: no login on the boot after Welcome"
+		fi
+		qmp system_powerdown || fail "QMP system_powerdown failed"
+		if wait_for 180 launcher_gone; then
+			wait "$LAUNCHER" 2>/dev/null || true
+			LAUNCHER=""
+		else
+			fail "the guest did not power off within 180s of the power button"
+			stop_guest
+		fi
 	fi
 fi
 

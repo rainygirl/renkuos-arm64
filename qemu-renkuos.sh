@@ -448,6 +448,10 @@ fi
 if [ "${FOREGROUND:-0}" = 1 ]; then
   exec ./run-qemu-renku-arm64.sh --live "$@"
 fi
+# (a new overlay: renku_grow_boot gives it the whole disk and asks for a
+# restart, arm64-patch 0046)
+NEW_OVERLAY=0
+[ -f "$OVERLAY" ] || NEW_OVERLAY=1
 nohup ./run-qemu-renku-arm64.sh --live "$@" > "$LOG" 2>&1 &
 pid=$!
 echo "Started (log: $LOG)."
@@ -483,7 +487,12 @@ while :; do
   if grep -q '^desktop:' "$LOG" 2>/dev/null; then
     printf '\r\033[K'
     log "RenkuOS is ready (${elapsed} s)"
-    say "The Welcome window on its desktop shows what RenkuOS and $where share."
+    if [ "$NEW_OVERLAY" = 1 ]; then
+      say "It asks to restart once, to give its disk the whole virtual drive: let it."
+      say "The Welcome window on the desktop after that shows what RenkuOS and $where share."
+    else
+      say "The Welcome window on its desktop shows what RenkuOS and $where share."
+    fi
     exit 0
   fi
   if [ "$elapsed" -ge 600 ]; then
