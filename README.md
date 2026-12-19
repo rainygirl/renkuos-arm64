@@ -838,6 +838,18 @@ ISO keeps a copy of each in this repository's `build-deps` prerelease, which
 the build falls back to, and a daily workflow (`.github/workflows/deps.yml`,
 `tools/build-deps.py`) fails if one is gone from its server with no copy.
 
+The build applies `arm64-patch/patches` to one pinned RenkuOS/Source commit,
+and upstream takes over some of what they do as it moves on. Every day the
+Patches upstream workflow (`.github/workflows/patches-upstream.yml`,
+`tools/patch-upstream.py`) applies them, in order, to upstream's current main
+instead and reports, in the run's summary, each patch that main already has
+(it reverse-applies, or every hunk of it does), has part of, or no longer
+takes, and the state of each pull request `arm64-patch/upstream-prs.tsv`
+lists. It fails only for something to do now -- a patch wholly upstream or a
+listed PR merged: retire it -- not for patches that conflict with main, which
+matter only when the pin moves. `tools/patch-upstream.py [--ref <ref>]` runs
+the same check here.
+
 This port's own packages (R AppMarket, the image translators, the Korean
 input method, R Chromium) are published in RENKU Apps. One whose pinned
 version is still published there goes on the image as the file RENKU Apps
