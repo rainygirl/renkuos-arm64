@@ -125,6 +125,12 @@ stage_angle() {
 				d="$(dirname "$d")"
 			done
 		done < "$WORK/angle-third-party.txt"
+		# code of others kept inside ANGLE's own sources (src/common/third_party/
+		# xxhash and the like: files of its targets, not targets of their own)
+		find src -path '*/third_party/*' -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) | while read -r f; do
+			mkdir -p "$lic/$(dirname "$f")"
+			cp "$f" "$lic/$f"
+		done
 		echo "ANGLE licenses: $(find "$lic" -type f | wc -l) files"
 	)
 	# for libepoxy's headers check and QEMU's has_header: pkg-config files.

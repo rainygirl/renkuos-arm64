@@ -72,7 +72,7 @@ jobs:
         id: angle-cache
         with:
           path: qv/angle-prefix
-          key: angle-metal-${{ steps.pins.outputs.angle }}-2
+          key: angle-metal-${{ steps.pins.outputs.angle }}-3
       - name: Tools
         run: |
           brew install meson ninja pkg-config glib pixman libslirp libusb zstd libpng jpeg-turbo
@@ -89,7 +89,7 @@ jobs:
         if: steps.angle-cache.outputs.cache-hit != 'true'
         with:
           path: qv/angle-prefix
-          key: angle-metal-${{ steps.pins.outputs.angle }}-2
+          key: angle-metal-${{ steps.pins.outputs.angle }}-3
       - name: libepoxy, virglrenderer, QEMU, the bundle
         run: tools/qemu-virgl/build.sh epoxy virgl qemu bundle
       - name: Its licenses
