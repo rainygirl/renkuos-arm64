@@ -9,14 +9,18 @@
 #          (E2E_VIRGL_ONLY) on the latest release's live ISO with
 #          RENKU_GPU=virgl
 #
-# No release is made from here. Also on a push to the virgl branch that
-# changes what it builds or tests (a workflow only on that branch cannot be
-# started by hand).
+# No release is made from here: the Release workflow takes the bundle of the
+# newest run of this on main that built (its artifact is kept 90 days; after
+# that the release before's own copy) and publishes it, signed with the
+# images (qemu-virgl-macos-arm64.tar.gz in SHA256SUMS), for the launcher to
+# fetch with RENKU_GPU=virgl (tools/qemu-virgl/fetch.sh). Also on a push to
+# main or the virgl branch that changes what it builds or tests (a workflow
+# only on a branch cannot be started by hand).
 name: QEMU with virgl
 
 on:
   push:
-    branches: [virgl]
+    branches: [main, virgl]
     paths:
       - tools/qemu-virgl/**
       - .github/workflows/qemu-virgl.yml
@@ -68,7 +72,7 @@ jobs:
         id: angle-cache
         with:
           path: qv/angle-prefix
-          key: angle-metal-${{ steps.pins.outputs.angle }}-1
+          key: angle-metal-${{ steps.pins.outputs.angle }}-2
       - name: Tools
         run: |
           brew install meson ninja pkg-config glib pixman libslirp libusb zstd libpng jpeg-turbo
@@ -85,14 +89,21 @@ jobs:
         if: steps.angle-cache.outputs.cache-hit != 'true'
         with:
           path: qv/angle-prefix
-          key: angle-metal-${{ steps.pins.outputs.angle }}-1
+          key: angle-metal-${{ steps.pins.outputs.angle }}-2
       - name: libepoxy, virglrenderer, QEMU, the bundle
         run: tools/qemu-virgl/build.sh epoxy virgl qemu bundle
+      - name: Its licenses
+        run: |
+          # (what a release publishes must carry every part's license)
+          tar -tzf qv/out/qemu-virgl-macos-arm64.tar.gz | grep '^qemu-virgl/LICENSES/' | sort | tee licenses.txt
+          for part in qemu virglrenderer libepoxy angle homebrew; do
+            grep -q "^qemu-virgl/LICENSES/$part/." licenses.txt || { echo "::error::no license for $part in the bundle"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: qemu-virgl-macos-arm64
           path: qv/out/qemu-virgl-macos-arm64.tar.gz
-          retention-days: 30
+          retention-days: 90
       - name: Keep the build logs
         if: failure()
         uses: actions/upload-artifact@v4
