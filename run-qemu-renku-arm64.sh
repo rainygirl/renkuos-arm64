@@ -252,6 +252,15 @@
 #   renku_macfs (arm64-patch 0064, userlandfs) connects to 10.0.2.100:2284,
 #   a guestfwd that has QEMU start tools/mac-folder.pl for the connection,
 #   confined to that folder; nothing else on the Mac or the LAN reaches it.
+#   RENKU_MAC_FOLDER_9P=1 shares the same folder over virtio-9p instead
+#   (QEMU's -fsdev local, security_model=none: files are the Mac user's,
+#   with the modes they have on the Mac), which the guest's virtio_9p file
+#   system (arm64-patch 0118) mounts as /Mac: no perl in between, and
+#   faster, but what changes on the Mac side reaches Tracker only when it
+#   looks again (9P tells the guest of no change). RENKU_9P_FOLDER=<folder>
+#   shares one more folder over virtio-9p, as /<its name> (the bytes
+#   [A-Za-z0-9._-] of it, 31 at most: QEMU's limit for a tag). An image
+#   without 0118 leaves the virtio-9p devices alone.
 #
 #   A guest built without 0047 just never answers and nothing is mounted.
 #   RENKU_SHARE=0 turns the mount off (the port stays forwarded: it is also
@@ -1100,6 +1109,8 @@ fi
 # RUN_DIR, the server and its name file are there too: guestfwd splits at
 # spaces and commas, and a folder's path may hold either.
 MAC_FOLDER_FWD=""
+MAC_FOLDER_VIA=""
+NINEP_ARGS=()
 MAC_FOLDER="${RENKU_MAC_FOLDER-$HOME/RenkuOS}"
 if [ "$MAC_FOLDER" != "0" ] && [ -n "$MAC_FOLDER" ] && [ -f "$DIR/tools/mac-folder.pl" ]; then
 	if [ -z "${RENKU_MAC_FOLDER:-}" ]; then
@@ -1110,15 +1121,40 @@ if [ "$MAC_FOLDER" != "0" ] && [ -n "$MAC_FOLDER" ] && [ -f "$DIR/tools/mac-fold
 	fi
 	if [ -d "$MAC_FOLDER" ]; then
 		ln -s "$(cd "$MAC_FOLDER" && pwd)" "$RUN_DIR/mac-folder"
-		cp "$DIR/tools/mac-folder.pl" "$RUN_DIR/mac-folder.pl"
-		printf '%s\n' "$mac_folder_name" > "$RUN_DIR/mac-folder-name"
-		MAC_FOLDER_FWD=",guestfwd=tcp:10.0.2.100:2284-cmd:perl $RUN_DIR/mac-folder.pl $RUN_DIR/mac-folder $RUN_DIR/mac-folder-name"
+		if [ "${RENKU_MAC_FOLDER_9P:-0}" = "1" ]; then
+			# The volume's name rides in the tag, "renku_mac:<name>" (0118),
+			# when it fits QEMU's 31 bytes.
+			tag="renku_mac:$mac_folder_name"
+			case "$tag" in *,*) tag="renku_mac:Mac" ;; esac
+			[ "$(printf '%s' "$tag" | wc -c)" -le 31 ] || tag="renku_mac:Mac"
+			NINEP_ARGS+=(-fsdev "local,id=mac9p,path=${RUN_DIR//,/,,}/mac-folder,security_model=none"
+				-device "virtio-9p-pci,fsdev=mac9p,mount_tag=$tag,disable-legacy=on")
+			MAC_FOLDER_VIA="virtio-9p"
+		else
+			cp "$DIR/tools/mac-folder.pl" "$RUN_DIR/mac-folder.pl"
+			printf '%s\n' "$mac_folder_name" > "$RUN_DIR/mac-folder-name"
+			MAC_FOLDER_FWD=",guestfwd=tcp:10.0.2.100:2284-cmd:perl $RUN_DIR/mac-folder.pl $RUN_DIR/mac-folder $RUN_DIR/mac-folder-name"
+		fi
 	else
 		echo "RENKU_MAC_FOLDER: $MAC_FOLDER is not a folder; RenkuOS gets none" >&2
 		MAC_FOLDER=""
 	fi
 else
 	MAC_FOLDER=""
+fi
+# One more folder over virtio-9p (0118), as /<tag> in RenkuOS.
+NINEP_FOLDER=""
+if [ -n "${RENKU_9P_FOLDER:-}" ]; then
+	if [ -d "$RENKU_9P_FOLDER" ]; then
+		NINEP_TAG="$(printf '%s' "$(basename "$RENKU_9P_FOLDER")" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | cut -c1-31)"
+		case "$NINEP_TAG" in ""|.*|renku_mac*) NINEP_TAG="host_folder" ;; esac
+		ln -s "$(cd "$RENKU_9P_FOLDER" && pwd)" "$RUN_DIR/9p-folder"
+		NINEP_ARGS+=(-fsdev "local,id=host9p,path=${RUN_DIR//,/,,}/9p-folder,security_model=none"
+			-device "virtio-9p-pci,fsdev=host9p,mount_tag=$NINEP_TAG,disable-legacy=on")
+		NINEP_FOLDER="$RENKU_9P_FOLDER"
+	else
+		echo "RENKU_9P_FOLDER: $RENKU_9P_FOLDER is not a folder; RenkuOS gets none" >&2
+	fi
 fi
 
 # Smooth scrolling (arm64-patch 0060): QEMU hands the guest a trackpad's
@@ -1595,7 +1631,8 @@ echo "qmp:      $QMP"
 echo "screen:   $RES"
 [ -z "$QEMU_DIR" ] || echo "qemu:     $QEMU_DIR ($(qemu-system-aarch64 --version 2>/dev/null | head -1))"
 [ "$GPU_MODE" = 2d ] || echo "gpu:      virgl ($([ "$OS" = Darwin ] && echo "cocoa, gl=$GPU_GL" || { [ "$HEADLESS" = 0 ] && echo "$LINUX_UI, gl=on"; } || echo "egl-headless, $RENDER_NODE"))"
-[ -z "$MAC_FOLDER" ] || echo "folder:   $MAC_FOLDER, /Mac in RenkuOS"
+[ -z "$MAC_FOLDER" ] || echo "folder:   $MAC_FOLDER, /Mac in RenkuOS${MAC_FOLDER_VIA:+ ($MAC_FOLDER_VIA)}"
+[ -z "$NINEP_FOLDER" ] || echo "folder:   $NINEP_FOLDER, /$NINEP_TAG in RenkuOS (virtio-9p)"
 
 AUDIO="${RENKU_AUDIO:-coreaudio}"
 [ "$OS" = "Darwin" ] || AUDIO="${RENKU_AUDIO:-none}"
@@ -1667,6 +1704,11 @@ qemu_args_for() {
 		-device usb-kbd,bus=usb.0 \
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
+	# folders of the host over virtio-9p (0118): RENKU_MAC_FOLDER_9P,
+	# RENKU_9P_FOLDER
+	if [ "${#NINEP_ARGS[@]}" -gt 0 ]; then
+		printf '%s\n' "${NINEP_ARGS[@]}"
+	fi
 	# SPICE's agent and WebDAV ports (arm64-patch 0083, 0085, 0086) on UNIX
 	# sockets in RENKU_AGENT_SOCKETS (agent.sock, webdav.sock), as UTM or a
 	# SPICE client would give them: for tests/vm-agent.sh, which plays the

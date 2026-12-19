@@ -1,0 +1,3279 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_9p: a folder of the host as a volume, over virtio-9p (9P2000.L)
+
+A folder of the Mac reached RenkuOS only through renku_macfs (0064), a
+userlandfs add-on speaking a line protocol to a perl script QEMU starts
+for every connection (tools/mac-folder.pl). QEMU itself can share a
+folder: "-fsdev local" with a virtio-9p-pci device, the 9P2000.L server
+that Linux guests mount with "-t 9p -o trans=virtio". It runs on macOS
+hosts too (since QEMU 7.0); virtio-fs does not, its virtiofsd being
+Linux-only, and QEMU on macOS has no vhost-user-fs-pci at all. Haiku had
+the device ID and nothing else; no 9P client exists in Haiku, HaikuPorts
+or the Haiku forks looked at (air/OS among them). One repository,
+antiartificial/haiku-9p (2026-02, no license file), has an untested
+sketch; nothing of it is used here.
+
+This adds both halves, written for this port:
+
+- drivers/misc/virtio_9p: every virtio-9p device (virtio ID 9) is
+  published as /dev/misc/virtio_9p/<n>. Reading it gives its mount tag.
+  VIRTIO_9P_TRANSACT (headers/private/virtio/virtio_9p.h) sends one 9P
+  message and returns the reply: four messages in flight at most, each
+  with a request and a reply buffer of its own (physically contiguous,
+  512 KiB each, or less if memory is short), the slot's number as the
+  message's tag. The reply is split so a read's data goes straight to
+  the caller's buffer. The tag is read from configuration offset 0, in
+  one piece: a 4-byte read at offset 2 would be unaligned device memory.
+
+- file_systems/virtio_9p: a kernel file system speaking 9P2000.L over
+  it -- "mount -t virtio_9p -p <tag> <directory>". Read and write, create,
+  mkdir, unlink, rmdir, rename (Trenameat), symlinks, hard links, chmod,
+  chown, truncate and utimes (Tsetattr), statfs, and read_pages/
+  write_pages so files can be mapped. Names go
+  through as they are (UTF-8, NFD from a Mac as the Mac keeps them),
+  offsets are 64-bit, transfers as large as the negotiated message size.
+  Nothing is cached in the guest: every call asks the host, so the
+  guest sees the host's files as they are, and what it writes is on the
+  host when the call returns. The node monitor hears of what this file
+  system does itself; what changes on the host side is seen at the next
+  look (9P has no notifications). Nodes are the host's inode numbers
+  (qid.path); since the VFS asks for a node by number alone, every node
+  seen keeps a record of its parent and name to walk to it again, and a
+  lookup hands the fid it walked to get_vnode. The volume is named after
+  the tag, or what follows its first colon ("renku_mac:Projects").
+  Shared (B_FS_IS_SHARED), like renku_macfs's /Mac.
+
+- renku-mac-folder mounts every virtio-9p device first, by tag:
+  "renku_mac[:<name>]" as /Mac (then renku_macfs is not tried), any other
+  as /<tag>. The launcher offers /Mac over virtio-9p with
+  RENKU_MAC_FOLDER_9P=1 (security_model=none: the files stay the Mac
+  user's, with their own modes), and one more folder with
+  RENKU_9P_FOLDER; renku_macfs stays the default for /Mac, for the
+  Tracker updates it has (0066). tests/desktop-e2e.sh checks /host9p:
+  contents, a decomposed Hangul name, mode and time from the host;
+  writes, renames, removals, chmod and utimes back; a 40 MB file intact
+  both ways.
+
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index 4f369414..f9593e9f 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -478,6 +478,7 @@ SYSTEM_ADD_ONS_FILE_SYSTEMS =
+ 	ramfs
+ 	reiserfs
+ 	udf
++	virtio_9p
+ 	write_overlay
+ ;
+ 
+diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
+index 4c78b890..f33d7256 100644
+--- a/build/jam/packages/Haiku
++++ b/build/jam/packages/Haiku
+@@ -201,6 +201,7 @@ AddNewDriversToPackage hyperv :
+ # vm_agent (clipboard and file sharing with the virtual machine's host)
+ AddNewDriversToPackage misc :
+ 	virtio_console
++	virtio_9p
+ 	;
+ 
+ # legacy drivers
+diff --git a/headers/private/virtio/virtio_9p.h b/headers/private/virtio/virtio_9p.h
+new file mode 100644
+index 00000000..82dcd384
+--- /dev/null
++++ b/headers/private/virtio/virtio_9p.h
+@@ -0,0 +1,55 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _VIRTIO_9P_H
++#define _VIRTIO_9P_H
++
++
++#include <Drivers.h>
++
++
++/*!	The interface between the virtio_9p driver (drivers/misc/virtio_9p) and
++	the virtio_9p file system (file_systems/virtio_9p).
++
++	Every virtio-9p device (QEMU's virtio-9p-pci, "-virtfs") is published as
++	/dev/misc/virtio_9p/<n>. Reading the device gives its mount tag. The file
++	system sends 9P messages through VIRTIO_9P_TRANSACT: the driver puts the
++	request and its payload into one buffer the device reads, sets the
++	message's tag, and splits the reply between `reply` (its first
++	`replySize` bytes) and `replyData` (the rest), so that the data of a read
++	goes straight to the caller's buffer. The pointers may be user or kernel
++	addresses.
++*/
++
++
++#define VIRTIO_9P_DEVICE_DIRECTORY	"/dev/misc/virtio_9p"
++#define VIRTIO_9P_MAX_TAG_LENGTH	255
++
++
++enum {
++	VIRTIO_9P_GET_INFO = B_DEVICE_OP_CODES_END + 0x9900,
++	VIRTIO_9P_TRANSACT
++};
++
++
++struct virtio_9p_info {
++	uint32		max_message_size;
++	char		tag[VIRTIO_9P_MAX_TAG_LENGTH + 1];
++};
++
++
++struct virtio_9p_transaction {
++	const void*	request;
++	size_t		requestSize;
++	const void*	requestData;
++	size_t		requestDataSize;
++	void*		reply;
++	size_t		replySize;
++	void*		replyData;
++	size_t		replyDataSize;
++	size_t		replyLength;	// out: the whole reply's length
++};
++
++
++#endif	// _VIRTIO_9P_H
+diff --git a/src/add-ons/kernel/drivers/misc/Jamfile b/src/add-ons/kernel/drivers/misc/Jamfile
+index ccec77f5..43727d8b 100644
+--- a/src/add-ons/kernel/drivers/misc/Jamfile
++++ b/src/add-ons/kernel/drivers/misc/Jamfile
+@@ -22,3 +22,6 @@ KernelAddon <driver>test :
+ # the ports of a VirtIO serial device ("virtio-serial"), for the agents that
+ # talk to the virtual machine's host (vm_agent)
+ SubInclude HAIKU_TOP src add-ons kernel drivers misc virtio_console ;
++
++# a folder of the host over 9P ("virtio-9p-pci"), for the virtio_9p file system
++SubInclude HAIKU_TOP src add-ons kernel drivers misc virtio_9p ;
+diff --git a/src/add-ons/kernel/drivers/misc/virtio_9p/Jamfile b/src/add-ons/kernel/drivers/misc/virtio_9p/Jamfile
+new file mode 100644
+index 00000000..82c73a3d
+--- /dev/null
++++ b/src/add-ons/kernel/drivers/misc/virtio_9p/Jamfile
+@@ -0,0 +1,8 @@
++SubDir HAIKU_TOP src add-ons kernel drivers misc virtio_9p ;
++
++UsePrivateKernelHeaders ;
++UsePrivateHeaders drivers virtio ;
++
++KernelAddon virtio_9p :
++	virtio_9p.cpp
++	;
+diff --git a/src/add-ons/kernel/drivers/misc/virtio_9p/virtio_9p.cpp b/src/add-ons/kernel/drivers/misc/virtio_9p/virtio_9p.cpp
+new file mode 100644
+index 00000000..789a3ea2
+--- /dev/null
++++ b/src/add-ons/kernel/drivers/misc/virtio_9p/virtio_9p.cpp
+@@ -0,0 +1,606 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	VirtIO 9P transport ("virtio-9p-pci", QEMU's -virtfs/-fsdev).
++
++	A folder of the host, shared over the 9P protocol. This driver only
++	carries the messages: every device is published as
++	/dev/misc/virtio_9p/<n>, reading it gives the device's mount tag, and the
++	virtio_9p file system (src/add-ons/kernel/file_systems/virtio_9p) speaks
++	9P2000.L through VIRTIO_9P_TRANSACT (headers/private/virtio/virtio_9p.h).
++
++	A few messages can be in flight at once, each with a request and a reply
++	buffer of its own (kSlotCount slots). The driver gives every message its
++	slot's number as its 9P tag, so the tags in flight are always distinct.
++*/
++
++
++#include <new>
++#include <stdio.h>
++#include <string.h>
++
++#include <ByteOrder.h>
++#include <KernelExport.h>
++#include <OS.h>
++#include <device_manager.h>
++#include <virtio.h>
++
++#include <condition_variable.h>
++#include <kernel.h>
++#include <lock.h>
++#include <util/AutoLock.h>
++
++#include <virtio_9p.h>
++
++
++//#define TRACE_VIRTIO_9P
++#ifdef TRACE_VIRTIO_9P
++#	define TRACE(x...) dprintf("virtio_9p: " x)
++#else
++#	define TRACE(x...) ;
++#endif
++#define ERROR(x...)		dprintf("virtio_9p: " x)
++
++
++#define VIRTIO_9P_DRIVER_MODULE_NAME "drivers/misc/virtio_9p/driver_v1"
++#define VIRTIO_9P_DEVICE_MODULE_NAME "drivers/misc/virtio_9p/device_v1"
++#define VIRTIO_9P_DEVICE_ID_GENERATOR "virtio_9p/device_id"
++
++#define VIRTIO_9P_F_MOUNT_TAG	(1 << 0)
++
++
++static const uint32 kSlotCount = 4;
++// The largest message: 512 KiB, or less if the memory for it is not to be
++// had in one piece. The file system asks the server for at most this.
++static const size_t kMaxMessageSize = 512 * 1024;
++static const size_t kMinMessageSize = 64 * 1024;
++
++
++struct Slot {
++	area_id				area;
++	uint8*				request;
++	phys_addr_t			requestPhysical;
++	uint8*				reply;
++	phys_addr_t			replyPhysical;
++	ConditionVariable	condition;
++	bool				done;
++	uint32				usedLength;
++};
++
++
++struct Virtio9PDevice {
++	device_node*			node;
++
++	virtio_device_interface* virtio;
++	virtio_device			virtioDevice;
++	virtio_queue			queue;
++	uint64					features;
++
++	char					tag[VIRTIO_9P_MAX_TAG_LENGTH + 1];
++	size_t					messageSize;
++
++	mutex					initLock;
++	bool					initialized;
++
++	sem_id					freeSlots;
++	spinlock				slotLock;
++	uint32					busySlots;	// a bit per slot
++	Slot					slots[kSlotCount];
++};
++
++
++static device_manager_info* sDeviceManager;
++
++
++static status_t
++copy_memory(void* to, const void* from, size_t size)
++{
++	if (size == 0)
++		return B_OK;
++	if (IS_USER_ADDRESS(to) || IS_USER_ADDRESS(from))
++		return user_memcpy(to, from, size);
++	memcpy(to, from, size);
++	return B_OK;
++}
++
++
++static void
++virtio_9p_queue_callback(void* driverCookie, void* cookie)
++{
++	Virtio9PDevice* device = (Virtio9PDevice*)cookie;
++
++	void* slotCookie;
++	uint32 usedLength;
++	while (device->virtio->queue_dequeue(device->queue, &slotCookie,
++			&usedLength)) {
++		Slot* slot = (Slot*)slotCookie;
++		if (slot == NULL)
++			continue;
++		slot->usedLength = usedLength;
++		slot->done = true;
++		slot->condition.NotifyAll();
++	}
++}
++
++
++static void
++free_slots(Virtio9PDevice* device)
++{
++	for (uint32 i = 0; i < kSlotCount; i++) {
++		if (device->slots[i].area >= 0)
++			delete_area(device->slots[i].area);
++		device->slots[i].area = -1;
++	}
++}
++
++
++static status_t
++allocate_slots(Virtio9PDevice* device)
++{
++	for (size_t size = kMaxMessageSize; size >= kMinMessageSize; size /= 2) {
++		bool allocated = true;
++		for (uint32 i = 0; i < kSlotCount; i++) {
++			Slot& slot = device->slots[i];
++			void* address;
++			// request and reply, each in one physical piece
++			slot.area = create_area("virtio_9p message", &address,
++				B_ANY_KERNEL_ADDRESS, size * 2, B_CONTIGUOUS,
++				B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA);
++			if (slot.area < 0) {
++				allocated = false;
++				break;
++			}
++			physical_entry entry;
++			if (get_memory_map(address, size * 2, &entry, 1) != B_OK) {
++				allocated = false;
++				break;
++			}
++			slot.request = (uint8*)address;
++			slot.requestPhysical = entry.address;
++			slot.reply = (uint8*)address + size;
++			slot.replyPhysical = entry.address + size;
++		}
++		if (allocated) {
++			device->messageSize = size;
++			return B_OK;
++		}
++		free_slots(device);
++	}
++	return B_NO_MEMORY;
++}
++
++
++static status_t
++virtio_9p_transact(Virtio9PDevice* device, virtio_9p_transaction* transaction)
++{
++	size_t requestLength = transaction->requestSize
++		+ transaction->requestDataSize;
++	if (transaction->requestSize < 7 || requestLength > device->messageSize
++		|| requestLength < transaction->requestSize)
++		return B_BAD_VALUE;
++
++	status_t status = acquire_sem_etc(device->freeSlots, 1, B_CAN_INTERRUPT, 0);
++	if (status != B_OK)
++		return status;
++
++	uint32 index = 0;
++	{
++		InterruptsSpinLocker locker(device->slotLock);
++		while ((device->busySlots & (1 << index)) != 0)
++			index++;
++		device->busySlots |= 1 << index;
++	}
++	Slot* slot = &device->slots[index];
++
++	status = copy_memory(slot->request, transaction->request,
++		transaction->requestSize);
++	if (status == B_OK) {
++		status = copy_memory(slot->request + transaction->requestSize,
++			transaction->requestData, transaction->requestDataSize);
++	}
++	if (status == B_OK) {
++		// size[4] type[1] tag[2]: the length and the tag are ours
++		uint32 length = B_HOST_TO_LENDIAN_INT32(requestLength);
++		memcpy(slot->request, &length, 4);
++		uint16 tag = B_HOST_TO_LENDIAN_INT16(index);
++		memcpy(slot->request + 5, &tag, 2);
++
++		physical_entry entries[2];
++		entries[0].address = slot->requestPhysical;
++		entries[0].size = requestLength;
++		entries[1].address = slot->replyPhysical;
++		entries[1].size = device->messageSize;
++
++		slot->done = false;
++		slot->usedLength = 0;
++		ConditionVariableEntry entry;
++		slot->condition.Add(&entry);
++		status = device->virtio->queue_request_v(device->queue, entries, 1, 1,
++			slot);
++		if (status == B_OK) {
++			// The device owns the buffers until it answers: no timeout, and
++			// no interruption.
++			while (!slot->done) {
++				entry.Wait();
++				if (!slot->done)
++					slot->condition.Add(&entry);
++			}
++		}
++	}
++
++	if (status == B_OK) {
++		uint32 replyLength = 0;
++		if (slot->usedLength >= 7) {
++			memcpy(&replyLength, slot->reply, 4);
++			replyLength = B_LENDIAN_TO_HOST_INT32(replyLength);
++		}
++		if (replyLength < 7 || replyLength > slot->usedLength
++			|| replyLength > device->messageSize) {
++			ERROR("bad reply: %" B_PRIu32 " bytes of %" B_PRIu32 "\n",
++				replyLength, slot->usedLength);
++			status = B_IO_ERROR;
++		} else {
++			size_t first = min_c(replyLength, transaction->replySize);
++			status = copy_memory(transaction->reply, slot->reply, first);
++			if (status == B_OK && replyLength > first) {
++				size_t rest = min_c(replyLength - first,
++					transaction->replyDataSize);
++				status = copy_memory(transaction->replyData,
++					slot->reply + first, rest);
++			}
++			transaction->replyLength = replyLength;
++		}
++	}
++
++	{
++		InterruptsSpinLocker locker(device->slotLock);
++		device->busySlots &= ~(1 << index);
++	}
++	release_sem(device->freeSlots);
++	return status;
++}
++
++
++//	#pragma mark - device module API
++
++
++static status_t
++virtio_9p_init_device(void* _info, void** _cookie)
++{
++	Virtio9PDevice* device = (Virtio9PDevice*)_info;
++
++	MutexLocker locker(device->initLock);
++	if (device->initialized) {
++		*_cookie = device;
++		return B_OK;
++	}
++
++	device_node* parent = sDeviceManager->get_parent_node(device->node);
++	status_t status = sDeviceManager->get_driver(parent,
++		(driver_module_info**)&device->virtio,
++		(void**)&device->virtioDevice);
++	sDeviceManager->put_node(parent);
++	if (status != B_OK)
++		return status;
++
++	status = device->virtio->negotiate_features(device->virtioDevice,
++		VIRTIO_9P_F_MOUNT_TAG, &device->features, NULL);
++	if (status != B_OK) {
++		ERROR("feature negotiation failed: %s\n", strerror(status));
++		return status;
++	}
++
++	device->tag[0] = '\0';
++	if ((device->features & VIRTIO_9P_F_MOUNT_TAG) != 0) {
++		// struct virtio_9p_config { le16 tag_len; u8 tag[]; }
++		uint16 tagLength = 0;
++		device->virtio->read_device_config(device->virtioDevice, 0,
++			&tagLength, sizeof(tagLength));
++		tagLength = B_LENDIAN_TO_HOST_INT16(tagLength);
++		if (tagLength > VIRTIO_9P_MAX_TAG_LENGTH - 2)
++			tagLength = VIRTIO_9P_MAX_TAG_LENGTH - 2;
++		// Read from offset 0, length and all: the tag starts at offset 2,
++		// and the transport reads 4 bytes at a time, which must be aligned
++		// (device memory on arm64).
++		uint8 config[VIRTIO_9P_MAX_TAG_LENGTH + 1];
++		device->virtio->read_device_config(device->virtioDevice, 0, config,
++			2 + tagLength);
++		memcpy(device->tag, config + 2, tagLength);
++		device->tag[tagLength] = '\0';
++	}
++
++	status = allocate_slots(device);
++	if (status != B_OK) {
++		ERROR("no memory for the message buffers\n");
++		return status;
++	}
++
++	device->freeSlots = create_sem(kSlotCount, "virtio_9p slots");
++	if (device->freeSlots < 0) {
++		status = device->freeSlots;
++		free_slots(device);
++		return status;
++	}
++
++	status = device->virtio->alloc_queues(device->virtioDevice, 1,
++		&device->queue, NULL);
++	if (status == B_OK) {
++		status = device->virtio->setup_interrupt(device->virtioDevice, NULL,
++			device);
++	}
++	if (status == B_OK) {
++		status = device->virtio->queue_setup_interrupt(device->queue,
++			virtio_9p_queue_callback, device);
++	}
++	if (status != B_OK) {
++		ERROR("queue setup failed: %s\n", strerror(status));
++		delete_sem(device->freeSlots);
++		device->freeSlots = -1;
++		free_slots(device);
++		return status;
++	}
++
++	dprintf("virtio_9p: \"%s\", messages up to %" B_PRIuSIZE " KiB\n",
++		device->tag, device->messageSize / 1024);
++	device->initialized = true;
++	*_cookie = device;
++	return B_OK;
++}
++
++
++static void
++virtio_9p_uninit_device(void* _cookie)
++{
++	// The queues stay set up for the device's life: the file system may be
++	// mounted again (and init_device runs again only after uninit_driver).
++}
++
++
++static status_t
++virtio_9p_open(void* _info, const char* path, int openMode, void** _cookie)
++{
++	*_cookie = _info;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_close(void* cookie)
++{
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_free(void* cookie)
++{
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_read(void* cookie, off_t position, void* buffer, size_t* _length)
++{
++	// the mount tag, and a new line
++	Virtio9PDevice* device = (Virtio9PDevice*)cookie;
++	char text[VIRTIO_9P_MAX_TAG_LENGTH + 2];
++	size_t length = snprintf(text, sizeof(text), "%s\n", device->tag);
++	if (position < 0 || (size_t)position >= length) {
++		*_length = 0;
++		return B_OK;
++	}
++	size_t count = min_c(*_length, length - (size_t)position);
++	status_t status = copy_memory(buffer, text + position, count);
++	if (status != B_OK)
++		return status;
++	*_length = count;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_write(void* cookie, off_t position, const void* buffer,
++	size_t* _length)
++{
++	*_length = 0;
++	return B_NOT_ALLOWED;
++}
++
++
++static status_t
++virtio_9p_control(void* cookie, uint32 op, void* buffer, size_t length)
++{
++	Virtio9PDevice* device = (Virtio9PDevice*)cookie;
++
++	switch (op) {
++		case VIRTIO_9P_GET_INFO:
++		{
++			if (buffer == NULL)
++				return B_BAD_VALUE;
++			virtio_9p_info info;
++			memset(&info, 0, sizeof(info));
++			info.max_message_size = device->messageSize;
++			strlcpy(info.tag, device->tag, sizeof(info.tag));
++			return copy_memory(buffer, &info, sizeof(info));
++		}
++
++		case VIRTIO_9P_TRANSACT:
++		{
++			if (buffer == NULL)
++				return B_BAD_VALUE;
++			virtio_9p_transaction transaction;
++			status_t status = copy_memory(&transaction, buffer,
++				sizeof(transaction));
++			if (status != B_OK)
++				return status;
++			status = virtio_9p_transact(device, &transaction);
++			if (status != B_OK)
++				return status;
++			return copy_memory(
++				&((virtio_9p_transaction*)buffer)->replyLength,
++				&transaction.replyLength, sizeof(transaction.replyLength));
++		}
++	}
++
++	return B_DEV_INVALID_IOCTL;
++}
++
++
++//	#pragma mark - driver module API
++
++
++static float
++virtio_9p_supports_device(device_node* parent)
++{
++	const char* bus;
++	uint16 deviceType;
++
++	if (sDeviceManager->get_attr_string(parent, B_DEVICE_BUS, &bus, false)
++			!= B_OK || strcmp(bus, "virtio") != 0)
++		return 0.0;
++
++	if (sDeviceManager->get_attr_uint16(parent, VIRTIO_DEVICE_TYPE_ITEM,
++			&deviceType, true) != B_OK
++		|| deviceType != VIRTIO_DEVICE_ID_9P)
++		return 0.0;
++
++	return 0.6;
++}
++
++
++static status_t
++virtio_9p_register_device(device_node* node)
++{
++	device_attr attrs[] = {
++		{ B_DEVICE_PRETTY_NAME, B_STRING_TYPE, { .string = "VirtIO 9P" }},
++		{ NULL }
++	};
++
++	return sDeviceManager->register_node(node, VIRTIO_9P_DRIVER_MODULE_NAME,
++		attrs, NULL, NULL);
++}
++
++
++static status_t
++virtio_9p_init_driver(device_node* node, void** _cookie)
++{
++	Virtio9PDevice* device = new(std::nothrow) Virtio9PDevice;
++	if (device == NULL)
++		return B_NO_MEMORY;
++
++	memset(device->tag, 0, sizeof(device->tag));
++	device->node = node;
++	device->virtio = NULL;
++	device->virtioDevice = NULL;
++	device->queue = NULL;
++	device->features = 0;
++	device->messageSize = 0;
++	mutex_init(&device->initLock, "virtio_9p init");
++	device->initialized = false;
++	device->freeSlots = -1;
++	B_INITIALIZE_SPINLOCK(&device->slotLock);
++	device->busySlots = 0;
++	for (uint32 i = 0; i < kSlotCount; i++) {
++		device->slots[i].area = -1;
++		device->slots[i].condition.Init(&device->slots[i], "virtio_9p reply");
++	}
++
++	*_cookie = device;
++	return B_OK;
++}
++
++
++static void
++virtio_9p_uninit_driver(void* _cookie)
++{
++	Virtio9PDevice* device = (Virtio9PDevice*)_cookie;
++	if (device->initialized) {
++		device->virtio->free_interrupts(device->virtioDevice);
++		device->virtio->free_queues(device->virtioDevice);
++	}
++	if (device->freeSlots >= 0)
++		delete_sem(device->freeSlots);
++	free_slots(device);
++	mutex_destroy(&device->initLock);
++	delete device;
++}
++
++
++static status_t
++virtio_9p_register_child_devices(void* _cookie)
++{
++	Virtio9PDevice* device = (Virtio9PDevice*)_cookie;
++
++	int32 id = sDeviceManager->create_id(VIRTIO_9P_DEVICE_ID_GENERATOR);
++	if (id < 0)
++		return id;
++
++	char name[64];
++	snprintf(name, sizeof(name), "misc/virtio_9p/%" B_PRId32, id);
++
++	status_t status = sDeviceManager->publish_device(device->node, name,
++		VIRTIO_9P_DEVICE_MODULE_NAME);
++	if (status != B_OK)
++		ERROR("could not publish %s: %s\n", name, strerror(status));
++	return status;
++}
++
++
++//	#pragma mark -
++
++
++module_dependency module_dependencies[] = {
++	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info**)&sDeviceManager },
++	{ NULL }
++};
++
++
++static struct device_module_info sVirtio9PDevice = {
++	{
++		VIRTIO_9P_DEVICE_MODULE_NAME,
++		0,
++		NULL
++	},
++
++	virtio_9p_init_device,
++	virtio_9p_uninit_device,
++	NULL,	// device_removed
++
++	virtio_9p_open,
++	virtio_9p_close,
++	virtio_9p_free,
++	virtio_9p_read,
++	virtio_9p_write,
++	NULL,	// io
++	virtio_9p_control,
++
++	NULL,	// select
++	NULL,	// deselect
++};
++
++
++static struct driver_module_info sVirtio9PDriver = {
++	{
++		VIRTIO_9P_DRIVER_MODULE_NAME,
++		0,
++		NULL
++	},
++
++	virtio_9p_supports_device,
++	virtio_9p_register_device,
++	virtio_9p_init_driver,
++	virtio_9p_uninit_driver,
++	virtio_9p_register_child_devices,
++	NULL,	// rescan
++	NULL,	// removed
++};
++
++
++module_info* modules[] = {
++	(module_info*)&sVirtio9PDriver,
++	(module_info*)&sVirtio9PDevice,
++	NULL
++};
+diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
+index 1dc06a38..dd702d33 100644
+--- a/src/add-ons/kernel/file_systems/Jamfile
++++ b/src/add-ons/kernel/file_systems/Jamfile
+@@ -21,6 +21,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
++SubInclude HAIKU_TOP src add-ons kernel file_systems virtio_9p ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems websearchfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems xfs ;
+ 
+diff --git a/src/add-ons/kernel/file_systems/virtio_9p/9p.h b/src/add-ons/kernel/file_systems/virtio_9p/9p.h
+new file mode 100644
+index 00000000..c0ceb1bd
+--- /dev/null
++++ b/src/add-ons/kernel/file_systems/virtio_9p/9p.h
+@@ -0,0 +1,131 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef _9P_H
++#define _9P_H
++
++
++#include <SupportDefs.h>
++
++
++// 9P2000.L, as QEMU's virtio-9p serves it (hw/9pfs/9p.c; the message
++// formats are those of Linux's include/net/9p/9p.h and the protocol's own
++// description, https://github.com/chaos/diod/blob/master/protocol.md).
++
++#define P9_VERSION_L		"9P2000.L"
++#define P9_NOFID			0xffffffffu
++#define P9_NOTAG			0xffff
++#define P9_MAX_WALK			16
++
++#define P9_HEADER_SIZE		7	// size[4] type[1] tag[2]
++#define P9_QID_SIZE			13	// type[1] version[4] path[8]
++#define P9_RREAD_HEADER		(P9_HEADER_SIZE + 4)
++#define P9_TWRITE_HEADER	(P9_HEADER_SIZE + 4 + 8 + 4)
++#define P9_RREADDIR_HEADER	(P9_HEADER_SIZE + 4)
++
++enum {
++	P9_RLERROR = 7,
++	P9_TSTATFS = 8,
++	P9_RSTATFS,
++	P9_TLOPEN = 12,
++	P9_RLOPEN,
++	P9_TLCREATE = 14,
++	P9_RLCREATE,
++	P9_TSYMLINK = 16,
++	P9_RSYMLINK,
++	P9_TREADLINK = 22,
++	P9_RREADLINK,
++	P9_TGETATTR = 24,
++	P9_RGETATTR,
++	P9_TSETATTR = 26,
++	P9_RSETATTR,
++	P9_TREADDIR = 40,
++	P9_RREADDIR,
++	P9_TFSYNC = 50,
++	P9_RFSYNC,
++	P9_TLINK = 70,
++	P9_RLINK,
++	P9_TMKDIR = 72,
++	P9_RMKDIR,
++	P9_TRENAMEAT = 74,
++	P9_RRENAMEAT,
++	P9_TUNLINKAT = 76,
++	P9_RUNLINKAT,
++	P9_TVERSION = 100,
++	P9_RVERSION,
++	P9_TATTACH = 104,
++	P9_RATTACH,
++	P9_TWALK = 110,
++	P9_RWALK,
++	P9_TREAD = 116,
++	P9_RREAD,
++	P9_TWRITE = 118,
++	P9_RWRITE,
++	P9_TCLUNK = 120,
++	P9_RCLUNK,
++};
++
++// qid.type
++#define P9_QTDIR			0x80
++#define P9_QTSYMLINK		0x02
++
++// Tlopen/Tlcreate flags (Linux's open flags)
++#define P9_DOTL_RDONLY		00000000
++#define P9_DOTL_WRONLY		00000001
++#define P9_DOTL_RDWR		00000002
++#define P9_DOTL_CREATE		00000100
++#define P9_DOTL_EXCL		00000200
++#define P9_DOTL_TRUNC		00001000
++#define P9_DOTL_DIRECTORY	00200000
++#define P9_DOTL_NOFOLLOW	00400000
++
++// Tgetattr request mask
++#define P9_GETATTR_BASIC	0x000007ffULL
++#define P9_GETATTR_BTIME	0x00000800ULL
++
++// Tsetattr valid
++#define P9_SETATTR_MODE			0x00000001
++#define P9_SETATTR_UID			0x00000002
++#define P9_SETATTR_GID			0x00000004
++#define P9_SETATTR_SIZE			0x00000008
++#define P9_SETATTR_ATIME		0x00000010
++#define P9_SETATTR_MTIME		0x00000020
++#define P9_SETATTR_CTIME		0x00000040
++#define P9_SETATTR_ATIME_SET	0x00000080
++#define P9_SETATTR_MTIME_SET	0x00000100
++
++// Tunlinkat flags
++#define P9_AT_REMOVEDIR		0x200
++
++
++struct p9_qid {
++	uint8	type;
++	uint32	version;
++	uint64	path;
++};
++
++
++struct p9_attr {
++	uint64	valid;
++	p9_qid	qid;
++	uint32	mode;
++	uint32	uid;
++	uint32	gid;
++	uint64	nlink;
++	uint64	rdev;
++	uint64	size;
++	uint64	blockSize;
++	uint64	blocks;
++	uint64	atimeSec;
++	uint64	atimeNsec;
++	uint64	mtimeSec;
++	uint64	mtimeNsec;
++	uint64	ctimeSec;
++	uint64	ctimeNsec;
++	uint64	btimeSec;
++	uint64	btimeNsec;
++};
++
++
++#endif	// _9P_H
+diff --git a/src/add-ons/kernel/file_systems/virtio_9p/Jamfile b/src/add-ons/kernel/file_systems/virtio_9p/Jamfile
+new file mode 100644
+index 00000000..01d85c30
+--- /dev/null
++++ b/src/add-ons/kernel/file_systems/virtio_9p/Jamfile
+@@ -0,0 +1,9 @@
++SubDir HAIKU_TOP src add-ons kernel file_systems virtio_9p ;
++
++UsePrivateKernelHeaders ;
++UsePrivateHeaders virtio ;
++UsePrivateSystemHeaders ;
++
++KernelAddon virtio_9p :
++	kernel_interface.cpp
++	;
+diff --git a/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp b/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp
+new file mode 100644
+index 00000000..a6224173
+--- /dev/null
++++ b/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp
+@@ -0,0 +1,2292 @@
++/*
++ * Copyright 2026, RenkuOS contributors.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++/*!	virtio_9p: a folder of the host, as a volume, over 9P2000.L.
++
++	QEMU shares a folder of the host with "-fsdev local,..." and
++	"-device virtio-9p-pci,mount_tag=<tag>"; the virtio_9p driver
++	(src/add-ons/kernel/drivers/misc/virtio_9p) publishes each such device as
++	/dev/misc/virtio_9p/<n>, and this file system speaks 9P to it:
++
++		mount -t virtio_9p -p <tag> <directory>
++
++	The volume is named after the tag, or after what follows its first colon
++	("renku_mac:Projects" is "Projects").
++
++	Nothing is cached in the guest -- every read, write, stat and listing goes
++	to the host -- so the files are those of the host at every moment, and
++	what is written here is on the host when the call returns. Changes made
++	on the host are not announced to the node monitor (9P has no way to tell
++	the guest of them); what this file system does itself is.
++
++	Nodes are the host's (qid.path, its inode number). The VFS asks for a node
++	by its number alone (get_vnode), so every node seen keeps a record of its
++	parent and name, from which its path is walked again from the root;
++	a lookup leaves the fid it walked in the record for get_vnode to take.
++*/
++
++
++#include <dirent.h>
++#include <stddef.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <new>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++
++#include <ByteOrder.h>
++#include <KernelExport.h>
++#include <NodeMonitor.h>
++#include <fs_info.h>
++#include <fs_interface.h>
++#include <fs_volume.h>
++
++#include <AutoDeleter.h>
++#include <kernel.h>
++#include <lock.h>
++#include <syscalls.h>
++#include <util/AutoLock.h>
++#include <util/OpenHashTable.h>
++
++#include <virtio_9p.h>
++
++#include "9p.h"
++
++
++//#define TRACE_VIRTIO_9P_FS
++#ifdef TRACE_VIRTIO_9P_FS
++#	define TRACE(x...) dprintf("virtio_9p fs: " x)
++#else
++#	define TRACE(x...) ;
++#endif
++#define ERROR(x...)		dprintf("virtio_9p fs: " x)
++
++
++// The largest small message: a walk of 16 names, a path, a symlink's target.
++static const size_t kMessageSize = 8192;
++static const size_t kMaxRecordDepth = 4096;
++
++extern fs_volume_ops gVirtio9PVolumeOps;
++extern fs_vnode_ops gVirtio9PVnodeOps;
++
++
++// #pragma mark - errors
++
++
++static status_t
++linux_error(uint32 code)
++{
++	switch (code) {
++		case 1:		return B_NOT_ALLOWED;			// EPERM
++		case 2:		return B_ENTRY_NOT_FOUND;		// ENOENT
++		case 4:		return B_INTERRUPTED;			// EINTR
++		case 5:		return B_IO_ERROR;				// EIO
++		case 6:		return ENXIO;
++		case 9:		return B_FILE_ERROR;			// EBADF
++		case 11:	return B_WOULD_BLOCK;			// EAGAIN
++		case 12:	return B_NO_MEMORY;				// ENOMEM
++		case 13:	return B_PERMISSION_DENIED;		// EACCES
++		case 16:	return B_BUSY;					// EBUSY
++		case 17:	return B_FILE_EXISTS;			// EEXIST
++		case 18:	return B_CROSS_DEVICE_LINK;		// EXDEV
++		case 20:	return B_NOT_A_DIRECTORY;		// ENOTDIR
++		case 21:	return B_IS_A_DIRECTORY;		// EISDIR
++		case 22:	return B_BAD_VALUE;				// EINVAL
++		case 23:
++		case 24:	return B_NO_MORE_FDS;			// ENFILE, EMFILE
++		case 26:	return B_BUSY;					// ETXTBSY
++		case 27:	return EFBIG;
++		case 28:	return B_DEVICE_FULL;			// ENOSPC
++		case 30:	return B_READ_ONLY_DEVICE;		// EROFS
++		case 31:	return EMLINK;
++		case 34:	return ERANGE;
++		case 36:	return B_NAME_TOO_LONG;			// ENAMETOOLONG
++		case 38:	return B_UNSUPPORTED;			// ENOSYS
++		case 39:	return B_DIRECTORY_NOT_EMPTY;	// ENOTEMPTY
++		case 40:	return B_LINK_LIMIT;			// ELOOP
++		case 61:	return B_ENTRY_NOT_FOUND;		// ENODATA
++		case 75:	return EOVERFLOW;
++		case 95:	return B_UNSUPPORTED;			// EOPNOTSUPP
++		case 116:	return B_ENTRY_NOT_FOUND;		// ESTALE
++		case 122:	return B_DEVICE_FULL;			// EDQUOT
++	}
++	return B_IO_ERROR;
++}
++
++
++static status_t
++copy_out(void* to, const void* from, size_t size)
++{
++	if (IS_USER_ADDRESS(to))
++		return user_memcpy(to, from, size);
++	memcpy(to, from, size);
++	return B_OK;
++}
++
++
++// #pragma mark - messages
++
++
++class Request {
++public:
++	Request(uint8 type)
++		:
++		fBuffer((uint8*)malloc(kMessageSize)),
++		fLength(P9_HEADER_SIZE),
++		fOverflow(false)
++	{
++		if (fBuffer != NULL) {
++			memset(fBuffer, 0, P9_HEADER_SIZE);
++			fBuffer[4] = type;
++		}
++	}
++
++	~Request()
++	{
++		free(fBuffer);
++	}
++
++	status_t InitCheck() const
++	{
++		if (fBuffer == NULL)
++			return B_NO_MEMORY;
++		return fOverflow ? B_NAME_TOO_LONG : B_OK;
++	}
++
++	void UInt8(uint8 value) { _Add(&value, 1); }
++	void UInt16(uint16 value)
++	{
++		value = B_HOST_TO_LENDIAN_INT16(value);
++		_Add(&value, 2);
++	}
++	void UInt32(uint32 value)
++	{
++		value = B_HOST_TO_LENDIAN_INT32(value);
++		_Add(&value, 4);
++	}
++	void UInt64(uint64 value)
++	{
++		value = B_HOST_TO_LENDIAN_INT64(value);
++		_Add(&value, 8);
++	}
++	void String(const char* string)
++	{
++		size_t length = strlen(string);
++		if (length > 0xffff) {
++			fOverflow = true;
++			return;
++		}
++		UInt16(length);
++		_Add(string, length);
++	}
++
++	const uint8* Buffer() const { return fBuffer; }
++	size_t Length() const { return fLength; }
++
++private:
++	void _Add(const void* data, size_t size)
++	{
++		if (fBuffer == NULL || fLength + size > kMessageSize) {
++			fOverflow = true;
++			return;
++		}
++		memcpy(fBuffer + fLength, data, size);
++		fLength += size;
++	}
++
++	uint8*	fBuffer;
++	size_t	fLength;
++	bool	fOverflow;
++};
++
++
++class Reply {
++public:
++	Reply()
++		:
++		fBuffer((uint8*)malloc(kMessageSize)),
++		fLength(0),
++		fPosition(P9_HEADER_SIZE),
++		fError(false)
++	{
++	}
++
++	~Reply()
++	{
++		free(fBuffer);
++	}
++
++	status_t InitCheck() const { return fBuffer != NULL ? B_OK : B_NO_MEMORY; }
++
++	uint8* Buffer() { return fBuffer; }
++	size_t Capacity() const { return kMessageSize; }
++	void SetLength(size_t length)
++	{
++		fLength = min_c(length, kMessageSize);
++		fPosition = P9_HEADER_SIZE;
++		fError = false;
++	}
++	uint8 Type() const { return fLength > 4 ? fBuffer[4] : 0; }
++	bool HasError() const { return fError; }
++
++	uint8 UInt8()
++	{
++		uint8 value = 0;
++		_Get(&value, 1);
++		return value;
++	}
++	uint16 UInt16()
++	{
++		uint16 value = 0;
++		_Get(&value, 2);
++		return B_LENDIAN_TO_HOST_INT16(value);
++	}
++	uint32 UInt32()
++	{
++		uint32 value = 0;
++		_Get(&value, 4);
++		return B_LENDIAN_TO_HOST_INT32(value);
++	}
++	uint64 UInt64()
++	{
++		uint64 value = 0;
++		_Get(&value, 8);
++		return B_LENDIAN_TO_HOST_INT64(value);
++	}
++	void Qid(p9_qid& qid)
++	{
++		qid.type = UInt8();
++		qid.version = UInt32();
++		qid.path = UInt64();
++	}
++	// a string, as a pointer into the buffer and its length
++	const char* String(uint16& length)
++	{
++		length = UInt16();
++		if (fError || fPosition + length > fLength) {
++			fError = true;
++			length = 0;
++			return "";
++		}
++		const char* string = (const char*)fBuffer + fPosition;
++		fPosition += length;
++		return string;
++	}
++
++private:
++	void _Get(void* data, size_t size)
++	{
++		if (fPosition + size > fLength) {
++			fError = true;
++			return;
++		}
++		memcpy(data, fBuffer + fPosition, size);
++		fPosition += size;
++	}
++
++	uint8*	fBuffer;
++	size_t	fLength;
++	size_t	fPosition;
++	bool	fError;
++};
++
++
++// A parser for the entries of an Rreaddir, which are in a buffer of their own.
++class EntryReader {
++public:
++	EntryReader(const uint8* data, size_t length)
++		: fData(data), fLength(length), fPosition(0) {}
++
++	// qid[13] offset[8] type[1] name[s]
++	bool Next(p9_qid& qid, uint64& offset, const char*& name,
++		uint16& nameLength)
++	{
++		if (fPosition + P9_QID_SIZE + 8 + 1 + 2 > fLength)
++			return false;
++		const uint8* p = fData + fPosition;
++		qid.type = p[0];
++		qid.version = B_LENDIAN_TO_HOST_INT32(*(uint32*)_Aligned(p + 1, 4));
++		qid.path = B_LENDIAN_TO_HOST_INT64(*(uint64*)_Aligned(p + 5, 8));
++		offset = B_LENDIAN_TO_HOST_INT64(*(uint64*)_Aligned(p + 13, 8));
++		nameLength = B_LENDIAN_TO_HOST_INT16(*(uint16*)_Aligned(p + 22, 2));
++		if (fPosition + 24 + nameLength > fLength)
++			return false;
++		name = (const char*)p + 24;
++		fPosition += 24 + nameLength;
++		return true;
++	}
++
++	size_t Position() const { return fPosition; }
++
++private:
++	const void* _Aligned(const uint8* p, size_t size)
++	{
++		memcpy(fScratch, p, size);
++		return fScratch;
++	}
++
++	const uint8*	fData;
++	size_t			fLength;
++	size_t			fPosition;
++	uint64			fScratch[1];
++};
++
++
++// #pragma mark - nodes
++
++
++struct Record {
++	ino_t		id;
++	ino_t		parent;
++	char*		name;
++	uint8		qidType;
++	uint32		spareFid;	// walked by a lookup, for get_vnode to take
++	Record*		next;
++};
++
++
++struct RecordHash {
++	typedef ino_t		KeyType;
++	typedef Record		ValueType;
++
++	size_t HashKey(ino_t key) const { return (size_t)(key ^ (key >> 32)); }
++	size_t Hash(Record* value) const { return HashKey(value->id); }
++	bool Compare(ino_t key, Record* value) const { return value->id == key; }
++	Record*& GetLink(Record* value) const { return value->next; }
++};
++
++
++struct Node {
++	ino_t		id;
++	uint32		fid;		// walked to the node, never opened
++	mode_t		type;		// S_IFDIR, S_IFLNK or S_IFREG
++
++	mutex		lock;
++	uint32		ioFid;		// opened, for read_pages()/write_pages()
++	bool		ioWritable;
++};
++
++
++struct FileCookie {
++	uint32		fid;
++	int			openMode;
++	uint32		ioUnit;
++	bool		written;
++};
++
++
++struct DirCookie {
++	uint32		fid;
++	uint64		offset;		// of the next entry to ask the host for
++	uint8*		buffer;
++	size_t		length;
++	size_t		position;
++	bool		end;
++};
++
++
++static mode_t
++qid_type_to_mode(uint8 type)
++{
++	if ((type & P9_QTDIR) != 0)
++		return S_IFDIR;
++	if ((type & P9_QTSYMLINK) != 0)
++		return S_IFLNK;
++	return S_IFREG;
++}
++
++
++// #pragma mark - Volume
++
++
++class Volume {
++public:
++								Volume(fs_volume* fsVolume);
++								~Volume();
++
++			status_t			Mount(const char* args, uint32 flags);
++			void				Unmount();
++
++			fs_volume*			FSVolume() const { return fFSVolume; }
++			ino_t				RootID() const { return fRootID; }
++			bool				IsReadOnly() const { return fReadOnly; }
++			const char*			Name() const { return fName; }
++			size_t				MaxRead() const { return fMaxRead; }
++			size_t				MaxWrite() const { return fMaxWrite; }
++			uint32				RootFid() const { return fRootFid; }
++
++			uint32				AllocateFid();
++			status_t			Transact(Request& request, Reply& reply,
++									uint8 replyType,
++									const void* data = NULL,
++									size_t dataSize = 0,
++									size_t replyHeaderSize = 0,
++									void* replyData = NULL,
++									size_t replyDataSize = 0,
++									size_t* _replyLength = NULL);
++
++			// 9P operations
++			void				Clunk(uint32 fid);
++			status_t			Walk(uint32 fid, uint32 newFid,
++									const char* const* names, uint32 count,
++									p9_qid* _qid);
++			status_t			WalkOne(uint32 fid, const char* name,
++									uint32* _newFid, p9_qid* _qid);
++			status_t			Clone(uint32 fid, uint32* _newFid);
++			status_t			GetAttr(uint32 fid, p9_attr& attr);
++			status_t			Open(uint32 fid, uint32 flags,
++									uint32* _ioUnit);
++			status_t			OpenClone(uint32 fid, uint32 flags,
++									uint32* _newFid, uint32* _ioUnit);
++			status_t			ReadData(uint32 fid, uint32 ioUnit, off_t pos,
++									void* buffer, size_t* _length);
++			status_t			WriteData(uint32 fid, uint32 ioUnit,
++									off_t pos, const void* buffer,
++									size_t* _length);
++			status_t			UnlinkAt(uint32 dirFid, const char* name,
++									uint32 flags);
++
++			// records
++			uint32				RegisterEntry(ino_t parent, const char* name,
++									const p9_qid& qid, uint32 spareFid);
++			void				ForgetEntry(ino_t id);
++			void				MoveEntry(ino_t id, ino_t parent,
++									const char* name);
++			ino_t				ParentOf(ino_t id);
++			status_t			NameOf(ino_t id, char* buffer, size_t size);
++			status_t			FidFor(ino_t id, uint32* _fid,
++									mode_t* _type);
++
++private:
++			fs_volume*			fFSVolume;
++			int					fDevice;
++			size_t				fMessageSize;
++			size_t				fMaxRead;
++			size_t				fMaxWrite;
++			uint32				fRootFid;
++			ino_t				fRootID;
++			int32				fNextFid;
++			bool				fReadOnly;
++			char				fName[B_FILE_NAME_LENGTH];
++
++			mutex				fRecordLock;
++			BOpenHashTable<RecordHash> fRecords;
++};
++
++
++Volume::Volume(fs_volume* fsVolume)
++	:
++	fFSVolume(fsVolume),
++	fDevice(-1),
++	fMessageSize(0),
++	fMaxRead(0),
++	fMaxWrite(0),
++	fRootFid(P9_NOFID),
++	fRootID(0),
++	fNextFid(1),
++	fReadOnly(false)
++{
++	fName[0] = '\0';
++	mutex_init(&fRecordLock, "virtio_9p records");
++}
++
++
++Volume::~Volume()
++{
++	Record* record = fRecords.Clear(true);
++	while (record != NULL) {
++		Record* next = record->next;
++		free(record->name);
++		delete record;
++		record = next;
++	}
++	if (fDevice >= 0)
++		_kern_close(fDevice);
++	mutex_destroy(&fRecordLock);
++}
++
++
++status_t
++Volume::Mount(const char* args, uint32 flags)
++{
++	fReadOnly = (flags & B_MOUNT_READ_ONLY) != 0;
++
++	// the device's tag; the volume's name is what follows its first colon
++	if (args == NULL || args[0] == '\0')
++		return B_BAD_VALUE;
++	char tag[VIRTIO_9P_MAX_TAG_LENGTH + 1];
++	strlcpy(tag, args, sizeof(tag));
++	const char* colon = strchr(tag, ':');
++	if (colon != NULL)
++		strlcpy(fName, colon + 1, sizeof(fName));
++	if (fName[0] == '\0')
++		strlcpy(fName, tag, sizeof(fName));
++
++	status_t status = fRecords.Init();
++	if (status != B_OK)
++		return status;
++
++	// find the device with that tag
++	int dir = _kern_open_dir(-1, VIRTIO_9P_DEVICE_DIRECTORY);
++	if (dir < 0) {
++		ERROR("no %s: %s\n", VIRTIO_9P_DEVICE_DIRECTORY, strerror(dir));
++		return B_DEV_NOT_READY;
++	}
++	union {
++		struct dirent entry;
++		char buffer[sizeof(struct dirent) + B_FILE_NAME_LENGTH];
++	} entryBuffer;
++	virtio_9p_info info;
++	memset(&info, 0, sizeof(info));
++	while (_kern_read_dir(dir, &entryBuffer.entry, sizeof(entryBuffer), 1)
++			== 1) {
++		const char* name = entryBuffer.entry.d_name;
++		if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
++			continue;
++		char path[B_PATH_NAME_LENGTH];
++		snprintf(path, sizeof(path), "%s/%s", VIRTIO_9P_DEVICE_DIRECTORY,
++			name);
++		int fd = _kern_open(-1, path, O_RDWR, 0);
++		if (fd < 0)
++			continue;
++		if (_kern_ioctl(fd, VIRTIO_9P_GET_INFO, &info, sizeof(info)) == B_OK
++			&& strcmp(info.tag, tag) == 0) {
++			fDevice = fd;
++			break;
++		}
++		_kern_close(fd);
++	}
++	_kern_close(dir);
++	if (fDevice < 0) {
++		ERROR("no device with the tag \"%s\"\n", tag);
++		return B_DEV_NOT_READY;
++	}
++
++	// Tversion msize[4] version[s] -> Rversion msize[4] version[s]
++	fMessageSize = info.max_message_size;
++	{
++		Request request(P9_TVERSION);
++		request.UInt32(fMessageSize);
++		request.String(P9_VERSION_L);
++		Reply reply;
++		status = Transact(request, reply, P9_RVERSION);
++		if (status != B_OK)
++			return status;
++		uint32 messageSize = reply.UInt32();
++		uint16 length;
++		const char* version = reply.String(length);
++		if (reply.HasError() || length != strlen(P9_VERSION_L)
++			|| strncmp(version, P9_VERSION_L, length) != 0) {
++			ERROR("the host does not speak %s\n", P9_VERSION_L);
++			return B_NOT_SUPPORTED;
++		}
++		if (messageSize < 4096)
++			return B_NOT_SUPPORTED;
++		if (messageSize < fMessageSize)
++			fMessageSize = messageSize;
++	}
++	fMaxRead = fMessageSize - P9_RREAD_HEADER;
++	fMaxWrite = fMessageSize - P9_TWRITE_HEADER;
++
++	// Tattach fid[4] afid[4] uname[s] aname[s] n_uname[4] -> Rattach qid
++	fRootFid = AllocateFid();
++	p9_qid qid;
++	{
++		Request request(P9_TATTACH);
++		request.UInt32(fRootFid);
++		request.UInt32(P9_NOFID);
++		request.String("");
++		request.String("");
++		request.UInt32(0);
++		Reply reply;
++		status = Transact(request, reply, P9_RATTACH);
++		if (status != B_OK) {
++			fRootFid = P9_NOFID;
++			return status;
++		}
++		reply.Qid(qid);
++	}
++	fRootID = qid.path;
++
++	Record* record = new(std::nothrow) Record;
++	if (record == NULL)
++		return B_NO_MEMORY;
++	record->id = fRootID;
++	record->parent = fRootID;
++	record->name = strdup("");
++	record->qidType = qid.type;
++	record->spareFid = P9_NOFID;
++	if (record->name == NULL) {
++		delete record;
++		return B_NO_MEMORY;
++	}
++	fRecords.Insert(record);
++
++	dprintf("virtio_9p: \"%s\" mounted as \"%s\", messages up to %" B_PRIuSIZE
++		" KiB\n", tag, fName, fMessageSize / 1024);
++	return B_OK;
++}
++
++
++void
++Volume::Unmount()
++{
++	MutexLocker locker(fRecordLock);
++	for (RecordHash::ValueType* record = fRecords.Clear(true);
++			record != NULL;) {
++		Record* next = record->next;
++		if (record->spareFid != P9_NOFID)
++			Clunk(record->spareFid);
++		free(record->name);
++		delete record;
++		record = next;
++	}
++	locker.Unlock();
++
++	if (fRootFid != P9_NOFID)
++		Clunk(fRootFid);
++	fRootFid = P9_NOFID;
++}
++
++
++uint32
++Volume::AllocateFid()
++{
++	// (never reused: a fid the host might still know is never handed out
++	// again, and 2^32 of them take a while)
++	uint32 fid;
++	do {
++		fid = (uint32)atomic_add(&fNextFid, 1);
++	} while (fid == P9_NOFID || fid == 0);
++	return fid;
++}
++
++
++status_t
++Volume::Transact(Request& request, Reply& reply, uint8 replyType,
++	const void* data, size_t dataSize, size_t replyHeaderSize,
++	void* replyData, size_t replyDataSize, size_t* _replyLength)
++{
++	status_t status = request.InitCheck();
++	if (status == B_OK)
++		status = reply.InitCheck();
++	if (status != B_OK)
++		return status;
++
++	virtio_9p_transaction transaction;
++	transaction.request = request.Buffer();
++	transaction.requestSize = request.Length();
++	transaction.requestData = data;
++	transaction.requestDataSize = dataSize;
++	transaction.reply = reply.Buffer();
++	transaction.replySize = replyHeaderSize != 0
++		? replyHeaderSize : reply.Capacity();
++	transaction.replyData = replyData;
++	transaction.replyDataSize = replyDataSize;
++	transaction.replyLength = 0;
++
++	status = _kern_ioctl(fDevice, VIRTIO_9P_TRANSACT, &transaction,
++		sizeof(transaction));
++	if (status != B_OK)
++		return status;
++
++	reply.SetLength(min_c(transaction.replyLength, transaction.replySize));
++	if (_replyLength != NULL)
++		*_replyLength = transaction.replyLength;
++
++	if (reply.Type() == P9_RLERROR) {
++		uint32 code = reply.UInt32();
++		TRACE("Rlerror %" B_PRIu32 " for %u\n", code, request.Buffer()[4]);
++		return linux_error(code);
++	}
++	if (reply.Type() != replyType) {
++		ERROR("reply %u to %u\n", reply.Type(), request.Buffer()[4]);
++		return B_BAD_DATA;
++	}
++	return B_OK;
++}
++
++
++void
++Volume::Clunk(uint32 fid)
++{
++	if (fid == P9_NOFID)
++		return;
++	Request request(P9_TCLUNK);
++	request.UInt32(fid);
++	Reply reply;
++	Transact(request, reply, P9_RCLUNK);
++}
++
++
++status_t
++Volume::Walk(uint32 fid, uint32 newFid, const char* const* names,
++	uint32 count, p9_qid* _qid)
++{
++	// Twalk fid[4] newfid[4] nwname[2] wname[s]... -> Rwalk nwqid[2] qid...
++	Request request(P9_TWALK);
++	request.UInt32(fid);
++	request.UInt32(newFid);
++	request.UInt16(count);
++	for (uint32 i = 0; i < count; i++)
++		request.String(names[i]);
++	Reply reply;
++	status_t status = Transact(request, reply, P9_RWALK);
++	if (status != B_OK)
++		return status;
++	uint16 walked = reply.UInt16();
++	if (walked != count) {
++		// (newfid is not made unless every name was walked)
++		return B_ENTRY_NOT_FOUND;
++	}
++	p9_qid qid = {};
++	for (uint16 i = 0; i < walked; i++)
++		reply.Qid(qid);
++	if (reply.HasError())
++		return B_BAD_DATA;
++	if (_qid != NULL && count > 0)
++		*_qid = qid;
++	return B_OK;
++}
++
++
++status_t
++Volume::WalkOne(uint32 fid, const char* name, uint32* _newFid, p9_qid* _qid)
++{
++	uint32 newFid = AllocateFid();
++	status_t status = Walk(fid, newFid, &name, 1, _qid);
++	if (status != B_OK)
++		return status;
++	*_newFid = newFid;
++	return B_OK;
++}
++
++
++status_t
++Volume::Clone(uint32 fid, uint32* _newFid)
++{
++	uint32 newFid = AllocateFid();
++	status_t status = Walk(fid, newFid, NULL, 0, NULL);
++	if (status != B_OK)
++		return status;
++	*_newFid = newFid;
++	return B_OK;
++}
++
++
++status_t
++Volume::GetAttr(uint32 fid, p9_attr& attr)
++{
++	// Tgetattr fid[4] request_mask[8]
++	Request request(P9_TGETATTR);
++	request.UInt32(fid);
++	request.UInt64(P9_GETATTR_BASIC | P9_GETATTR_BTIME);
++	Reply reply;
++	status_t status = Transact(request, reply, P9_RGETATTR);
++	if (status != B_OK)
++		return status;
++	attr.valid = reply.UInt64();
++	reply.Qid(attr.qid);
++	attr.mode = reply.UInt32();
++	attr.uid = reply.UInt32();
++	attr.gid = reply.UInt32();
++	attr.nlink = reply.UInt64();
++	attr.rdev = reply.UInt64();
++	attr.size = reply.UInt64();
++	attr.blockSize = reply.UInt64();
++	attr.blocks = reply.UInt64();
++	attr.atimeSec = reply.UInt64();
++	attr.atimeNsec = reply.UInt64();
++	attr.mtimeSec = reply.UInt64();
++	attr.mtimeNsec = reply.UInt64();
++	attr.ctimeSec = reply.UInt64();
++	attr.ctimeNsec = reply.UInt64();
++	attr.btimeSec = reply.UInt64();
++	attr.btimeNsec = reply.UInt64();
++	return reply.HasError() ? B_BAD_DATA : B_OK;
++}
++
++
++status_t
++Volume::Open(uint32 fid, uint32 flags, uint32* _ioUnit)
++{
++	// Tlopen fid[4] flags[4] -> Rlopen qid[13] iounit[4]
++	Request request(P9_TLOPEN);
++	request.UInt32(fid);
++	request.UInt32(flags);
++	Reply reply;
++	status_t status = Transact(request, reply, P9_RLOPEN);
++	if (status != B_OK)
++		return status;
++	p9_qid qid;
++	reply.Qid(qid);
++	uint32 ioUnit = reply.UInt32();
++	if (_ioUnit != NULL)
++		*_ioUnit = reply.HasError() ? 0 : ioUnit;
++	return B_OK;
++}
++
++
++status_t
++Volume::OpenClone(uint32 fid, uint32 flags, uint32* _newFid, uint32* _ioUnit)
++{
++	uint32 newFid;
++	status_t status = Clone(fid, &newFid);
++	if (status != B_OK)
++		return status;
++	status = Open(newFid, flags, _ioUnit);
++	if (status != B_OK) {
++		Clunk(newFid);
++		return status;
++	}
++	*_newFid = newFid;
++	return B_OK;
++}
++
++
++status_t
++Volume::ReadData(uint32 fid, uint32 ioUnit, off_t pos, void* buffer,
++	size_t* _length)
++{
++	size_t chunkSize = fMaxRead;
++	if (ioUnit != 0 && ioUnit < chunkSize)
++		chunkSize = ioUnit;
++
++	size_t length = *_length;
++	size_t done = 0;
++	status_t status = B_OK;
++	while (done < length) {
++		size_t chunk = min_c(length - done, chunkSize);
++		// Tread fid[4] offset[8] count[4] -> Rread count[4] data[count]
++		Request request(P9_TREAD);
++		request.UInt32(fid);
++		request.UInt64(pos + done);
++		request.UInt32(chunk);
++		Reply reply;
++		status = Transact(request, reply, P9_RREAD, NULL, 0, P9_RREAD_HEADER,
++			(uint8*)buffer + done, chunk);
++		if (status != B_OK)
++			break;
++		uint32 count = reply.UInt32();
++		if (reply.HasError() || count > chunk) {
++			status = B_BAD_DATA;
++			break;
++		}
++		done += count;
++		if (count < chunk)
++			break;
++	}
++	*_length = done;
++	return done > 0 ? B_OK : status;
++}
++
++
++status_t
++Volume::WriteData(uint32 fid, uint32 ioUnit, off_t pos, const void* buffer,
++	size_t* _length)
++{
++	size_t chunkSize = fMaxWrite;
++	if (ioUnit != 0 && ioUnit < chunkSize)
++		chunkSize = ioUnit;
++
++	size_t length = *_length;
++	size_t done = 0;
++	status_t status = B_OK;
++	while (done < length) {
++		size_t chunk = min_c(length - done, chunkSize);
++		// Twrite fid[4] offset[8] count[4] data[count] -> Rwrite count[4]
++		Request request(P9_TWRITE);
++		request.UInt32(fid);
++		request.UInt64(pos + done);
++		request.UInt32(chunk);
++		Reply reply;
++		status = Transact(request, reply, P9_RWRITE,
++			(const uint8*)buffer + done, chunk);
++		if (status != B_OK)
++			break;
++		uint32 count = reply.UInt32();
++		if (reply.HasError() || count > chunk) {
++			status = B_BAD_DATA;
++			break;
++		}
++		if (count == 0) {
++			status = B_IO_ERROR;
++			break;
++		}
++		done += count;
++	}
++	*_length = done;
++	return done > 0 ? B_OK : status;
++}
++
++
++status_t
++Volume::UnlinkAt(uint32 dirFid, const char* name, uint32 flags)
++{
++	// Tunlinkat dirfd[4] name[s] flags[4]
++	Request request(P9_TUNLINKAT);
++	request.UInt32(dirFid);
++	request.String(name);
++	request.UInt32(flags);
++	Reply reply;
++	return Transact(request, reply, P9_RUNLINKAT);
++}
++
++
++uint32
++Volume::RegisterEntry(ino_t parent, const char* name, const p9_qid& qid,
++	uint32 spareFid)
++{
++	MutexLocker locker(fRecordLock);
++
++	Record* record = fRecords.Lookup(qid.path);
++	if (record == NULL) {
++		record = new(std::nothrow) Record;
++		if (record == NULL)
++			return spareFid;
++		record->name = strdup(name);
++		if (record->name == NULL) {
++			delete record;
++			return spareFid;
++		}
++		record->id = qid.path;
++		record->parent = parent;
++		record->qidType = qid.type;
++		record->spareFid = P9_NOFID;
++		fRecords.Insert(record);
++	} else if (record->id != fRootID
++		&& (record->parent != parent || strcmp(record->name, name) != 0)) {
++		// (the last name it was seen by)
++		char* newName = strdup(name);
++		if (newName != NULL) {
++			free(record->name);
++			record->name = newName;
++			record->parent = parent;
++		}
++		record->qidType = qid.type;
++	}
++
++	if (spareFid != P9_NOFID && record->spareFid == P9_NOFID) {
++		record->spareFid = spareFid;
++		return P9_NOFID;
++	}
++	return spareFid;
++}
++
++
++void
++Volume::ForgetEntry(ino_t id)
++{
++	if (id == fRootID)
++		return;
++	MutexLocker locker(fRecordLock);
++	Record* record = fRecords.Lookup(id);
++	if (record == NULL)
++		return;
++	fRecords.RemoveUnchecked(record);
++	locker.Unlock();
++
++	if (record->spareFid != P9_NOFID)
++		Clunk(record->spareFid);
++	free(record->name);
++	delete record;
++}
++
++
++void
++Volume::MoveEntry(ino_t id, ino_t parent, const char* name)
++{
++	MutexLocker locker(fRecordLock);
++	Record* record = fRecords.Lookup(id);
++	if (record == NULL || id == fRootID)
++		return;
++	char* newName = strdup(name);
++	if (newName == NULL)
++		return;
++	free(record->name);
++	record->name = newName;
++	record->parent = parent;
++	// (a spare fid still walks to the node: fids follow a rename)
++}
++
++
++ino_t
++Volume::ParentOf(ino_t id)
++{
++	MutexLocker locker(fRecordLock);
++	Record* record = fRecords.Lookup(id);
++	return record != NULL ? record->parent : -1;
++}
++
++
++status_t
++Volume::NameOf(ino_t id, char* buffer, size_t size)
++{
++	MutexLocker locker(fRecordLock);
++	Record* record = fRecords.Lookup(id);
++	if (record == NULL)
++		return B_ENTRY_NOT_FOUND;
++	if (strlcpy(buffer, record->name, size) >= size)
++		return B_BUFFER_OVERFLOW;
++	return B_OK;
++}
++
++
++status_t
++Volume::FidFor(ino_t id, uint32* _fid, mode_t* _type)
++{
++	MutexLocker locker(fRecordLock);
++	Record* record = fRecords.Lookup(id);
++	if (record == NULL)
++		return B_ENTRY_NOT_FOUND;
++
++	*_type = qid_type_to_mode(record->qidType);
++	if (record->spareFid != P9_NOFID) {
++		*_fid = record->spareFid;
++		record->spareFid = P9_NOFID;
++		return B_OK;
++	}
++
++	// The path from the root: the names, last first.
++	char** names = (char**)malloc(sizeof(char*) * kMaxRecordDepth);
++	if (names == NULL)
++		return B_NO_MEMORY;
++	uint32 count = 0;
++	status_t status = B_OK;
++	for (Record* current = record; current->id != fRootID;) {
++		if (count == kMaxRecordDepth) {
++			status = B_LINK_LIMIT;
++			break;
++		}
++		names[count] = strdup(current->name);
++		if (names[count] == NULL) {
++			status = B_NO_MEMORY;
++			break;
++		}
++		count++;
++		current = fRecords.Lookup(current->parent);
++		if (current == NULL) {
++			status = B_ENTRY_NOT_FOUND;
++			break;
++		}
++	}
++	locker.Unlock();
++
++	// reverse them: first name first
++	for (uint32 i = 0; i < count / 2; i++) {
++		char* name = names[i];
++		names[i] = names[count - 1 - i];
++		names[count - 1 - i] = name;
++	}
++
++	uint32 fid = AllocateFid();
++	p9_qid qid = {};
++	qid.path = fRootID;
++	if (status == B_OK) {
++		// at most 16 names a walk; the first walk makes the fid
++		uint32 done = 0;
++		do {
++			uint32 chunk = min_c(count - done, (uint32)P9_MAX_WALK);
++			status = Walk(done == 0 ? fRootFid : fid, fid, names + done,
++				chunk, &qid);
++			if (status != B_OK) {
++				if (done > 0)
++					Clunk(fid);
++				break;
++			}
++			done += chunk;
++		} while (done < count);
++	}
++
++	for (uint32 i = 0; i < count; i++)
++		free(names[i]);
++	free(names);
++
++	if (status != B_OK)
++		return status;
++	if (count > 0 && qid.path != (uint64)id) {
++		// something else has that name now
++		Clunk(fid);
++		return B_ENTRY_NOT_FOUND;
++	}
++	if (count > 0)
++		*_type = qid_type_to_mode(qid.type);
++	*_fid = fid;
++	return B_OK;
++}
++
++
++// #pragma mark - helpers
++
++
++static void
++attr_to_stat(fs_volume* fsVolume, Node* node, const p9_attr& attr,
++	struct stat* st)
++{
++	memset(st, 0, sizeof(*st));
++	st->st_dev = fsVolume->id;
++	st->st_ino = node->id;
++	st->st_mode = attr.mode;
++	st->st_nlink = attr.nlink;
++	st->st_uid = attr.uid;
++	st->st_gid = attr.gid;
++	st->st_size = attr.size;
++	st->st_rdev = attr.rdev;
++	st->st_blksize = attr.blockSize != 0 ? attr.blockSize : 65536;
++	st->st_blocks = attr.blocks;
++	st->st_atim.tv_sec = attr.atimeSec;
++	st->st_atim.tv_nsec = attr.atimeNsec;
++	st->st_mtim.tv_sec = attr.mtimeSec;
++	st->st_mtim.tv_nsec = attr.mtimeNsec;
++	st->st_ctim.tv_sec = attr.ctimeSec;
++	st->st_ctim.tv_nsec = attr.ctimeNsec;
++	if ((attr.valid & P9_GETATTR_BTIME) != 0 && attr.btimeSec != 0) {
++		st->st_crtim.tv_sec = attr.btimeSec;
++		st->st_crtim.tv_nsec = attr.btimeNsec;
++	} else
++		st->st_crtim = st->st_mtim;
++	st->st_type = 0;
++}
++
++
++static uint32
++open_mode_to_p9(int openMode)
++{
++	uint32 flags;
++	switch (openMode & O_ACCMODE) {
++		case O_WRONLY:
++			flags = P9_DOTL_WRONLY;
++			break;
++		case O_RDWR:
++			flags = P9_DOTL_RDWR;
++			break;
++		default:
++			flags = P9_DOTL_RDONLY;
++			break;
++	}
++	if ((openMode & O_TRUNC) != 0)
++		flags |= P9_DOTL_TRUNC;
++	return flags;
++}
++
++
++static status_t
++get_node(fs_volume* fsVolume, ino_t id, Node** _node)
++{
++	return get_vnode(fsVolume, id, (void**)_node);
++}
++
++
++// Walks to `name` in `dir` and makes it known, for a get_vnode() of it.
++static status_t
++lookup_entry(Volume* volume, Node* dir, const char* name, ino_t* _id,
++	p9_qid* _qid = NULL)
++{
++	uint32 fid;
++	p9_qid qid;
++	status_t status = volume->WalkOne(dir->fid, name, &fid, &qid);
++	if (status != B_OK)
++		return status;
++	if (strcmp(name, "..") == 0) {
++		volume->Clunk(fid);
++		fid = P9_NOFID;
++	} else
++		fid = volume->RegisterEntry(dir->id, name, qid, fid);
++	volume->Clunk(fid);
++	*_id = qid.path;
++	if (_qid != NULL)
++		*_qid = qid;
++	return B_OK;
++}
++
++
++static status_t
++node_io_fid(Volume* volume, Node* node, bool write, uint32* _fid)
++{
++	MutexLocker locker(node->lock);
++	if (node->ioFid != P9_NOFID && (node->ioWritable || !write)) {
++		*_fid = node->ioFid;
++		return B_OK;
++	}
++
++	uint32 fid;
++	bool writable = !volume->IsReadOnly();
++	status_t status = writable
++		? volume->OpenClone(node->fid, P9_DOTL_RDWR, &fid, NULL)
++		: B_READ_ONLY_DEVICE;
++	if (status != B_OK) {
++		if (write)
++			return status;
++		writable = false;
++		status = volume->OpenClone(node->fid, P9_DOTL_RDONLY, &fid, NULL);
++		if (status != B_OK)
++			return status;
++	}
++	// (the one it replaces may be in use: it stays open until the node goes)
++	if (node->ioFid != P9_NOFID)
++		volume->Clunk(node->ioFid);
++	node->ioFid = fid;
++	node->ioWritable = writable;
++	*_fid = fid;
++	return B_OK;
++}
++
++
++// #pragma mark - volume hooks
++
++
++static status_t
++virtio_9p_mount(fs_volume* fsVolume, const char* device, uint32 flags,
++	const char* args, ino_t* _rootID)
++{
++	Volume* volume = new(std::nothrow) Volume(fsVolume);
++	if (volume == NULL)
++		return B_NO_MEMORY;
++
++	status_t status = volume->Mount(args, flags);
++	if (status != B_OK) {
++		volume->Unmount();
++		delete volume;
++		return status;
++	}
++
++	fsVolume->private_volume = volume;
++	fsVolume->ops = &gVirtio9PVolumeOps;
++
++	Node* root = new(std::nothrow) Node;
++	if (root == NULL) {
++		volume->Unmount();
++		delete volume;
++		return B_NO_MEMORY;
++	}
++	root->id = volume->RootID();
++	root->type = S_IFDIR;
++	root->ioFid = P9_NOFID;
++	root->ioWritable = false;
++	mutex_init(&root->lock, "virtio_9p node");
++	status = volume->Clone(volume->RootFid(), &root->fid);
++	if (status == B_OK) {
++		status = publish_vnode(fsVolume, root->id, root, &gVirtio9PVnodeOps,
++			S_IFDIR, 0);
++	}
++	if (status != B_OK) {
++		mutex_destroy(&root->lock);
++		delete root;
++		volume->Unmount();
++		delete volume;
++		return status;
++	}
++
++	*_rootID = root->id;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_unmount(fs_volume* fsVolume)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	volume->Unmount();
++	delete volume;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_read_fs_info(fs_volume* fsVolume, struct fs_info* info)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++
++	memset(info, 0, sizeof(*info));
++	info->flags = B_FS_IS_PERSISTENT | B_FS_IS_SHARED;
++	if (volume->IsReadOnly())
++		info->flags |= B_FS_IS_READONLY;
++	info->io_size = volume->MaxRead();
++	strlcpy(info->volume_name, volume->Name(), sizeof(info->volume_name));
++	strlcpy(info->fsh_name, "virtio_9p", sizeof(info->fsh_name));
++
++	// Tstatfs fid[4] -> Rstatfs type[4] bsize[4] blocks[8] bfree[8]
++	// bavail[8] files[8] ffree[8] fsid[8] namelen[4]
++	Request request(P9_TSTATFS);
++	request.UInt32(volume->RootFid());
++	Reply reply;
++	if (volume->Transact(request, reply, P9_RSTATFS) == B_OK) {
++		reply.UInt32();
++		uint32 blockSize = reply.UInt32();
++		uint64 blocks = reply.UInt64();
++		reply.UInt64();
++		uint64 available = reply.UInt64();
++		uint64 files = reply.UInt64();
++		uint64 freeFiles = reply.UInt64();
++		if (!reply.HasError()) {
++			info->block_size = blockSize;
++			info->total_blocks = blocks;
++			info->free_blocks = available;
++			info->total_nodes = files;
++			info->free_nodes = freeFiles;
++		}
++	}
++	if (info->block_size == 0)
++		info->block_size = 4096;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_get_vnode(fs_volume* fsVolume, ino_t id, fs_vnode* vnode,
++	int* _type, uint32* _flags, bool reenter)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++
++	uint32 fid;
++	mode_t type;
++	status_t status = volume->FidFor(id, &fid, &type);
++	if (status != B_OK)
++		return status;
++
++	Node* node = new(std::nothrow) Node;
++	if (node == NULL) {
++		volume->Clunk(fid);
++		return B_NO_MEMORY;
++	}
++	node->id = id;
++	node->fid = fid;
++	node->type = type;
++	node->ioFid = P9_NOFID;
++	node->ioWritable = false;
++	mutex_init(&node->lock, "virtio_9p node");
++
++	vnode->private_node = node;
++	vnode->ops = &gVirtio9PVnodeOps;
++	*_type = type;
++	*_flags = 0;
++	return B_OK;
++}
++
++
++// #pragma mark - vnode hooks
++
++
++static status_t
++virtio_9p_lookup(fs_volume* fsVolume, fs_vnode* _dir, const char* name,
++	ino_t* _id)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* dir = (Node*)_dir->private_node;
++
++	if (dir->type != S_IFDIR)
++		return B_NOT_A_DIRECTORY;
++
++	ino_t id;
++	if (strcmp(name, ".") == 0)
++		id = dir->id;
++	else {
++		status_t status = lookup_entry(volume, dir, name, &id);
++		if (status != B_OK)
++			return status;
++	}
++
++	Node* node;
++	status_t status = get_node(fsVolume, id, &node);
++	if (status != B_OK)
++		return status;
++	*_id = id;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_get_vnode_name(fs_volume* fsVolume, fs_vnode* vnode, char* buffer,
++	size_t bufferSize)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	return volume->NameOf(node->id, buffer, bufferSize);
++}
++
++
++static void
++delete_node(Volume* volume, Node* node)
++{
++	if (node->ioFid != P9_NOFID)
++		volume->Clunk(node->ioFid);
++	volume->Clunk(node->fid);
++	mutex_destroy(&node->lock);
++	delete node;
++}
++
++
++static status_t
++virtio_9p_put_vnode(fs_volume* fsVolume, fs_vnode* vnode, bool reenter)
++{
++	delete_node((Volume*)fsVolume->private_volume, (Node*)vnode->private_node);
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_remove_vnode(fs_volume* fsVolume, fs_vnode* vnode, bool reenter)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	volume->ForgetEntry(node->id);
++	delete_node(volume, node);
++	return B_OK;
++}
++
++
++static bool
++virtio_9p_can_page(fs_volume* fsVolume, fs_vnode* vnode, void* cookie)
++{
++	return ((Node*)vnode->private_node)->type == S_IFREG;
++}
++
++
++static status_t
++virtio_9p_read_pages(fs_volume* fsVolume, fs_vnode* vnode, void* cookie,
++	off_t pos, const iovec* vecs, size_t count, size_t* _numBytes)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	uint32 fid;
++	status_t status = node_io_fid(volume, node, false, &fid);
++	if (status != B_OK)
++		return status;
++
++	size_t total = 0;
++	size_t wanted = *_numBytes;
++	for (size_t i = 0; i < count && total < wanted; i++) {
++		size_t length = min_c(vecs[i].iov_len, wanted - total);
++		size_t done = length;
++		status = volume->ReadData(fid, 0, pos + total, vecs[i].iov_base,
++			&done);
++		if (status != B_OK)
++			break;
++		total += done;
++		if (done < length)
++			break;
++	}
++	*_numBytes = total;
++	return total > 0 ? B_OK : status;
++}
++
++
++static status_t
++virtio_9p_write_pages(fs_volume* fsVolume, fs_vnode* vnode, void* cookie,
++	off_t pos, const iovec* vecs, size_t count, size_t* _numBytes)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	uint32 fid;
++	status_t status = node_io_fid(volume, node, true, &fid);
++	if (status != B_OK)
++		return status;
++
++	// (not past the end of the file: the pages of its last one are whole)
++	p9_attr attr;
++	status = volume->GetAttr(node->fid, attr);
++	if (status != B_OK)
++		return status;
++
++	size_t total = 0;
++	size_t wanted = *_numBytes;
++	if (pos >= (off_t)attr.size)
++		wanted = 0;
++	else if ((uint64)pos + wanted > attr.size)
++		wanted = attr.size - pos;
++	for (size_t i = 0; i < count && total < wanted; i++) {
++		size_t length = min_c(vecs[i].iov_len, wanted - total);
++		size_t done = length;
++		status = volume->WriteData(fid, 0, pos + total, vecs[i].iov_base,
++			&done);
++		if (status != B_OK)
++			break;
++		total += done;
++	}
++	*_numBytes = total;
++	return status;
++}
++
++
++static status_t
++virtio_9p_fsync(fs_volume* fsVolume, fs_vnode* vnode, bool dataOnly)
++{
++	// (nothing is held back: a write is on the host when it returns)
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_read_symlink(fs_volume* fsVolume, fs_vnode* vnode, char* buffer,
++	size_t* _bufferSize)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	if (node->type != S_IFLNK)
++		return B_BAD_VALUE;
++
++	// Treadlink fid[4] -> Rreadlink target[s]
++	Request request(P9_TREADLINK);
++	request.UInt32(node->fid);
++	Reply reply;
++	status_t status = volume->Transact(request, reply, P9_RREADLINK);
++	if (status != B_OK)
++		return status;
++	uint16 length;
++	const char* target = reply.String(length);
++	if (reply.HasError())
++		return B_BAD_DATA;
++
++	size_t copy = min_c((size_t)length, *_bufferSize);
++	status = copy_out(buffer, target, copy);
++	*_bufferSize = length;
++	return status;
++}
++
++
++static status_t
++virtio_9p_create_symlink(fs_volume* fsVolume, fs_vnode* _dir, const char* name,
++	const char* path, int mode)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* dir = (Node*)_dir->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	// Tsymlink fid[4] name[s] symtgt[s] gid[4] -> Rsymlink qid
++	Request request(P9_TSYMLINK);
++	request.UInt32(dir->fid);
++	request.String(name);
++	request.String(path);
++	request.UInt32(0);
++	Reply reply;
++	status_t status = volume->Transact(request, reply, P9_RSYMLINK);
++	if (status != B_OK)
++		return status;
++	p9_qid qid;
++	reply.Qid(qid);
++	if (reply.HasError())
++		return B_BAD_DATA;
++
++	volume->RegisterEntry(dir->id, name, qid, P9_NOFID);
++	notify_entry_created(fsVolume->id, dir->id, name, qid.path);
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_link(fs_volume* fsVolume, fs_vnode* _dir, const char* name,
++	fs_vnode* vnode)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* dir = (Node*)_dir->private_node;
++	Node* node = (Node*)vnode->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	// Tlink dfid[4] fid[4] name[s]
++	Request request(P9_TLINK);
++	request.UInt32(dir->fid);
++	request.UInt32(node->fid);
++	request.String(name);
++	Reply reply;
++	status_t status = volume->Transact(request, reply, P9_RLINK);
++	if (status != B_OK)
++		return status;
++
++	notify_entry_created(fsVolume->id, dir->id, name, node->id);
++	return B_OK;
++}
++
++
++static status_t
++remove_entry(fs_volume* fsVolume, Node* dir, const char* name, bool directory)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
++		return B_NOT_ALLOWED;
++
++	// what it is, and whether another name keeps it
++	uint32 fid;
++	p9_qid qid;
++	status_t status = volume->WalkOne(dir->fid, name, &fid, &qid);
++	if (status != B_OK)
++		return status;
++	p9_attr attr;
++	status = volume->GetAttr(fid, attr);
++	volume->Clunk(fid);
++	if (status != B_OK)
++		return status;
++	if (directory && !S_ISDIR(attr.mode))
++		return B_NOT_A_DIRECTORY;
++	if (!directory && S_ISDIR(attr.mode))
++		return B_IS_A_DIRECTORY;
++
++	status = volume->UnlinkAt(dir->fid, name,
++		directory ? P9_AT_REMOVEDIR : 0);
++	if (status != B_OK)
++		return status;
++
++	notify_entry_removed(fsVolume->id, dir->id, name, qid.path);
++	if (directory || attr.nlink <= 1) {
++		if (remove_vnode(fsVolume, qid.path) != B_OK)
++			volume->ForgetEntry(qid.path);
++	}
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_unlink(fs_volume* fsVolume, fs_vnode* dir, const char* name)
++{
++	return remove_entry(fsVolume, (Node*)dir->private_node, name, false);
++}
++
++
++static status_t
++virtio_9p_remove_dir(fs_volume* fsVolume, fs_vnode* dir, const char* name)
++{
++	return remove_entry(fsVolume, (Node*)dir->private_node, name, true);
++}
++
++
++static status_t
++virtio_9p_rename(fs_volume* fsVolume, fs_vnode* _fromDir, const char* fromName,
++	fs_vnode* _toDir, const char* toName)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* fromDir = (Node*)_fromDir->private_node;
++	Node* toDir = (Node*)_toDir->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	ino_t id;
++	status_t status = lookup_entry(volume, fromDir, fromName, &id);
++	if (status != B_OK)
++		return status;
++
++	// what the new name replaces, if anything
++	ino_t replacedID = -1;
++	uint64 replacedLinks = 0;
++	uint32 fid;
++	p9_qid qid;
++	if (volume->WalkOne(toDir->fid, toName, &fid, &qid) == B_OK) {
++		p9_attr attr;
++		if (volume->GetAttr(fid, attr) == B_OK) {
++			replacedID = qid.path;
++			replacedLinks = attr.nlink;
++		}
++		volume->Clunk(fid);
++	}
++
++	// Trenameat olddirfid[4] oldname[s] newdirfid[4] newname[s]
++	Request request(P9_TRENAMEAT);
++	request.UInt32(fromDir->fid);
++	request.String(fromName);
++	request.UInt32(toDir->fid);
++	request.String(toName);
++	Reply reply;
++	status = volume->Transact(request, reply, P9_RRENAMEAT);
++	if (status != B_OK)
++		return status;
++
++	volume->MoveEntry(id, toDir->id, toName);
++	if (replacedID >= 0 && replacedID != id) {
++		notify_entry_removed(fsVolume->id, toDir->id, toName, replacedID);
++		if (replacedLinks <= 1 && remove_vnode(fsVolume, replacedID) != B_OK)
++			volume->ForgetEntry(replacedID);
++	}
++	notify_entry_moved(fsVolume->id, fromDir->id, fromName, toDir->id, toName,
++		id);
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_access(fs_volume* fsVolume, fs_vnode* vnode, int mode)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	if ((mode & W_OK) != 0 && volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	p9_attr attr;
++	status_t status = volume->GetAttr(node->fid, attr);
++	if (status != B_OK)
++		return status;
++	return check_access_permissions(mode, attr.mode, attr.gid, attr.uid);
++}
++
++
++static status_t
++virtio_9p_read_stat(fs_volume* fsVolume, fs_vnode* vnode, struct stat* st)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	p9_attr attr;
++	status_t status = volume->GetAttr(node->fid, attr);
++	if (status != B_OK)
++		return status;
++	attr_to_stat(fsVolume, node, attr, st);
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_write_stat(fs_volume* fsVolume, fs_vnode* vnode,
++	const struct stat* st, uint32 statMask)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	uint32 valid = 0;
++	if ((statMask & B_STAT_MODE) != 0)
++		valid |= P9_SETATTR_MODE;
++	if ((statMask & B_STAT_UID) != 0)
++		valid |= P9_SETATTR_UID;
++	if ((statMask & B_STAT_GID) != 0)
++		valid |= P9_SETATTR_GID;
++	if ((statMask & B_STAT_SIZE) != 0) {
++		if (node->type == S_IFDIR)
++			return B_IS_A_DIRECTORY;
++		valid |= P9_SETATTR_SIZE;
++	}
++	if ((statMask & B_STAT_ACCESS_TIME) != 0)
++		valid |= P9_SETATTR_ATIME | P9_SETATTR_ATIME_SET;
++	if ((statMask & B_STAT_MODIFICATION_TIME) != 0)
++		valid |= P9_SETATTR_MTIME | P9_SETATTR_MTIME_SET;
++	if (valid == 0)
++		return B_OK;
++
++	// Tsetattr fid[4] valid[4] mode[4] uid[4] gid[4] size[8]
++	// atime_sec[8] atime_nsec[8] mtime_sec[8] mtime_nsec[8]
++	Request request(P9_TSETATTR);
++	request.UInt32(node->fid);
++	request.UInt32(valid);
++	request.UInt32(st->st_mode & S_IUMSK);
++	request.UInt32(st->st_uid);
++	request.UInt32(st->st_gid);
++	request.UInt64(st->st_size);
++	request.UInt64(st->st_atim.tv_sec);
++	request.UInt64(st->st_atim.tv_nsec);
++	request.UInt64(st->st_mtim.tv_sec);
++	request.UInt64(st->st_mtim.tv_nsec);
++	Reply reply;
++	status_t status = volume->Transact(request, reply, P9_RSETATTR);
++	if (status != B_OK)
++		return status;
++
++	notify_stat_changed(fsVolume->id, volume->ParentOf(node->id), node->id,
++		statMask);
++	return B_OK;
++}
++
++
++static status_t
++open_node(Volume* volume, Node* node, int openMode, FileCookie** _cookie)
++{
++	if (volume->IsReadOnly()
++		&& ((openMode & O_ACCMODE) != O_RDONLY || (openMode & O_TRUNC) != 0))
++		return B_READ_ONLY_DEVICE;
++	if (node->type == S_IFDIR && (openMode & O_ACCMODE) != O_RDONLY)
++		return B_IS_A_DIRECTORY;
++
++	FileCookie* cookie = new(std::nothrow) FileCookie;
++	if (cookie == NULL)
++		return B_NO_MEMORY;
++	cookie->openMode = openMode;
++	cookie->written = (openMode & O_TRUNC) != 0;
++	status_t status = volume->OpenClone(node->fid,
++		open_mode_to_p9(openMode), &cookie->fid, &cookie->ioUnit);
++	if (status != B_OK) {
++		delete cookie;
++		return status;
++	}
++	*_cookie = cookie;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_create(fs_volume* fsVolume, fs_vnode* _dir, const char* name,
++	int openMode, int perms, void** _cookie, ino_t* _newID)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* dir = (Node*)_dir->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	// There already: opened, unless O_EXCL.
++	ino_t id;
++	status_t status = lookup_entry(volume, dir, name, &id);
++	if (status == B_OK) {
++		if ((openMode & O_EXCL) != 0)
++			return B_FILE_EXISTS;
++		Node* node;
++		status = get_node(fsVolume, id, &node);
++		if (status != B_OK)
++			return status;
++		if (node->type == S_IFDIR) {
++			put_vnode(fsVolume, id);
++			return B_IS_A_DIRECTORY;
++		}
++		status = open_node(volume, node, openMode, (FileCookie**)_cookie);
++		if (status != B_OK) {
++			put_vnode(fsVolume, id);
++			return status;
++		}
++		*_newID = id;
++		return B_OK;
++	}
++	if (status != B_ENTRY_NOT_FOUND)
++		return status;
++
++	FileCookie* cookie = new(std::nothrow) FileCookie;
++	if (cookie == NULL)
++		return B_NO_MEMORY;
++	cookie->openMode = openMode;
++	cookie->written = true;
++
++	// Tlcreate fid[4] name[s] flags[4] mode[4] gid[4] -> Rlcreate qid iounit
++	// (the fid, a clone of the directory's, becomes the open file)
++	status = volume->Clone(dir->fid, &cookie->fid);
++	if (status != B_OK) {
++		delete cookie;
++		return status;
++	}
++	Request request(P9_TLCREATE);
++	request.UInt32(cookie->fid);
++	request.String(name);
++	request.UInt32(open_mode_to_p9(openMode) | P9_DOTL_CREATE
++		| ((openMode & O_EXCL) != 0 ? P9_DOTL_EXCL : 0));
++	request.UInt32(perms & S_IUMSK);
++	request.UInt32(0);
++	Reply reply;
++	status = volume->Transact(request, reply, P9_RLCREATE);
++	p9_qid qid;
++	if (status == B_OK) {
++		reply.Qid(qid);
++		cookie->ioUnit = reply.UInt32();
++		if (reply.HasError())
++			status = B_BAD_DATA;
++	}
++	if (status == B_OK)
++		status = lookup_entry(volume, dir, name, &id);
++	Node* node = NULL;
++	if (status == B_OK)
++		status = get_node(fsVolume, id, &node);
++	if (status != B_OK) {
++		volume->Clunk(cookie->fid);
++		delete cookie;
++		return status;
++	}
++
++	notify_entry_created(fsVolume->id, dir->id, name, id);
++	*_cookie = cookie;
++	*_newID = id;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_open(fs_volume* fsVolume, fs_vnode* vnode, int openMode,
++	void** _cookie)
++{
++	return open_node((Volume*)fsVolume->private_volume,
++		(Node*)vnode->private_node, openMode, (FileCookie**)_cookie);
++}
++
++
++static status_t
++virtio_9p_close(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	FileCookie* cookie = (FileCookie*)_cookie;
++
++	if (cookie->written) {
++		notify_stat_changed(fsVolume->id, volume->ParentOf(node->id),
++			node->id, B_STAT_SIZE | B_STAT_MODIFICATION_TIME);
++	}
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_free_cookie(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	FileCookie* cookie = (FileCookie*)_cookie;
++	volume->Clunk(cookie->fid);
++	delete cookie;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_read(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie, off_t pos,
++	void* buffer, size_t* _length)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	FileCookie* cookie = (FileCookie*)_cookie;
++
++	if (node->type == S_IFDIR)
++		return B_IS_A_DIRECTORY;
++	if ((cookie->openMode & O_ACCMODE) == O_WRONLY)
++		return B_NOT_ALLOWED;
++	if (pos < 0)
++		return B_BAD_VALUE;
++
++	return volume->ReadData(cookie->fid, cookie->ioUnit, pos, buffer,
++		_length);
++}
++
++
++static status_t
++virtio_9p_write(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie, off_t pos,
++	const void* buffer, size_t* _length)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	FileCookie* cookie = (FileCookie*)_cookie;
++
++	if ((cookie->openMode & O_ACCMODE) == O_RDONLY)
++		return B_NOT_ALLOWED;
++	if ((cookie->openMode & O_APPEND) != 0) {
++		p9_attr attr;
++		status_t status = volume->GetAttr(node->fid, attr);
++		if (status != B_OK)
++			return status;
++		pos = attr.size;
++	}
++	if (pos < 0)
++		return B_BAD_VALUE;
++
++	cookie->written = true;
++	return volume->WriteData(cookie->fid, cookie->ioUnit, pos, buffer,
++		_length);
++}
++
++
++static status_t
++virtio_9p_create_dir(fs_volume* fsVolume, fs_vnode* _dir, const char* name,
++	int perms)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* dir = (Node*)_dir->private_node;
++
++	if (volume->IsReadOnly())
++		return B_READ_ONLY_DEVICE;
++
++	// Tmkdir dfid[4] name[s] mode[4] gid[4] -> Rmkdir qid
++	Request request(P9_TMKDIR);
++	request.UInt32(dir->fid);
++	request.String(name);
++	request.UInt32(perms & S_IUMSK);
++	request.UInt32(0);
++	Reply reply;
++	status_t status = volume->Transact(request, reply, P9_RMKDIR);
++	if (status != B_OK)
++		return status;
++	p9_qid qid;
++	reply.Qid(qid);
++	if (reply.HasError())
++		return B_BAD_DATA;
++
++	volume->RegisterEntry(dir->id, name, qid, P9_NOFID);
++	notify_entry_created(fsVolume->id, dir->id, name, qid.path);
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_open_dir(fs_volume* fsVolume, fs_vnode* vnode, void** _cookie)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++
++	if (node->type != S_IFDIR)
++		return B_NOT_A_DIRECTORY;
++
++	DirCookie* cookie = new(std::nothrow) DirCookie;
++	if (cookie == NULL)
++		return B_NO_MEMORY;
++	cookie->offset = 0;
++	cookie->length = 0;
++	cookie->position = 0;
++	cookie->end = false;
++	cookie->buffer = (uint8*)malloc(min_c(volume->MaxRead(),
++		(size_t)64 * 1024));
++	if (cookie->buffer == NULL) {
++		delete cookie;
++		return B_NO_MEMORY;
++	}
++
++	status_t status = volume->OpenClone(node->fid,
++		P9_DOTL_RDONLY | P9_DOTL_DIRECTORY, &cookie->fid, NULL);
++	if (status != B_OK) {
++		free(cookie->buffer);
++		delete cookie;
++		return status;
++	}
++	*_cookie = cookie;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_close_dir(fs_volume* fsVolume, fs_vnode* vnode, void* cookie)
++{
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_free_dir_cookie(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	DirCookie* cookie = (DirCookie*)_cookie;
++	volume->Clunk(cookie->fid);
++	free(cookie->buffer);
++	delete cookie;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_read_dir(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie,
++	struct dirent* buffer, size_t bufferSize, uint32* _num)
++{
++	Volume* volume = (Volume*)fsVolume->private_volume;
++	Node* node = (Node*)vnode->private_node;
++	DirCookie* cookie = (DirCookie*)_cookie;
++
++	uint32 maxCount = *_num;
++	uint32 count = 0;
++	size_t used = 0;
++	size_t bufferCapacity = min_c(volume->MaxRead(), (size_t)64 * 1024);
++
++	while (count < maxCount) {
++		if (cookie->position >= cookie->length) {
++			if (cookie->end)
++				break;
++			// Treaddir fid[4] offset[8] count[4] -> Rreaddir count[4] data
++			Request request(P9_TREADDIR);
++			request.UInt32(cookie->fid);
++			request.UInt64(cookie->offset);
++			request.UInt32(bufferCapacity);
++			Reply reply;
++			status_t status = volume->Transact(request, reply, P9_RREADDIR,
++				NULL, 0, P9_RREADDIR_HEADER, cookie->buffer, bufferCapacity);
++			if (status != B_OK) {
++				if (count > 0)
++					break;
++				return status;
++			}
++			uint32 length = reply.UInt32();
++			if (reply.HasError() || length > bufferCapacity)
++				return B_BAD_DATA;
++			cookie->length = length;
++			cookie->position = 0;
++			if (length == 0) {
++				cookie->end = true;
++				break;
++			}
++		}
++
++		EntryReader reader(cookie->buffer + cookie->position,
++			cookie->length - cookie->position);
++		p9_qid qid;
++		uint64 offset;
++		const char* name;
++		uint16 nameLength;
++		if (!reader.Next(qid, offset, name, nameLength)) {
++			// A broken entry: the rest of this reply is dropped, and asking
++			// again from the same offset would get the same, so that is the
++			// end of the listing.
++			cookie->position = cookie->length;
++			cookie->end = true;
++			if (count == 0)
++				return B_BAD_DATA;
++			break;
++		}
++		if (nameLength == 0 || nameLength >= B_FILE_NAME_LENGTH) {
++			cookie->position += reader.Position();
++			cookie->offset = offset;
++			continue;
++		}
++
++		size_t recordLength = ROUNDUP(offsetof(struct dirent, d_name)
++			+ nameLength + 1, 8);
++		if (used + recordLength > bufferSize) {
++			if (count == 0)
++				return B_BUFFER_OVERFLOW;
++			break;
++		}
++
++		struct dirent* entry = (struct dirent*)((uint8*)buffer + used);
++		entry->d_dev = fsVolume->id;
++		entry->d_pdev = fsVolume->id;
++		entry->d_ino = qid.path;
++		entry->d_pino = node->id;
++		entry->d_reclen = recordLength;
++		memcpy(entry->d_name, name, nameLength);
++		entry->d_name[nameLength] = '\0';
++
++		if (!(nameLength == 1 && name[0] == '.')
++			&& !(nameLength == 2 && name[0] == '.' && name[1] == '.')) {
++			// known by its number from now on (Tracker asks by it)
++			volume->RegisterEntry(node->id, entry->d_name, qid, P9_NOFID);
++		}
++
++		used += recordLength;
++		count++;
++		cookie->position += reader.Position();
++		cookie->offset = offset;
++	}
++
++	*_num = count;
++	return B_OK;
++}
++
++
++static status_t
++virtio_9p_rewind_dir(fs_volume* fsVolume, fs_vnode* vnode, void* _cookie)
++{
++	DirCookie* cookie = (DirCookie*)_cookie;
++	cookie->offset = 0;
++	cookie->length = 0;
++	cookie->position = 0;
++	cookie->end = false;
++	return B_OK;
++}
++
++
++// #pragma mark - module
++
++
++static status_t
++virtio_9p_std_ops(int32 op, ...)
++{
++	switch (op) {
++		case B_MODULE_INIT:
++		case B_MODULE_UNINIT:
++			return B_OK;
++		default:
++			return B_ERROR;
++	}
++}
++
++
++fs_volume_ops gVirtio9PVolumeOps = {
++	virtio_9p_unmount,
++	virtio_9p_read_fs_info,
++	NULL,	// write_fs_info
++	NULL,	// sync
++	virtio_9p_get_vnode,
++};
++
++
++fs_vnode_ops gVirtio9PVnodeOps = {
++	virtio_9p_lookup,
++	virtio_9p_get_vnode_name,
++	virtio_9p_put_vnode,
++	virtio_9p_remove_vnode,
++
++	// VM file access
++	virtio_9p_can_page,
++	virtio_9p_read_pages,
++	virtio_9p_write_pages,
++
++	NULL,	// io
++	NULL,	// cancel_io
++
++	NULL,	// get_file_map
++
++	NULL,	// ioctl
++	NULL,	// set_flags
++	NULL,	// select
++	NULL,	// deselect
++	virtio_9p_fsync,
++
++	virtio_9p_read_symlink,
++	virtio_9p_create_symlink,
++
++	virtio_9p_link,
++	virtio_9p_unlink,
++	virtio_9p_rename,
++
++	virtio_9p_access,
++	virtio_9p_read_stat,
++	virtio_9p_write_stat,
++	NULL,	// preallocate
++
++	// file operations
++	virtio_9p_create,
++	virtio_9p_open,
++	virtio_9p_close,
++	virtio_9p_free_cookie,
++	virtio_9p_read,
++	virtio_9p_write,
++
++	// directory operations
++	virtio_9p_create_dir,
++	virtio_9p_remove_dir,
++	virtio_9p_open_dir,
++	virtio_9p_close_dir,
++	virtio_9p_free_dir_cookie,
++	virtio_9p_read_dir,
++	virtio_9p_rewind_dir,
++
++	// (no attributes: the host's extended attributes are not offered)
++};
++
++
++static file_system_module_info sVirtio9PModuleInfo = {
++	{
++		"file_systems/virtio_9p" B_CURRENT_FS_API_VERSION,
++		0,
++		virtio_9p_std_ops,
++	},
++
++	"virtio_9p",					// short_name
++	"VirtIO 9P host folder",		// pretty_name
++	0,								// DDM flags
++
++	NULL,	// identify_partition
++	NULL,	// scan_partition
++	NULL,	// free_identify_partition_cookie
++	NULL,	// free_partition_content_cookie
++
++	virtio_9p_mount,
++};
++
++
++module_info* modules[] = {
++	(module_info*)&sVirtio9PModuleInfo,
++	NULL,
++};
+diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
+index 4121c7b..8c0c5cf 100755
+--- a/data/system/boot/renku-mac-folder
++++ b/data/system/boot/renku-mac-folder
+@@ -9,6 +9,11 @@
+ # mount fails at once and nothing is left behind. Under UTM (or another
+ # SPICE client) vm_agent offers the folder the host shares on
+ # 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
++#
++# A folder shared over virtio-9p instead (RENKU_MAC_FOLDER_9P=1, or
++# RENKU_9P_FOLDER, arm64-patch 0118) is mounted with the virtio_9p file
++# system, by its device's tag: "renku_mac[:<name>]" as /Mac, any other tag
++# as /<tag>.
+ 
+ mountPoint=/Mac
+ # tries: 3 for the launcher's folder (offered from the start, or not at
+@@ -31,7 +36,21 @@ trap 'rmdir "$lock" 2>/dev/null' EXIT
+ mounted() {
+ 	[ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ]
+ }
+-# (mounted meanwhile by the run waited for)
++# virtio-9p devices first: no network, and nothing to wait for
++for device in /dev/misc/virtio_9p/*; do
++	[ -e "$device" ] || continue
++	tag="$(head -n 1 "$device" 2>/dev/null)"
++	case "$tag" in
++		renku_mac|renku_mac:*) dir="$mountPoint" ;;
++		""|*/*|.|..|.*) continue ;;
++		*) dir="/${tag%%:*}" ;;
++	esac
++	[ -d "$dir" ] && [ "$(stat -c '%d' "$dir" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && continue
++	mkdir -p "$dir" || continue
++	mount -t virtio_9p -p "$tag" "$dir" 2>/tmp/renku-mac-folder.err \
++		|| { echo "renku-mac-folder: $tag: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log; rmdir "$dir" 2>/dev/null; }
++done
++# (mounted meanwhile by the run waited for, or over virtio-9p)
+ mounted && exit 0
+ try=0
+ while [ "$try" -lt "$tries" ]; do

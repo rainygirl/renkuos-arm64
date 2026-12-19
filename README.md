@@ -466,6 +466,12 @@ opening them again (`0066`). Only RenkuOS reaches it, and only that folder:
 links in it that lead out of it are not followed. `RENKU_MAC_FOLDER=0`
 turns it off.
 
+`RENKU_MAC_FOLDER_9P=1` shares the same folder through QEMU's own virtio-9p
+instead (`0118`): faster, and with the Mac's file modes, but a file the Mac
+side adds or changes shows up in an open RenkuOS folder window only when it
+is opened again. `RENKU_9P_FOLDER=<folder>` shares one more folder that way,
+as `/<its name>`.
+
 ## Home folder
 
 The live session's home folder is on a disk of its own,

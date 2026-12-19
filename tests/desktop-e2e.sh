@@ -175,6 +175,16 @@ export RENKU_MAC_FOLDER="$E2E_DIR/mac folder"
 mkdir -p "$RENKU_MAC_FOLDER"
 printf 'from the mac\n' > "$RENKU_MAC_FOLDER/e2e-from-mac.txt"
 printf 'hangul\n' > "$RENKU_MAC_FOLDER/$(printf '\341\204\222\341\205\241\341\206\253').txt"
+# One more folder, over virtio-9p (0118): /host9p in RenkuOS. A name kept
+# decomposed, modes and a modification time of the host's, and a file
+# larger than many 9P messages.
+export RENKU_9P_FOLDER="$E2E_DIR/host9p"
+mkdir -p "$RENKU_9P_FOLDER"
+printf 'from the host\n' > "$RENKU_9P_FOLDER/e2e-9p.txt"
+printf 'hangul\n' > "$RENKU_9P_FOLDER/$(printf '\341\204\222\341\205\241\341\206\253').txt"
+chmod 640 "$RENKU_9P_FOLDER/e2e-9p.txt"
+touch -t 202001020304.05 "$RENKU_9P_FOLDER/e2e-9p.txt"
+head -c 40000000 /dev/urandom > "$RENKU_9P_FOLDER/e2e-9p-big.bin"
 ARGS=(--live --headless)
 [ "${RENKU_TCG:-0}" = "1" ] && ARGS+=(--tcg)
 OVERLAY="$E2E_DIR/renku-arm64-live-overlay.qcow2"
@@ -793,6 +803,51 @@ if guest 'test -e /boot/system/add-ons/userlandfs/renku_macfs'; then
 	fi
 else
 	skip_check "the Mac folder as a volume (0064)"
+fi
+
+# A host folder over virtio-9p is /host9p (0118): read, listed, written,
+# renamed and removed both ways, with the host's modes and times, and a
+# 40 MB file intact each way
+host_sum() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -c1-64; }
+host_stat() { perl -e '@s = stat shift; printf "%o %d\n", $s[2] & 07777, $s[9]' "$1"; }
+if guest 'test -e /boot/system/add-ons/kernel/file_systems/virtio_9p'; then
+	for i in $(seq 1 15); do
+		guest 'test -f /host9p/e2e-9p.txt' && break
+		sleep 2
+	done
+	got="$(guest 'cat /host9p/e2e-9p.txt; ls /host9p; stat -c "%a %Y" /host9p/e2e-9p.txt; df /host9p' 2>/dev/null || true)"
+	if printf '%s' "$got" | grep -q '^from the host$' \
+		&& printf '%s' "$got" | grep -q "^$(printf '\341\204\222\341\205\241\341\206\253').txt$" \
+		&& printf '%s' "$got" | grep -q "^640 $(perl -e 'print((stat shift)[9])' "$RENKU_9P_FOLDER/e2e-9p.txt")$"; then
+		pass "a host folder is /host9p over virtio-9p: contents, names, mode and time"
+	else
+		fail "a host folder over virtio-9p is not /host9p as it is on the host (got: $(printf '%s' "$got" | tr '\n' '|'))"
+	fi
+
+	guest "cd /host9p && printf 'from renku\\n' > \"$(printf '\353\240\214\354\277\240').txt\" && mkdir e2e-9p-dir \
+		&& printf 'moved\\n' > e2e-9p-moved.txt && mv e2e-9p-moved.txt e2e-9p-dir/ \
+		&& printf 'gone\\n' > e2e-9p-gone.txt && rm e2e-9p-gone.txt \
+		&& printf 'more\\n' >> e2e-9p-dir/e2e-9p-moved.txt \
+		&& printf 'x\\n' > e2e-9p-mode.txt && chmod 751 e2e-9p-mode.txt && touch -d @1600000000 e2e-9p-mode.txt" || true
+	if [ "$(cat "$RENKU_9P_FOLDER/$(printf '\353\240\214\354\277\240').txt" 2>/dev/null)" = "from renku" ] \
+		&& [ "$(cat "$RENKU_9P_FOLDER/e2e-9p-dir/e2e-9p-moved.txt" 2>/dev/null | tr '\n' ' ')" = "moved more " ] \
+		&& [ ! -e "$RENKU_9P_FOLDER/e2e-9p-gone.txt" ] && [ ! -e "$RENKU_9P_FOLDER/e2e-9p-moved.txt" ] \
+		&& [ "$(host_stat "$RENKU_9P_FOLDER/e2e-9p-mode.txt")" = "751 1600000000" ]; then
+		pass "RenkuOS writes, renames, removes, and sets modes and times in /host9p"
+	else
+		fail "RenkuOS's changes in /host9p did not reach the host as made (mode/time: $(host_stat "$RENKU_9P_FOLDER/e2e-9p-mode.txt" 2>&1); $(ls -la "$RENKU_9P_FOLDER" 2>&1 | tr '\n' '|'))"
+	fi
+
+	big_sum="$(host_sum "$RENKU_9P_FOLDER/e2e-9p-big.bin")"
+	guest_big="$(guest 'sha256sum /host9p/e2e-9p-big.bin; cp /host9p/e2e-9p-big.bin /host9p/e2e-9p-big-copy.bin && sync' 2>/dev/null | cut -c1-64 || true)"
+	if [ "$guest_big" = "$big_sum" ] \
+		&& [ "$(host_sum "$RENKU_9P_FOLDER/e2e-9p-big-copy.bin" 2>/dev/null)" = "$big_sum" ]; then
+		pass "a 40 MB file reads and writes intact through /host9p"
+	else
+		fail "a 40 MB file through /host9p is not intact (host $big_sum, RenkuOS read ${guest_big:-nothing}, copy back $(host_sum "$RENKU_9P_FOLDER/e2e-9p-big-copy.bin" 2>&1))"
+	fi
+else
+	skip_check "a host folder over virtio-9p (0118)"
 fi
 
 # RenkuOS's clipboard and the Mac's are one (0065)

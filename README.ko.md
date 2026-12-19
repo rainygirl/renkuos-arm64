@@ -438,6 +438,12 @@ virglrenderer와 libepoxy(MIT), ANGLE(BSD-3-Clause), 그리고 이들이 쓰는
 폴더만 접근할 수 있고, 폴더 밖을 가리키는 링크는 따라가지 않습니다.
 `RENKU_MAC_FOLDER=0`이면 끕니다.
 
+`RENKU_MAC_FOLDER_9P=1`이면 같은 폴더를 QEMU 자체의 virtio-9p로 공유합니다
+(`0118`). 더 빠르고 맥의 파일 권한이 그대로 보이지만, 맥 쪽에서 추가하거나
+바꾼 파일은 RenkuOS에 열려 있는 폴더 창을 다시 열어야 나타납니다.
+`RENKU_9P_FOLDER=<폴더>`로 폴더 하나를 더 이 방식으로 공유할 수 있고,
+`/<폴더 이름>`에 나타납니다.
+
 ## 홈 폴더
 
 라이브 세션의 홈 폴더는 overlay 옆의 별도 디스크
