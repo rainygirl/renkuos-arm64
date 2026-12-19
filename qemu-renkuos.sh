@@ -19,6 +19,12 @@
 # --restore to boot the copies kept after the last clean shutdown, --report).
 # FOREGROUND=1 keeps QEMU attached to this terminal.
 #
+# Downloads show their size, how far they have come and the time left
+# (tools/progress.pl): one line that updates itself in a terminal, a line
+# now and then in a log. The first start -- no home disk here yet -- says
+# what it is doing at each step, and in a terminal follows the first boot
+# until RenkuOS's desktop is up (Ctrl-C stops following; RenkuOS goes on).
+#
 # Releases come in two channels: stable (the default: GitHub's latest
 # release, one that has run a few days as beta) and beta (the newest
 # release, prereleases included).
@@ -33,16 +39,21 @@
 #   --fetch-only            the image (a new release, or the rollback) and
 #                           the launcher made ready, without starting RenkuOS
 #
-#   --gpu virgl|2d          OpenGL on the Mac's GPU (virgl) or in software
-#                           (2d, the default), for this Mac from now on
+#   --gpu auto|virgl|2d     OpenGL on the Mac's GPU (virgl) or in software
+#                           (2d), for this Mac from now on
 #                           (renku-arm64-live.gpu; RENKU_GPU overrides it).
-#                           virgl takes a QEMU of this project's own, which
-#                           the release publishes: fetched once into
-#                           qemu-virgl/ here, checked against the release's
-#                           signed SHA256SUMS (tools/qemu-virgl/fetch.sh),
-#                           and again only when a release changes it. Needs
-#                           macOS 15 and QEMU's window (not --headless);
-#                           where it cannot be had, RenkuOS starts in 2D.
+#                           auto, the default: virgl where it can be had,
+#                           else 2D. virgl takes a QEMU of this project's
+#                           own, which the release publishes: fetched once
+#                           into qemu-virgl/ here, checked against the
+#                           release's signed SHA256SUMS
+#                           (tools/qemu-virgl/fetch.sh), and again only when
+#                           a release changes it. Needs macOS 15 and QEMU's
+#                           window (not --headless); where it cannot be had,
+#                           or does not get RenkuOS to its desktop, RenkuOS
+#                           starts in 2D. With virgl, quitting shuts RenkuOS
+#                           down (QEMU cannot save virgl's state); --gpu 2d
+#                           brings back quitting and resuming where it was.
 #
 #   --mac-apps              shortcuts on the Mac to RenkuOS's applications, in
 #                           ~/Applications/RenkuOS (Spotlight, Launchpad); each
@@ -72,8 +83,13 @@ SKIP_FILE="$DATA/renku-arm64-live.skip"    # a release rolled back from
 PREV_FILE="$DATA/renku-arm64-live.prev"    # the release the current one replaced
 GPU_FILE="$DATA/renku-arm64-live.gpu"      # virgl or 2d (--gpu)
 LOG="$DATA/qemu.log"
+HOME_DISK="$DATA/renku-arm64-live-home.qcow2"
+# the first start here: the launcher makes the home disk (0048)
+FIRST=0
+[ -f "$HOME_DISK" ] || [ "${RENKU_HOME_VOLUME:-1}" = 0 ] || FIRST=1
 
-log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+log() { if [ -t 1 ]; then printf '\033[1m==> %s\033[0m\n' "$*"; else printf '==> %s\n' "$*"; fi; }
+say() { printf '    %s\n' "$*"; }	# what a step came to
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 ROLLBACK=""
@@ -94,10 +110,14 @@ while [ "$#" -gt 0 ]; do
     --fetch-only) FETCH_ONLY=1; shift ;;
     --gpu|--gpu=*)
       if [ "$1" = --gpu ]; then g="${2:-}"; shift; else g="${1#--gpu=}"; fi
-      case "$g" in virgl|2d) ;; *) die "--gpu takes virgl or 2d" ;; esac
+      case "$g" in auto|virgl|2d) ;; *) die "--gpu takes auto, virgl or 2d" ;; esac
       mkdir -p "$DATA"
-      echo "$g" > "$GPU_FILE"
-      echo "RenkuOS's OpenGL on this Mac: $([ "$g" = virgl ] && echo "the Mac's GPU (virgl)" || echo "software (2d)")"
+      if [ "$g" = auto ]; then rm -f "$GPU_FILE"; else echo "$g" > "$GPU_FILE"; fi
+      case "$g" in
+        auto)  echo "RenkuOS's OpenGL on this Mac: the Mac's GPU (virgl) where it can be, else software (auto)" ;;
+        virgl) echo "RenkuOS's OpenGL on this Mac: the Mac's GPU (virgl); quitting shuts RenkuOS down" ;;
+        2d)    echo "RenkuOS's OpenGL on this Mac: software (2d); quitting saves the session" ;;
+      esac
       shift ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -240,6 +260,7 @@ fetch tools/camera-test.pl
 fetch tools/iso-delta.pl
 fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
+fetch tools/progress.pl
 mkdir -p tools/qemu-virgl
 fetch tools/qemu-virgl/fetch.sh
 chmod +x run-qemu-renku-arm64.sh
@@ -250,6 +271,19 @@ if [ "$OS" = Darwin ] && { [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! 
 fi
 
 # ---------------------------------------------------------------- live ISO
+# A download with its size, progress and time left (tools/progress.pl:
+# one line in a terminal, a few in a log); curl's own bar without it.
+# $1 = what it is, $2 = file, $3 = URL, then curl's options (-C -)
+download() {
+  local label="$1" out="$2" url="$3"
+  shift 3
+  if [ -f tools/progress.pl ]; then
+    perl tools/progress.pl "$label" "$out" "$url" --retry 3 "$@"
+  else
+    curl -fL --retry 3 --progress-bar "$@" -o "$out" "$url"
+  fi
+}
+
 # Puts release $1's live ISO in place of the one here: only the blocks that
 # changed, from the image already here, where the release lists them
 # (.blocks), else the whole .gz (or the .iso of releases from before it);
@@ -257,46 +291,55 @@ fi
 # copies and a saved session belong to the old image and go; the home disk
 # (renku-arm64-live-home.qcow2) stays. 1 when it could not be had.
 get_release() {
-  local tag="$1" want_sha="$2" got=0 have_sha signed rc=0
+  local tag="$1" want_sha="$2" got=0 have_sha signed rc=0 how=""
   # the SHA-256 from the release's signed list; GitHub's own only for a
   # release from before they were signed (tools/release-sums.sh)
   signed=$(bash tools/release-sums.sh "$tag" renku-arm64-live-current.iso) || rc=$?
   case "$rc" in
-    0) want_sha="$signed" ;;
-    2) ;;
+    0) want_sha="$signed" how="the SHA-256 in its list signed with this project's key" ;;
+    2) how="the SHA-256 GitHub gives (a release from before they were signed)" ;;
     *) echo "RenkuOS $tag is not signed by this project; not using it." >&2; return 1 ;;
   esac
   local base="https://github.com/$REPO/releases/download/$tag/renku-arm64-live-current.iso"
   # A partial download of a different release cannot be resumed.
   [ "$(cat "$ISO.part.tag" 2>/dev/null)" = "$tag" ] || rm -f "$ISO.part" "$ISO.gz.part"
   echo "$tag" > "$ISO.part.tag"
-  log "Downloading the RenkuOS live image ($tag)"
+  if [ -s "$ISO" ]; then
+    log "Downloading RenkuOS $tag"
+  else
+    log "Downloading RenkuOS $tag (the live image, a few hundred MB; once)"
+  fi
   # half a GB that is downloaded again anyway: not for Time Machine
   # (run-qemu-renku-arm64.sh does the same for the ISO itself)
   touch "$ISO.gz.part" "$ISO.part"
   tmutil addexclusion "$ISO.gz.part" "$ISO.part" >/dev/null 2>&1 || true
   if [ -s "$ISO" ] && [ -f tools/iso-delta.pl ] \
      && curl -fsSL --max-time 60 -o "$ISO.blocks" "$base.blocks" 2>/dev/null; then
-    log "Downloading only what changed"
-    perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" && got=1 \
-      || echo "That did not work; downloading the whole image."
+    # only the blocks that changed; its own line said as a summary
+    if perl tools/iso-delta.pl update "$ISO" "$ISO.blocks" "$base" "$ISO.part" \
+        | sed -n 's/^delta: *\([0-9]*\) of \([0-9]*\) blocks here; \(.*\) to download.*/    only what changed: \3 (the rest is here already)/p'; then
+      got=1
+    else
+      say "That did not work; downloading the whole image."
+    fi
   fi
   rm -f "$ISO.blocks"
   # gzip'd, a fifth smaller; releases from before it only have the .iso
   if [ "$got" = 1 ]; then
     :
-  elif curl -fL --retry 3 --progress-bar -C - -o "$ISO.gz.part" "$base.gz"; then
+  elif download "Live image" "$ISO.gz.part" "$base.gz" -C -; then
+    say "Unpacking it"
     if gzip -dc "$ISO.gz.part" > "$ISO.part"; then
       rm -f "$ISO.gz.part"
       got=1
     else
       # a broken download: the plain image instead
       rm -f "$ISO.gz.part" "$ISO.part"
-      curl -fL --retry 3 --progress-bar -o "$ISO.part" "$base" && got=1
+      download "Live image" "$ISO.part" "$base" && got=1
     fi
   elif [ ! -s "$ISO.gz.part" ]; then
     rm -f "$ISO.gz.part"
-    curl -fL --retry 3 --progress-bar -C - -o "$ISO.part" "$base" && got=1
+    download "Live image" "$ISO.part" "$base" -C - && got=1
   fi
   if [ "$got" = 1 ] && [ -n "$want_sha" ]; then
     log "Checking the image"
@@ -309,6 +352,8 @@ get_release() {
       rm -f "$ISO.part" "$ISO.gz.part" "$ISO.part.tag"
       echo "The downloaded image is not the one released (SHA-256 $have_sha, expected $want_sha)." >&2
       got=0
+    else
+      say "It is the one released: it matches $how."
     fi
   fi
   [ "$got" = 1 ] || return 1
@@ -383,17 +428,20 @@ else
 fi
 
 # ---------------------------------------------------------------- GPU
-# virgl: the release's QEMU with virgl, fetched (and checked) here, in the
-# foreground; the launcher is told which, or to go on in 2D
+# virgl (auto, the default, on a Mac): the release's QEMU with virgl,
+# fetched (and checked) here, in the foreground; the launcher is told which
+# (virgl), finds it here itself (auto: it may still choose 2D -- a session
+# saved in 2D), or is told to go on in 2D
 GPU="${RENKU_GPU:-$(cat "$GPU_FILE" 2>/dev/null || true)}"
-case "$GPU" in virgl) ;; *) GPU=2d ;; esac
+case "$GPU" in virgl|2d) ;; *) GPU=auto ;; esac
 export RENKU_GPU="$GPU"
-if [ "$GPU" = virgl ] && [ -z "${RENKU_QEMU_DIR:-}" ] && ! printf '%s\n' "$@" | grep -qx -- --headless; then
+if { [ "$GPU" = virgl ] || { [ "$GPU" = auto ] && [ "$OS" = Darwin ]; }; } \
+   && [ -z "${RENKU_QEMU_DIR:-}" ] && ! printf '%s\n' "$@" | grep -qx -- --headless; then
   log "The QEMU with virgl (OpenGL on the Mac's GPU)"
   if q=$(bash tools/qemu-virgl/fetch.sh "$(cat "$TAG_FILE" 2>/dev/null || echo none)" "$DATA"); then
-    export RENKU_QEMU_DIR="$q"
+    [ "$GPU" = virgl ] && export RENKU_QEMU_DIR="$q"
   else
-    echo "No QEMU with virgl for this Mac; RenkuOS's OpenGL draws in software this time (--gpu 2d stops trying)."
+    echo "No QEMU with virgl for this Mac; RenkuOS starts in 2D, its OpenGL in software, this time (--gpu 2d stops trying)."
     export RENKU_GPU=2d
   fi
 fi
@@ -412,5 +460,59 @@ fi
 if [ "${FOREGROUND:-0}" = 1 ]; then
   exec ./run-qemu-renku-arm64.sh --live "$@"
 fi
+# (a new overlay: renku_grow_boot gives it the whole disk and asks for a
+# restart, arm64-patch 0046)
+NEW_OVERLAY=0
+[ -f "$OVERLAY" ] || NEW_OVERLAY=1
 nohup ./run-qemu-renku-arm64.sh --live "$@" > "$LOG" 2>&1 &
+pid=$!
 echo "Started (log: $LOG)."
+[ "$FIRST" = 1 ] || exit 0
+
+# ---------------------------------------------------------------- first start
+# What the first start does, step by step, from the launcher's log: the
+# home disk ("home:     created"), the first boot, the desktop ("desktop:",
+# once renku_mac answers the launcher, arm64-patch 0118). In a terminal
+# only; a log gets one line.
+if [ "$OS" = Darwin ]; then where="this Mac"; else where="this computer"; fi
+if [ ! -t 1 ]; then
+  say "First start: the launcher makes a home disk, then RenkuOS boots; $where shows a notification when its desktop is up."
+  exit 0
+fi
+log "First start: your home disk, then the first boot (a minute or two)"
+say "Ctrl-C stops following this; RenkuOS goes on starting."
+trap 'printf "\r\033[K"; say "RenkuOS goes on starting (log: $LOG)."; exit 0' INT
+t0=$SECONDS home=0
+while :; do
+  elapsed=$((SECONDS - t0))
+  if ! kill -0 "$pid" 2>/dev/null; then
+    printf '\r\033[K'
+    echo "RenkuOS stopped before its desktop came up. The log's last lines ($LOG):" >&2
+    tail -n 15 "$LOG" >&2
+    exit 1
+  fi
+  if [ "$home" = 0 ] && grep -q '^home:     created' "$LOG" 2>/dev/null; then
+    printf '\r\033[K'
+    say "Home disk made: your files, settings and apps live there, and stay when RenkuOS is updated."
+    home=1
+  fi
+  if grep -q '^desktop:' "$LOG" 2>/dev/null; then
+    printf '\r\033[K'
+    log "RenkuOS is ready (${elapsed} s)"
+    if [ "$NEW_OVERLAY" = 1 ]; then
+      say "It asks to restart once, to give its disk the whole virtual drive: let it."
+      say "The Welcome window on the desktop after that shows what RenkuOS and $where share."
+    else
+      say "The Welcome window on its desktop shows what RenkuOS and $where share."
+    fi
+    exit 0
+  fi
+  if [ "$elapsed" -ge 600 ]; then
+    printf '\r\033[K'
+    say "RenkuOS has not said its desktop is up after 10 minutes; it may still be starting (log: $LOG)."
+    exit 0
+  fi
+  if [ "$home" = 0 ]; then step="making your home disk"; else step="first boot"; fi
+  printf '\r    %s  %d:%02d\033[K' "$step" $((elapsed / 60)) $((elapsed % 60))
+  sleep 1
+done

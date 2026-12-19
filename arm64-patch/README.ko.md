@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0113
+### 오디오 너머: 0005-0119
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -174,7 +174,8 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0112-full-screen-across-displays` | 모니터가 여럿인 Mac에서 전체 화면은 모든 모니터에 걸칩니다(qemu-notch dylib: 전체 화면 모니터 부분은 QEMU의 뷰가, 다른 모니터는 각각 dylib의 창이 보여 줌). 그런데 RenkuOS는 모니터를 몰라서 가운데로 놓이는 창이 두 모니터 사이 틈에 걸리고 Deskbar는 맨 끝 구석에 갔습니다. renku_windows(0067)가 `displays <w> <h> <l> <t> <r> <b>`(w x h 화면에서 주 모니터 부분)를 받아 `~/config/settings/renku_primary_screen`에 쓰고(`displays none`이면 지움) Deskbar를 다시 배치합니다. `BPrivate::primary_screen_frame()`(`PrimaryScreen.h`)은 같은 크기의 화면일 때만 그 값을 읽어 `BWindow::CenterOnScreen()`, `BAlert`의 위치, Deskbar의 크기·위치·드래그 영역·전환기에 씁니다. Deskbar 배치는 (0, 0) 대신 그 영역의 왼쪽 위에서 시작합니다. |
 | `0113-userlandfs-quit-with-volume-mounted` | 종료할 때마다 registrar는 백그라운드 애플리케이션인 userlandfs_server에 `/Mac`이 마운트된 채로 끝나라고 요청합니다. 언마운트가 먼저 오지 않고, 소멸자는 파일 시스템보다 알림 포트를 먼저 지웠습니다(FUSE 애드온의 `destroy()`는 파일 시스템을 지울 때 불리고, 그때까지 애드온의 스레드는 그 포트로 알릴 수 있습니다). 그리고 어차피 팀이 끝나기 직전에 애드온을 언로드했습니다. 0077 이전인 2026.12.15.6에서는 `destroy()`가 깨운 renku_macfs의 스레드가 언로드되는 애드온의 코드를 계속 실행해, 게스트가 바쁠 때 "Thread N of /system/servers/userlandfs_server renku_macfs entered the debugger: Segment violation"이 났고 그 대화상자가 종료를 붙잡았습니다. 이제 서버는 포트보다 파일 시스템을 먼저 지우고, 애드온은 팀이 끝날 때까지 언로드하지 않으므로, 애드온이 멈추지 못한 스레드가 종료 때 크래시가 되지 않습니다. renku_macfs는 언마운트가 시작되면 더는 알리지 않고, 같은 서버에서 언마운트 뒤 다시 마운트하면 이벤트 스레드를 새로 시작합니다(전에는 `sQuitting`이 남아 곧바로 끝났습니다). |
 | `0117-balloon-report-free-pages-only` | 모든 부팅의 시리얼 로그에(CI와 맥 모두) 부팅 10초쯤과 그 뒤 64 MiB가 풀릴 때마다 `vm_page_allocate_page_run(): Failed to allocate run of length 512 (976896 1048576) in second iteration (align: 2097152 boundary: 0)!`가 찍혔습니다(Build ISO 50417354016: 부팅당 2~24번). 0061의 free page reporting입니다. 한 번의 패스가 빈 메모리를 2 MiB 정렬 2 MiB 단위로, 매번 직전 것보다 위에서(`low_address`) 찾아 가져가다가 더 없을 때 끝나므로, 패스마다 찾지 못한 마지막 요청으로 끝나고 그것이 경고로 찍혔습니다(첫 숫자가 마지막 run이 끝난 곳). RAM 크기나 단편화와 관계없이 패스당 한 줄이고, 프레임버퍼나 드라이버 버퍼가 그 때문에 메모리를 못 받은 적은 없습니다. 다만 포기하기 전 `vm_page_allocate_page_run()`의 두 번째 반복이 캐시 페이지도 가져가, 패스마다 마지막 빈 run 위에서 빈 페이지와 캐시 페이지로만 된 2 MiB를 모두 파일 캐시에서 떼어 호스트에 알렸습니다. 디스크에서 다시 읽을 파일 데이터지 RenkuOS가 안 쓰는 메모리가 아닙니다. 새 `VM_PAGE_ALLOC_FREE_ONLY`는 빈 페이지만 보고, 두 번째 반복 없이, run이 없으면 경고 없이 NULL을 돌려줍니다. reporting 패스가 이것으로 요청하고, 다른 호출자는 경고까지 그대로입니다. |
-| `0118-virtio-9p-host-folder` | 호스트의 폴더를 virtio-9p(QEMU의 `-fsdev local` + `virtio-9p-pci`)로 볼륨으로 붙입니다. 리눅스 게스트가 쓰는 방식이고, 맥 호스트에서 QEMU가 폴더를 공유하는 유일한 방법입니다(virtio-fs는 리눅스 전용인 virtiofsd가 필요). Haiku에는 장치 ID만 있었고 HaikuPorts와 살펴본 Haiku 포크(air/OS 포함)에도 9P 클라이언트가 없어 이 포트가 직접 작성했습니다. `drivers/misc/virtio_9p`가 장치마다 `/dev/misc/virtio_9p/<n>`을 만들고(읽으면 mount tag. virtio-9p-pci는 자기 PCI class가 없어, 0083의 virtio-serial처럼 장치 관리자가 ID로 `/dev/misc`에서 찾게 함) 9P 메시지를 나릅니다(`VIRTIO_9P_TRANSACT`, 동시에 4개, 각 최대 512 KiB). `file_systems/9p`(`mount -t 9p`)가 그 위에서 9P2000.L로 읽고 씁니다. 생성, mkdir, unlink, rmdir, rename, 심볼릭/하드 링크, chmod, chown, truncate, utimes, statfs, `read_pages`/`write_pages`를 지원하고, 이름(UTF-8)은 호스트에 있는 그대로, 오프셋은 64비트이며, 게스트에 캐시하지 않습니다. 호스트 쪽 변경은 다음에 볼 때 보입니다(9P에는 변경 알림이 없음). `renku-mac-folder`가 tag가 `renku_mac[:<이름>]`인 장치를 renku_macfs 대신 `/Mac`으로, 다른 tag는 `/<tag>`로 마운트하고, 런처는 `RENKU_MAC_FOLDER_9P=1`과 `RENKU_9P_FOLDER`로 제공합니다. `tests/desktop-e2e.sh`가 `/host9p`를 양방향으로(40 MB 파일 포함) 확인합니다. |
+| `0118-welcome-window` | 처음 쓰는 사람의 첫 데스크톱은 RenkuOS가 돌아가는 컴퓨터와 무엇을 함께하는지 아무것도 말해 주지 않았습니다. Welcome(`src/apps/welcome`, Deskbar의 Applications)이 그것을 한두 줄씩 알려 줍니다 -- 하나의 클립보드, 창에 끌어다 놓는 파일, 심리스 모드, Mac 폴더, R AppMarket(여는 단추와 함께), 그리고 창을 닫으면 세션이 저장되고 Deskbar의 '시스템 종료'로는 꺼진다는 것 -- RenkuOS의 다른 창들과 같은 모양(SoftwareUpdater처럼 아이콘 띠와 굵은 머리글)으로. Locale 설정의 첫 언어를 따라 한국어나 영어로, 열려 있는 동안 바뀌면 그대로 따라갑니다. Linux에서는(런처가 쓰는 `~/config/cache/renku-mac/host`) 맥에만 있는 것을 뺍니다. `data/launch/user`의 `renku-welcome` 작업이 홈 폴더마다 한 번 띄웁니다(`~/config/settings/renku/welcome`이 생길 때까지). 새 overlay에서 `renku_grow_boot`이 재시작을 청하면 그 알림 밑에 띄우지 않고, 재시작한 뒤의 데스크톱에 띄웁니다. renku_mac(`0074`)은 런처가 `~/config/cache/renku-mac/launcher`에 넣은 토큰을 `.../desktop`으로 돌려 써서, 런처가 데스크톱이 떴음을 알게 합니다: 런처는 그것을 알리고, 첫 시작에는 맥에 알림을 띄웁니다. |
+| `0119-virtio-9p-host-folder` | 호스트의 폴더를 virtio-9p(QEMU의 `-fsdev local` + `virtio-9p-pci`)로 볼륨으로 붙입니다. 리눅스 게스트가 쓰는 방식이고, 맥 호스트에서 QEMU가 폴더를 공유하는 유일한 방법입니다(virtio-fs는 리눅스 전용인 virtiofsd가 필요). Haiku에는 장치 ID만 있었고 HaikuPorts와 살펴본 Haiku 포크(air/OS 포함)에도 9P 클라이언트가 없어 이 포트가 직접 작성했습니다. `drivers/misc/virtio_9p`가 장치마다 `/dev/misc/virtio_9p/<n>`을 만들고(읽으면 mount tag. virtio-9p-pci는 자기 PCI class가 없어, 0083의 virtio-serial처럼 장치 관리자가 ID로 `/dev/misc`에서 찾게 함) 9P 메시지를 나릅니다(`VIRTIO_9P_TRANSACT`, 동시에 4개, 각 최대 512 KiB). `file_systems/9p`(`mount -t 9p`)가 그 위에서 9P2000.L로 읽고 씁니다. 생성, mkdir, unlink, rmdir, rename, 심볼릭/하드 링크, chmod, chown, truncate, utimes, statfs, `read_pages`/`write_pages`를 지원하고, 이름(UTF-8)은 호스트에 있는 그대로, 오프셋은 64비트이며, 게스트에 캐시하지 않습니다. 호스트 쪽 변경은 다음에 볼 때 보입니다(9P에는 변경 알림이 없음). `renku-mac-folder`가 tag가 `renku_mac[:<이름>]`인 장치를 renku_macfs 대신 `/Mac`으로, 다른 tag는 `/<tag>`로 마운트하고, 런처는 `RENKU_MAC_FOLDER_9P=1`과 `RENKU_9P_FOLDER`로 제공합니다. `tests/desktop-e2e.sh`가 `/host9p`를 양방향으로(40 MB 파일 포함) 확인합니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -185,11 +186,20 @@ RenkuOS/Source 자체 코드의 실제 버그를 고친 것으로, 이 포트가
 QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트가 있든 없든
 업스트림에 들어가야 할 수정입니다. PR 준비를 위해 따로 뽑았습니다:
 
-**이미 업스트림에 보낸 것:**
+**이미 업스트림에 보낸 것** — `tools/patch-upstream.py`가 읽는 목록은
+[`upstream-prs.tsv`](upstream-prs.tsv)입니다(PR을 보내면 거기에 한 줄
+추가). 매일 도는 Patches upstream 워크플로가 PR마다 상태를 보고하고, 병합된
+것이 생기면 실패합니다:
 
 | 패치 | PR |
 | --- | --- |
-| *(0026 폐기)* | `0026-vm-free-shadowed-modified-pages`: RenkuOS/Source#343으로 병합. |
+| `0013-kernel-sock-nonblock` | [RenkuOS/Source#1670](https://github.com/RenkuOS/Source/pull/1670) |
+| `0024-libbe-app-launched-by-exec` | [RenkuOS/Source#1672](https://github.com/RenkuOS/Source/pull/1672) |
+| *(0026 폐기)* `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343)(병합, 패치 폐기) |
+| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675). 닫힌 [#419](https://github.com/RenkuOS/Source/pull/419)를 대신함. |
+| `0051-pci-io-bar-port-address` | [RenkuOS/Source#1671](https://github.com/RenkuOS/Source/pull/1671) |
+| `0056-deskbar-stop-icon-preloader` | [RenkuOS/Source#1673](https://github.com/RenkuOS/Source/pull/1673) |
+| `0087-airos-kernel-fixes`(packagefs 부분만) | [RenkuOS/Source#1676](https://github.com/RenkuOS/Source/pull/1676)(`UnpackingDirectory.cpp`), [#1677](https://github.com/RenkuOS/Source/pull/1677)(`LastModifiedIndex.cpp`) |
 
 **위 설명에서 이미 업스트림 대상이라고 적어뒀지만 아직 안 보낸 것:**
 
@@ -207,19 +217,16 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | *(0019 폐기)* | `0019-net-notifications-keep-loaded`: upstream에 같은 변경. |
 | *(0021 폐기)* | `0021-arm64-libroot-swap-float`: upstream `60be83bacc`와 같은 수정. |
 | *(0023 폐기)* | `0023-arm64-kernel-empty-translation-map`: upstream에 같은 변경. |
-| `0024-libbe-app-launched-by-exec` | `BApplication`/roster의 looper 포트를 `exec()` 너머로 넘기는 부분 — 일반 libbe, 아키텍처 무관. |
 | *(0025 폐기)* | `0025-usb-disk-recover-after-timeout`: upstream에 같은 변경. |
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()`가 할당 실패 시 해제된 메모리를 언락하는 부분(업스트림 `c02707824b`에 뿌리를 둠) — 일반 VFS 코드, 아키텍처 무관. |
-| `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()`가 I/O BAR를 메모리 주소로 바꾸는 부분 — x86이 아닌 모든 아키텍처의 PCI 버스 매니저. |
 | `0054-virtio-block-discard` | 버그가 아니라 기능: `virtio_block`의 discard 지원. thin 디스크를 쓰는 모든 VM 호스트에 쓸모가 있습니다. |
-| `0056-deskbar-stop-icon-preloader` | 모든 아키텍처에서 생기는 종료 시 Deskbar 크래시: Deskbar가 `exit()` 전에 Tracker의 아이콘 미리 읽기 스레드를 멈추지 않았습니다. |
 | `0057-print-to-mac` (`ServerFont.cpp`만) | `GetGlyphShapes()`가 윤곽의 2차 곡선을 잘못된 3차 곡선으로 바꾸던 문제: 모든 아키텍처의 app_server. |
 | `0109-early-power-button` (registrar만) | 첫 데스크톱이 생기기 전에 요청된 종료가 registrar와 app server를 교착시키고(`ShutdownProcess::Init()`가 registrar의 루퍼에서 app server에 연결), 종료 중에 뜬 input_server가 사용자 애플리케이션으로 취급되어 종료를 취소합니다: 아키텍처 무관. |
 | `0110-network-device-handler-deadlock` | 네트워크 스택이 교착될 수 있었습니다. 장치 수신 스레드는 처리기가 도는 동안 인터페이스의 `receive_lock`을 쥐고, TCP 처리기는 ACK를 보내려고 인터페이스 잠금을 원합니다. 그사이 소켓이 그 인터페이스에 처음 ioctl을 하면(`CreateDomainDatalinkIfNeeded()`) 인터페이스 잠금을 쥔 채, datalink 프로토콜이 처리기(`ipv6_datalink_init()`)나 deframer(`ethernet_frame_init()`)를 등록하려고 `receive_lock`을 기다렸습니다. 그러면 SSH, 공유 폴더, 네트워크를 쓰는 모든 것이 멈췄습니다(`tests/kdl-dump.py`로 찾음). 이제 `receive_lock`을 바로 잡을 수 없는 처리기는 별도 목록에 두고 수신 스레드가 다음 패킷 전에 추가하며, deframer 등록은 전용 잠금을 씁니다. |
 | `0113-userlandfs-quit-with-volume-mounted` (`UserlandFSServer.cpp`만) | 볼륨이 마운트된 채 끝나라는 요청을 받은 userlandfs_server(종료할 때마다)가, 애드온의 스레드를 멈추는 `destroy()`를 부르는 파일 시스템보다 알림 포트를 먼저 지웠고, 그런 스레드가 아직 돌 수 있는데 애드온을 언로드했습니다: 아키텍처 무관, 자기 스레드를 가진 모든 FUSE 애드온. |
 | `0061-virtio-balloon-free-page-reporting` (`0117`과 함께) | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting(빈 페이지만 가져감, `VM_PAGE_ALLOC_FREE_ONLY`): 모든 VM 호스트. |
 | `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
-| `0118-virtio-9p-host-folder` | 버그는 아님: virtio-9p 드라이버와 9P2000.L 파일 시스템, 호스트의 폴더를 볼륨으로: 모든 QEMU 호스트. |
+| `0119-virtio-9p-host-folder` | 버그는 아님: virtio-9p 드라이버와 9P2000.L 파일 시스템, 호스트의 폴더를 볼륨으로: 모든 QEMU 호스트. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
 `@minimum-anyboot` 이미지라서만 의미가 있는 빌드 프로파일 작업과

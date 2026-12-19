@@ -3307,7 +3307,7 @@ index 4121c7b..bda7073 100755
  # 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
 +#
 +# A folder shared over virtio-9p instead (RENKU_MAC_FOLDER_9P=1, or
-+# RENKU_9P_FOLDER, arm64-patch 0118) is mounted with the 9p file
++# RENKU_9P_FOLDER, arm64-patch 0119) is mounted with the 9p file
 +# system, by its device's tag: "renku_mac[:<name>]" as /Mac, any other tag
 +# as /<tag>.
  

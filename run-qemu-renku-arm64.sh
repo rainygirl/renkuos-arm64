@@ -28,6 +28,9 @@
 #   ./run-qemu-renku-arm64.sh --mac-apps     shortcuts on the Mac to RenkuOS's apps
 #                                       (see "Mac shortcuts" below)
 #   ./run-qemu-renku-arm64.sh --open=SIG     open an application in RenkuOS (starting it)
+#   ./run-qemu-renku-arm64.sh --gpu=2d       no OpenGL on the Mac's GPU, and quitting
+#                                       saves the session again (--gpu=virgl,
+#                                       --gpu=auto: see "OpenGL in the guest")
 #   ./run-qemu-renku-arm64.sh --clean        remove leftovers and old reports
 #   ./run-qemu-renku-arm64.sh --restore      put back the copy of the disk taken
 #                                       after the last clean shutdown, then
@@ -124,12 +127,16 @@
 #   The guest's bridged IP is DHCP-assigned and not predictable from the
 #   host side -- check it in the guest's own Network preferences after boot.
 #
-# OpenGL in the guest (RENKU_GPU=virgl; docs/virgl-plan.md):
-#   RENKU_GPU=virgl gives the guest a second GPU, virtio-gpu-gl-pci, whose
-#   3D commands virglrenderer replays on the Mac's GPU (ANGLE over Metal);
+# OpenGL in the guest (RENKU_GPU, --gpu=auto|virgl|2d; docs/virgl-plan.md):
+#   virgl gives the guest a second GPU, virtio-gpu-gl-pci, whose 3D
+#   commands virglrenderer replays on the Mac's GPU (ANGLE over Metal);
 #   QEMU's window shows the first one, the usual 2D virtio-gpu-pci, with
-#   -display cocoa,gl=es (RENKU_GPU_GL=core: OpenGL.framework instead). Homebrew's QEMU cannot: it takes a QEMU built
-#   by tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR, whose bin/
+#   -display cocoa,gl=es (RENKU_GPU_GL=core: OpenGL.framework instead).
+#   auto, the default: virgl on a Mac with QEMU's window, 2D with
+#   --headless, --install, --bridged, on Linux, and with a RENKU_QEMU_DIR
+#   of one's own (that QEMU in 2D). 2d: never virgl.
+#   Homebrew's QEMU cannot do virgl: it takes a QEMU built by
+#   tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR, whose bin/
 #   goes first on PATH for the whole run and whose firmware is used.
 #   Without RENKU_QEMU_DIR, the one a release publishes
 #   (qemu-virgl-macos-arm64.tar.gz) is fetched into ./qemu-virgl
@@ -139,13 +146,22 @@
 #   signed SHA256SUMS gives it; again only when the release's changes. A
 #   ./qemu-virgl of one's own (build.sh's, unpacked) is used as it is.
 #   Where none can be had (offline with none here, an older release, a Mac
-#   before macOS 15) the run goes on in 2D. A guest without virgl support uses the same
-#   device in 2D. Without that QEMU, with --headless (no OpenGL display
-#   without a window on a Mac) or on Linux without a render node for
-#   egl-headless, the run goes on in 2D and says so. A virgl session is
-#   never saved on quitting (QEMU cannot migrate virgl state): closing the
-#   window shuts the guest down. RENKU_QEMU_DIR on its own (without
-#   RENKU_GPU) runs that QEMU with the usual 2D device.
+#   before macOS 15) the run goes on in 2D. A guest without virgl support
+#   uses the same device in 2D. On Linux, RENKU_GPU=virgl takes the
+#   distribution's QEMU (gl=on in its window; egl-headless with a render
+#   node without one).
+#   When virgl does not get RenkuOS to its desktop, the launcher starts it
+#   again, once, in 2D, saying why in one line: QEMU quits before the guest
+#   boots (its OpenGL display or virglrenderer), the boot hangs (the boot
+#   watchdog), or renku_windows (seamless's port) lists no window within
+#   RENKU_GPU_DESKTOP_WAIT seconds (240, four times that under TCG) -- the
+#   guest is then shut down first.
+#   A virgl session is never saved on quitting (QEMU cannot migrate virgl
+#   state): closing the window shuts the guest down, and the next start
+#   boots afresh; RENKU_GPU=2d keeps quitting and resuming. A session saved
+#   in 2D before is picked up in 2D, once (auto): quitting that run shuts
+#   RenkuOS down, and the next start is virgl's. With an explicit
+#   RENKU_GPU=virgl it is not used.
 #
 # Full screen and the notch:
 #   macOS keeps a native full-screen window below a MacBook's camera notch,
@@ -255,12 +271,12 @@
 #   RENKU_MAC_FOLDER_9P=1 shares the same folder over virtio-9p instead
 #   (QEMU's -fsdev local, security_model=none: files are the Mac user's,
 #   with the modes they have on the Mac), which the guest's 9p file
-#   system (arm64-patch 0118) mounts as /Mac: no perl in between, and
+#   system (arm64-patch 0119) mounts as /Mac: no perl in between, and
 #   faster, but what changes on the Mac side reaches Tracker only when it
 #   looks again (9P tells the guest of no change). RENKU_9P_FOLDER=<folder>
 #   shares one more folder over virtio-9p, as /<its name> (the bytes
 #   [A-Za-z0-9._-] of it, 31 at most: QEMU's limit for a tag). An image
-#   without 0118 leaves the virtio-9p devices alone.
+#   without 0119 leaves the virtio-9p devices alone.
 #
 #   A guest built without 0047 just never answers and nothing is mounted.
 #   RENKU_SHARE=0 turns the mount off (the port stays forwarded: it is also
@@ -291,7 +307,7 @@
 #   window close leaves it running -- closing it again is QEMU's own quit,
 #   confirmation and all.
 #
-# Suspend and resume (on by default; RENKU_RESUME=0 turns it off):
+# Suspend and resume (in 2D; RENKU_RESUME=0 turns it off):
 #   Quitting (window, Cmd-Q, Ctrl-C, SIGTERM) saves the session instead of
 #   shutting RenkuOS down: the guest is stopped, its memory and devices
 #   written next to the disk it boots from as <name>.vmstate (QEMU's
@@ -308,7 +324,9 @@
 #   and RenkuOS boots as after a power cut (the disks were flushed; a
 #   journal replay at most). A save that fails shuts RenkuOS down instead.
 #   Shutting down from inside (Deskbar > Shut Down) is a clean shutdown as
-#   before, and leaves nothing to resume. Not with --install or --bridged.
+#   before, and leaves nothing to resume. Not with --install or --bridged,
+#   nor with virgl -- the default on a Mac with QEMU's window, see "OpenGL
+#   in the guest" above: --gpu=2d (RENKU_GPU=2d) brings it back.
 #
 # Updates (live sessions of qemu-renkuos.sh or MacRenkuOS; RENKU_UPDATE=0
 # turns it off):
@@ -427,7 +445,8 @@
 # shutting down to the power button alone.
 #
 # Linux (an arm64 host: a Raspberry Pi 5, an Ampere or Graviton machine;
-# tests/linux-window-e2e.sh, and CI's boot-smoke):
+# tests/linux-window-e2e.sh, and CI's boot-smoke; KVM itself through
+# tests/kvm-lima.sh, nested in a Mac's Lima VM):
 #   KVM when /dev/kvm is usable (-cpu host, gic-version=host: GICv2 on a
 #   Pi 5's GIC-400, GICv3 on a server), else TCG, and it says why. QEMU's
 #   GTK window (SDL when QEMU has no GTK), full screen unless --window
@@ -445,7 +464,10 @@
 #   pictures. --restore's clean copies are reflinks where the filesystem
 #   has them (Btrfs, XFS), full copies elsewhere (ext4). --bridged uses
 #   QEMU's bridge helper on RENKU_NET_BRIDGE (br0; allowed in
-#   /etc/qemu/bridge.conf), no sudo. What needs the Mac's dylib -- the
+#   /etc/qemu/bridge.conf), no sudo -- the helper setuid or with
+#   cap_net_admin (Debian and Ubuntu ship it with neither: sudo setcap
+#   cap_net_admin+ep once), all three checked before QEMU starts, as QEMU
+#   itself says only "bridge helper failed". What needs the Mac's dylib -- the
 #   notch's full screen, seamless, dropping files on the window,
 #   smooth scrolling, the Mac's share mount and camera -- is off, with a
 #   line saying so; ~/RenkuOS is still /Mac in RenkuOS.
@@ -460,8 +482,11 @@ HDA_CODEC="hda-output"
 
 INSTALL=0; LIVE=0; HEADLESS=0; FORCE_TCG=0; BRIDGED=0; FULLSCREEN=1; SEAMLESS=0
 RESTORE=0; REPORT=0; STATUS=0; OPEN_APP=""; MAC_APPS=0; CLEAN=0
+# (for a start again in 2D: see "OpenGL in the guest" above)
+ORIG_ARGS=("$@")
 for a in "$@"; do
 	case "$a" in
+		--gpu=*)     RENKU_GPU="${a#--gpu=}" ;;
 		--open=*)    OPEN_APP="${a#--open=}" ;;
 		--mac-apps)  MAC_APPS=1 ;;
 		--clean)     CLEAN=1 ;;
@@ -509,10 +534,29 @@ linux_install_hint() {
 }
 
 # Which GPU, and which QEMU (see "OpenGL in the guest" above)
-GPU_MODE="${RENKU_GPU:-2d}"
+GPU_MODE="${RENKU_GPU:-auto}"
 GPU_GL="${RENKU_GPU_GL:-es}"
-case "$GPU_MODE" in 2d|virgl) ;; *) echo "RENKU_GPU is 2d or virgl, not $GPU_MODE" >&2; exit 1 ;; esac
+case "$GPU_MODE" in auto|2d|virgl) ;; *) echo "RENKU_GPU is auto, virgl or 2d, not $GPU_MODE" >&2; exit 1 ;; esac
 case "$GPU_GL" in es|core) ;; *) echo "RENKU_GPU_GL is es or core, not $GPU_GL" >&2; exit 1 ;; esac
+# auto: virgl on a Mac with QEMU's window -- not for --install or --bridged,
+# nor with a RENKU_QEMU_DIR of one's own (that QEMU in 2D, as before), nor
+# for what starts no QEMU. A session saved in 2D is picked up in 2D, once
+# (GPU_RESUME_2D; quitting that run shuts RenkuOS down, and the next start
+# is virgl's).
+GPU_RESUME_2D=0
+if [ "$GPU_MODE" = auto ]; then
+	GPU_MODE=2d
+	if [ "$OS" = Darwin ] && [ "$HEADLESS" = 0 ] && [ "$INSTALL" = 0 ] && [ "$BRIDGED" = 0 ] \
+	   && [ -z "${RENKU_QEMU_DIR:-}" ] && [ "$STATUS$REPORT$CLEAN$MAC_APPS" = 0000 ]; then
+		GPU_MODE=virgl
+		saved="$DISK"
+		[ "$LIVE" = 1 ] && saved="$(dirname "$DISK")/renku-arm64-live-overlay.qcow2"
+		if [ -f "$saved.vmstate" ] && [ "${RENKU_RESUME:-1}" = 1 ] && [ "$RESTORE" = 0 ]; then
+			GPU_MODE=2d
+			GPU_RESUME_2D=1
+		fi
+	fi
+fi
 QEMU_DIR="${RENKU_QEMU_DIR:-}"
 # (the release's own, fetched and checked by tools/qemu-virgl/fetch.sh into
 # RENKU_VIRGL_CACHE, default here -- a ./qemu-virgl of one's own is kept as
@@ -633,6 +677,7 @@ SNAPSHOT="${RENKU_SNAPSHOT:-1}"
 HOME_VOLUME="${RENKU_HOME_VOLUME:-1}"
 [ "$LIVE" = "1" ] || HOME_VOLUME=0
 HOME_DISK="${RENKU_HOME_DISK:-$(dirname "$DISK")/renku-arm64-live-home.qcow2}"
+FIRST_RUN=0	# 1: the home disk was made for this run (below)
 # Every disk a clean copy is kept of.
 SNAPSHOT_IMAGES=("$BOOT_IMAGE")
 [ "$HOME_VOLUME" = "1" ] && SNAPSHOT_IMAGES+=("$HOME_DISK")
@@ -721,7 +766,9 @@ RESUMING=0
 RESUME_SMP=""
 if [ -f "$STATE" ] || [ -f "$STATE.info" ]; then
 	why=""
-	if [ "$RESUME" != "1" ]; then
+	if [ "$RESUME" != "1" ] && [ "$GPU_MODE" = virgl ]; then
+		why="RenkuOS starts with virgl (OpenGL on the Mac's GPU), which cannot pick one up -- RENKU_GPU=2d (renkuos --gpu 2d) does"
+	elif [ "$RESUME" != "1" ]; then
 		why="RENKU_RESUME=0 (or --install, --bridged)"
 	elif [ "$RESTORE" = "1" ]; then
 		why="--restore put back the clean copies"
@@ -745,6 +792,11 @@ if [ -f "$STATE" ] || [ -f "$STATE.info" ]; then
 		echo "resume:   the saved session is not used: $why -- starting afresh, as after a power cut (--restore boots the last clean copy)" >&2
 		rm -f "$STATE" "$STATE.info" "$STATE.part"
 	fi
+fi
+# (auto, with a session saved in 2D: this run is 2D, and saves none)
+if [ "$GPU_RESUME_2D" = 1 ]; then
+	[ "$RESUMING" = 1 ] && echo "gpu:      2D this once, to pick up the session saved in 2D; quitting shuts RenkuOS down, and the next start has OpenGL on the Mac's GPU (virgl)"
+	RESUME=0
 fi
 
 # A --bridged run execs qemu through sudo, so the QMP socket and serial log
@@ -1122,7 +1174,7 @@ if [ "$MAC_FOLDER" != "0" ] && [ -n "$MAC_FOLDER" ] && [ -f "$DIR/tools/mac-fold
 	if [ -d "$MAC_FOLDER" ]; then
 		ln -s "$(cd "$MAC_FOLDER" && pwd)" "$RUN_DIR/mac-folder"
 		if [ "${RENKU_MAC_FOLDER_9P:-0}" = "1" ]; then
-			# The volume's name rides in the tag, "renku_mac:<name>" (0118),
+			# The volume's name rides in the tag, "renku_mac:<name>" (0119),
 			# when it fits QEMU's 31 bytes.
 			tag="renku_mac:$mac_folder_name"
 			case "$tag" in *,*) tag="renku_mac:Mac" ;; esac
@@ -1142,7 +1194,7 @@ if [ "$MAC_FOLDER" != "0" ] && [ -n "$MAC_FOLDER" ] && [ -f "$DIR/tools/mac-fold
 else
 	MAC_FOLDER=""
 fi
-# One more folder over virtio-9p (0118), as /<tag> in RenkuOS.
+# One more folder over virtio-9p (0119), as /<tag> in RenkuOS.
 NINEP_FOLDER=""
 if [ -n "${RENKU_9P_FOLDER:-}" ]; then
 	if [ -d "$RENKU_9P_FOLDER" ]; then
@@ -1247,10 +1299,45 @@ NET_ARGS=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:12
           -device virtio-net-pci,netdev=n0)
 RUNNER=()
 if [ "$BRIDGED" = "1" ] && [ "$OS" != "Darwin" ]; then
-	# QEMU's setuid bridge helper attaches a tap to an existing bridge, as
-	# the user (see "Linux" above): no sudo, so no files of root's either
+	# QEMU's bridge helper (setuid, or with cap_net_admin) attaches a tap to
+	# an existing bridge, as the user (see "Linux" above): no sudo, so no
+	# files of root's either
 	BRIDGE="${RENKU_NET_BRIDGE:-br0}"
-	NET_ARGS+=(-netdev bridge,id=n1,br="$BRIDGE" -device virtio-net-pci,netdev=n1)
+	# what QEMU would only say as "bridge helper failed", said here
+	if [ ! -d "/sys/class/net/$BRIDGE/bridge" ]; then
+		echo "--bridged: there is no bridge $BRIDGE on this machine -- make one with your network's port in it (NetworkManager: nmcli connection add type bridge ifname $BRIDGE ...), or name yours with RENKU_NET_BRIDGE" >&2
+		exit 1
+	fi
+	HELPER="${RENKU_BRIDGE_HELPER:-}"
+	if [ -z "$HELPER" ]; then
+		for HELPER in ${QEMU_DIR:+"$QEMU_DIR/libexec/qemu-bridge-helper"} \
+				/usr/lib/qemu/qemu-bridge-helper /usr/libexec/qemu-bridge-helper \
+				/usr/lib/qemu-bridge-helper /usr/local/libexec/qemu-bridge-helper; do
+			[ -x "$HELPER" ] && break
+			HELPER=""
+		done
+	fi
+	if [ -z "$HELPER" ]; then
+		echo "--bridged: QEMU's qemu-bridge-helper is not here -- it comes with QEMU (Debian/Ubuntu: qemu-system-common)" >&2
+		exit 1
+	fi
+	# Debian and Ubuntu ship it without setuid or a capability: it cannot
+	# make the tap device then ("failed to create tun device")
+	if [ "$(id -u)" != 0 ] && [ ! -u "$HELPER" ] \
+			&& ! { PATH="$PATH:/usr/sbin:/sbin" getcap "$HELPER" 2>/dev/null | grep -q cap_net_admin; }; then
+		echo "--bridged: $HELPER may not make network devices -- allow it once: sudo setcap cap_net_admin+ep $HELPER" >&2
+		exit 1
+	fi
+	if [ -r /etc/qemu/bridge.conf ]; then
+		grep -Eq "^[[:space:]]*(include|allow[[:space:]]+($BRIDGE|all)[[:space:]]*$)" /etc/qemu/bridge.conf || {
+			echo "--bridged: /etc/qemu/bridge.conf does not allow $BRIDGE -- add the line: allow $BRIDGE" >&2
+			exit 1
+		}
+	elif [ ! -e /etc/qemu/bridge.conf ]; then
+		echo "--bridged: no /etc/qemu/bridge.conf -- make it, with the line: allow $BRIDGE" >&2
+		exit 1
+	fi
+	NET_ARGS+=(-netdev bridge,id=n1,br="$BRIDGE",helper="$HELPER" -device virtio-net-pci,netdev=n1)
 	echo "bridged:  $BRIDGE, through qemu-bridge-helper (needs \"allow $BRIDGE\" in /etc/qemu/bridge.conf)"
 elif [ "$BRIDGED" = "1" ]; then
 	QMP="${RENKU_QMP:-/tmp/renku-arm64-bridged.qmp}"
@@ -1380,6 +1467,9 @@ if [ "$LIVE" = "1" ]; then
 				&& qemu-io -f qcow2 -c "write -q -s $marker 0 512" "$HOME_DISK.tmp" >/dev/null \
 				&& mv -f "$HOME_DISK.tmp" "$HOME_DISK"; then
 			echo "home:     created $HOME_DISK"
+			# RenkuOS's first start with this home folder: the Mac is told
+			# when its desktop is up (the bridge, below)
+			FIRST_RUN=1
 		else
 			rm -f "$HOME_DISK.tmp"
 			echo "could not create $HOME_DISK (needs qemu-img and qemu-io) -- the home folder stays in the overlay" >&2
@@ -1533,6 +1623,9 @@ else
 	COCOA=cocoa,zoom-to-fit=on,zoom-interpolation=on
 	[ "$FULLSCREEN" = "1" ] && COCOA="$COCOA,full-screen=on"
 	[ "$GPU_MODE" = virgl ] && COCOA="$COCOA,gl=$GPU_GL"
+	# (tests/window-e2e.sh: a QEMU that cannot open its OpenGL display, as
+	# QEMU quits then -- here at its command line)
+	[ "$GPU_MODE" = virgl ] && [ "${RENKU_GPU_TEST_FAIL:-}" = gl ] && COCOA="$COCOA,gl=none-such"
 	# Command works as on the Mac: QEMU hands the guest Command as Alt,
 	# RenkuOS's shortcut key (Cmd-C copies, Cmd-Q quits the app in front),
 	# and Option as the Windows key. Without it Command reached the guest as
@@ -1704,7 +1797,7 @@ qemu_args_for() {
 		-device usb-kbd,bus=usb.0 \
 		-device usb-tablet,bus=usb.0
 	printf '%s\n' "${NET_ARGS[@]}"
-	# folders of the host over virtio-9p (0118): RENKU_MAC_FOLDER_9P,
+	# folders of the host over virtio-9p (0119): RENKU_MAC_FOLDER_9P,
 	# RENKU_9P_FOLDER
 	if [ "${#NINEP_ARGS[@]}" -gt 0 ]; then
 		printf '%s\n' "${NINEP_ARGS[@]}"
@@ -2326,12 +2419,13 @@ on_signal() {
 SHARE_LOOP_PID=""
 EVENTS_LOOP_PID=""
 WAKE_LOOP_PID=""
+DESKTOP_WATCH_PID=""
 cleanup() {
 	# (all of it || true: under set -e, one failing command here -- a loop
 	# that already ended -- would turn the exit status into 1)
 	# (a download under way ends with it; the next run goes on with it)
 	[ -n "${UPDATE_LOOP_PID:-}" ] && pkill -P "$UPDATE_LOOP_PID" 2>/dev/null || true
-	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "${PRESSURE_LOOP_PID:-}" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}" "${LINUX_CLIP_PID:-}"; do
+	for p in "$SHARE_LOOP_PID" "$EVENTS_LOOP_PID" "$WAKE_LOOP_PID" "$DESKTOP_WATCH_PID" "${PRESSURE_LOOP_PID:-}" "${BRIDGE_PID:-}" "${UPDATE_LOOP_PID:-}" "${LINUX_CLIP_PID:-}"; do
 		if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
 	done
 	# Also on Ctrl-C or a closed Terminal: a mount left pointing at a
@@ -2418,7 +2512,15 @@ if [ "${RENKU_TO_MAC:-1}" != "0" ] || [ "${RENKU_NOTIFY:-1}" != "0" ] || [ "${RE
 #     follow it once made (tools/mac-apps.pl, --mac-apps);
 #   - crashes (0075): a report debug_server writes into
 #     ~/config/cache/renku-mac-crashes is kept in RENKU_CRASH_DIR, and the
-#     Mac told which application quit.
+#     Mac told which application quit;
+#   - what kind of computer RenkuOS runs on (RENKU_HOST_KIND, mac or
+#     linux), written once to ~/config/cache/renku-mac/host: the Welcome
+#     window (0118) says only what works there;
+#   - the desktop: a token of this run's goes to
+#     ~/config/cache/renku-mac/launcher, and once renku_mac (a job of the
+#     desktop's, 0118) has written it back to .../desktop, a "desktop:"
+#     line, and with RENKU_FIRST_RUN=1 (the home disk made for this run) a
+#     notification that RenkuOS is ready.
 #
 # RENKU_TO_MAC=0 / RENKU_NOTIFY=0 / RENKU_MAC_BRIDGE=0 (the last four) leave
 # them out.
@@ -2439,6 +2541,9 @@ my $mac_apps = $ENV{RENKU_MAC_APPS_DIR} // '';
 my $mac_apps_tool = $ENV{RENKU_MAC_APPS_TOOL} // '';
 my @shortcut = split /\n/, ($ENV{RENKU_SHORTCUT_COMMAND} // '');
 my $crash_dir = $ENV{RENKU_CRASH_DIR} // '';
+my $host_kind = $ENV{RENKU_HOST_KIND} // '';
+my $first_run = ($ENV{RENKU_FIRST_RUN} // '0') eq '1';
+my $started = time;
 my $macdir = 'config/cache/renku-mac/';
 my $crashes = 'config/cache/renku-mac-crashes/';
 my $mac_dir = $ENV{RENKU_TO_MAC_DIR} || "$ENV{HOME}/Downloads";
@@ -2556,6 +2661,8 @@ my %seen;      # top-level "To Mac" entry -> its tree when last looked at
 my $made_drop = 0;
 my $made_notes = 0;
 my ($made_mac, $locale_sent, $made_crashes, $apps_seen, $tick) = (0, 0, 0, '', 0);
+my ($host_sent, $token_sent, $desktop_seen) = (0, 0, 0);
+my $token = sprintf('%d-%d-%d', $$, time, int(rand(1e9)));
 while (kill 0, $owner_pid) {
 	$tick++;
 	if ($mac) {
@@ -2568,6 +2675,29 @@ while (kill 0, $owner_pid) {
 			utf8::encode($text) if utf8::is_utf8($text);
 			my $r = $http->request('PUT', "$base${macdir}locale", { content => $text });
 			$locale_sent = 1 if $r->{success};
+		}
+		if ($made_mac && !$host_sent && $host_kind ne '') {
+			my $r = $http->request('PUT', "$base${macdir}host", { content => "$host_kind\n" });
+			$host_sent = 1 if $r->{success};
+		}
+		# the desktop is up once renku_mac, one of its jobs, has written
+		# this run's token back (it looks every 2 s)
+		if ($made_mac && !$token_sent) {
+			my $r = $http->request('PUT', "$base${macdir}launcher", { content => "$token\n" });
+			$token_sent = 1 if $r->{success};
+		}
+		if ($token_sent && !$desktop_seen) {
+			my $r = $http->get("$base${macdir}desktop");
+			if ($r->{success} && $r->{content} =~ /^\Q$token\E$/m) {
+				$desktop_seen = 1;
+				print "desktop:  RenkuOS's desktop is up (", time - $started, " s after the launcher started it)\n";
+				if ($first_run && $notify) {
+					my $where = $host_kind eq 'linux' ? 'this computer' : 'this Mac';
+					show_notification('RenkuOS is ready',
+						"Its desktop is up. The Welcome window shows what RenkuOS and $where share.",
+						'RenkuOS');
+				}
+			}
 		}
 		# applications to open, from --open
 		if ($made_mac && $spool ne '' && opendir(my $dh, $spool)) {
@@ -2690,6 +2820,7 @@ BRIDGE
 	RENKU_APPS_MIRROR="$APPS_MIRROR" RENKU_MAC_APPS_DIR="$MAC_APPS_DIR" \
 	RENKU_MAC_APPS_TOOL="$DIR/tools/mac-apps.pl" RENKU_SHORTCUT_COMMAND="$(shortcut_command)" \
 	RENKU_CRASH_DIR="${RENKU_REPORT_DIR:-$DIR/reports}/crashes" \
+	RENKU_HOST_KIND="$([ "$OS" = Darwin ] && echo mac || echo linux)" RENKU_FIRST_RUN="$FIRST_RUN" \
 		perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$$" &
 	BRIDGE_PID=$!
 fi
@@ -2769,7 +2900,7 @@ check_update() {
 	# only the blocks that changed, where the release lists them
 	if [ -n "$blocks" ] && [ -s "$ISO" ] && [ -f "$DIR/tools/iso-delta.pl" ] \
 		&& curl -fsSL --max-time 60 -o "$NEXT_ISO.blocks" "$blocks" 2>/dev/null \
-		&& nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
+		&& RENKU_PROGRESS=none nice -n 10 perl "$DIR/tools/iso-delta.pl" update "$ISO" "$NEXT_ISO.blocks" \
 			"${blocks%.blocks}" "$NEXT_ISO.part" \
 		&& { [ -z "$digest" ] || [ "$(shasum -a 256 "$NEXT_ISO.part" | cut -d' ' -f1)" = "$digest" ]; }; then
 		rm -f "$NEXT_ISO.blocks" "$NEXT_ISO.gz.part" "$NEXT_ISO.part.tag"
@@ -2841,6 +2972,65 @@ fi
 PANIC_MARKER="/tmp/renku-arm64-panic.$$"
 rm -f "$PANIC_MARKER"
 
+# virgl that did not get RenkuOS to its desktop (see "OpenGL in the
+# guest" above): QEMU quit before the guest booted (its OpenGL display or
+# virglrenderer), the boot hung, or no desktop came (desktop_watchdog).
+# This run ends -- what it started, its directory -- and the launcher starts
+# again, as it was asked, in 2D, with Homebrew's QEMU instead of a fetched
+# one. Once: that run is 2D.
+gpu_fallback() {	# $1 = why
+	echo "gpu:      $1 -- starting RenkuOS again in 2D (RENKU_GPU=2d, or renkuos --gpu 2d, always starts so)" >&2
+	[ -n "${PANIC_WATCHDOG_PID:-}" ] && kill "$PANIC_WATCHDOG_PID" 2>/dev/null || true
+	cleanup
+	trap - EXIT INT TERM HUP
+	if [ -n "${RENKU_QEMU_DIR:-}" ] && [ -f "$RENKU_QEMU_DIR/.release" ]; then
+		unset RENKU_QEMU_DIR
+	fi
+	export RENKU_GPU=2d
+	local args=() a
+	for a in ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}; do
+		case "$a" in --gpu=*) ;; *) args+=("$a") ;; esac
+	done
+	exec "$DIR/$(basename "${BASH_SOURCE[0]}")" ${args[@]+"${args[@]}"}
+}
+
+# Whether RenkuOS's desktop is up: renku_windows (0067), which runs once
+# someone is logged in, lists a window or more (the Deskbar's at least).
+desktop_answers() {
+	[ "${RENKU_GPU_TEST_FAIL:-}" = desktop ] && return 1
+	perl -MIO::Socket::INET -e '
+		$SIG{ALRM} = sub { exit 1 }; alarm 5;
+		my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $ARGV[0], Timeout => 3) or exit 1;
+		while (my $l = <$s>) { exit($1 > 0 ? 0 : 1) if $l =~ /^windows (\d+)/ }
+		exit 1' "$SEAM_PORT" 2>/dev/null
+}
+# With virgl: no desktop within RENKU_GPU_DESKTOP_WAIT seconds (240; four
+# times that under TCG) of QEMU's start, RenkuOS is shut down, and
+# gpu_fallback starts it again in 2D. Through seamless's port: without it
+# (RENKU_SEAMLESS=0) nothing is watched. Not while a shutdown or a save is
+# under way.
+desktop_watchdog() {
+	local pid="$1" budget start i
+	trap '' HUP INT
+	budget=$(( ${RENKU_GPU_DESKTOP_WAIT:-240} * WATCHDOG_SCALE ))
+	start=$SECONDS
+	while [ $((SECONDS - start)) -lt "$budget" ]; do
+		alive "$pid" || return 0
+		[ -d "$RUN_DIR/shutdown-asked" ] || [ -d "$RUN_DIR/powerdown-pressed" ] \
+			|| [ -d "$RUN_DIR/suspending" ] && return 0
+		desktop_answers && return 0
+		sleep 3
+	done
+	alive "$pid" || return 0
+	[ -d "$RUN_DIR/shutdown-asked" ] || [ -d "$RUN_DIR/powerdown-pressed" ] && return 0
+	echo "RenkuOS did not reach its desktop with virgl in ${budget}s" > "$RUN_DIR/gpu-fallback"
+	guest_shutdown signal "$pid"
+	for i in $(seq 1 90); do alive "$pid" || return 0; sleep 1; done
+	qmp quit
+	for i in $(seq 1 10); do alive "$pid" || return 0; sleep 1; done
+	kill -9 "$pid" 2>/dev/null || true
+}
+
 QEMU_PID=""
 RESUME_SMP_NOW=4
 # A saved session first (see "Suspend and resume" above); a fresh boot when
@@ -2885,7 +3075,19 @@ for SMP_TRY in 4 2 1; do
 		kill -9 "$TRY_PID" 2>/dev/null || true
 		wait "$TRY_PID" 2>/dev/null || true
 		kill "$EVENTS_LOOP_PID" 2>/dev/null || true
+		[ "$GPU_MODE" = virgl ] && gpu_fallback "RenkuOS hung booting with virgl"
 		continue
+	fi
+	# QEMU quit by itself before the guest booted, nobody asking it to
+	if [ "$GPU_MODE" = virgl ] && ! alive "$TRY_PID" && [ ! -d "$RUN_DIR/shutdown-asked" ] \
+			&& [ ! -d "$RUN_DIR/powerdown-pressed" ] && [ ! -d "$RUN_DIR/suspending" ] \
+			&& ! grep -q '"guest": *true' "$RUN_DIR/shutdown-event" 2>/dev/null; then
+		gpu_status=0
+		wait "$TRY_PID" 2>/dev/null || gpu_status=$?
+		if [ "$gpu_status" != 0 ]; then
+			kill "$EVENTS_LOOP_PID" 2>/dev/null || true
+			gpu_fallback "QEMU quit (status $gpu_status) before RenkuOS booted with virgl -- its OpenGL display or virglrenderer did not start"
+		fi
 	fi
 	QEMU_PID="$TRY_PID"
 	break
@@ -2899,6 +3101,11 @@ fi
 
 panic_watchdog "$QEMU_PID" &
 PANIC_WATCHDOG_PID=$!
+
+if [ "$GPU_MODE" = virgl ] && [ -n "$SEAM_PORT" ]; then
+	desktop_watchdog "$QEMU_PID" &
+	DESKTOP_WATCH_PID=$!
+fi
 
 if [ "$SHARE" = "1" ]; then
 	share_mount_loop "$QEMU_PID" &
@@ -3007,4 +3214,7 @@ wait_qemu() {
 
 status=0
 wait_qemu || status=$?
+if [ -f "$RUN_DIR/gpu-fallback" ]; then
+	gpu_fallback "$(cat "$RUN_DIR/gpu-fallback")"
+fi
 finish "$status"

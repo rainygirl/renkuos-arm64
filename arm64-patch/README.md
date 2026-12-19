@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0118
+### Beyond audio: 0005-0119
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -179,7 +179,8 @@ in the image rather than worked around in it:
 | `0115-mesa-virgl-on-image` | The image had no OpenGL renderer: mesa came with haikuwebkit but not `mesa_swpipe`, so every BGLView said "No OpenGL renderer available!". `mesa_virgl` (in `packages/`, built by [`tools/mesa-virgl`](../tools/mesa-virgl/build.sh) from Mesa 22.0.5 -- the image's mesa -- with HaikuPorts' patchset and [its own patch](../tools/mesa-virgl/patches/0001-haiku-virgl.patch), packaged by the guest's own `package`) brings the "Virgl" add-on: Mesa's virgl over 0114's ioctls -- the host's GPU with `RENKU_GPU=virgl` (on a Mac, ANGLE over Metal), Mesa's softpipe otherwise or with `LIBGL_ALWAYS_SOFTWARE=1` (the system's "Software Pipe" first, if installed) -- and `glprobe`, which draws a triangle in a BGLView and checks the pixels. The Mesa patch: a virgl winsys for Haiku (vtest's, protocol 2, with the ioctls for its socket), hgl passing its context to `flush_frontbuffer` and choosing a depth/stencil format the screen has (virglrenderer has `S8_UINT_Z24_UNORM`, not the `Z24_UNORM_S8_UINT` hgl named), virgl's GLES tweaks at driconf's defaults (BGRA emulated on a GLES host), no shader disk cache without build ids. |
 | `0116-glteapot-on-image` | The minimum image has no demos. With OpenGL drawing now (0115) -- on the host's GPU with `RENKU_GPU=virgl` (0114), with softpipe otherwise -- GLTeapot, Haiku's own OpenGL demo (built against `mesa_devel` and `glu_devel`, which RenkuPorts has), is in Deskbar's Demos menu, and `glu`, which it needs, on the image. `tests/window-e2e.sh` with `RENKU_GPU=virgl` checks its window is a shaded picture drawn on the host. |
 | `0117-balloon-report-free-pages-only` | Every boot's serial log, CI and Mac alike, had `vm_page_allocate_page_run(): Failed to allocate run of length 512 (976896 1048576) in second iteration (align: 2097152 boundary: 0)!` ten seconds in and again after each 64 MiB freed (Build ISO run 50417354016: 2 to 24 a boot). It is 0061's free page reporting: a pass takes free memory in 2 MiB runs aligned to 2 MiB, each looked for above the last (`low_address`), until none is left -- so every pass ends on a run that cannot be found, the first number being where the last one ended; one line a pass whatever the RAM size or fragmentation, and nothing (framebuffer, driver buffer) ever went without memory for it. And before giving up, `vm_page_allocate_page_run()`'s second iteration took cached pages too: each pass dropped the file cache in every 2 MiB above the last free run that held only free and cached pages, and reported it -- file data to be read from disk again, not memory RenkuOS had no use for. `VM_PAGE_ALLOC_FREE_ONLY` (new) has it look at free pages only, with no second iteration and no warning when there is no run; the reporting pass asks with it, every other caller is as before, warning included. |
-| `0118-virtio-9p-host-folder` | A folder of the host as a volume over virtio-9p (QEMU's `-fsdev local` + `virtio-9p-pci`), the way Linux guests mount one: the only way QEMU shares a folder on a Mac host (virtio-fs needs virtiofsd, which is Linux-only). Haiku had the device ID and nothing else, and no 9P client was found in HaikuPorts or the Haiku forks looked at (air/OS among them); this is the port's own. `drivers/misc/virtio_9p` publishes each device as `/dev/misc/virtio_9p/<n>` (reading it gives the mount tag; the device manager probes virtio-9p-pci, which has no PCI class of its own, for `/dev/misc` by its IDs, as 0083 does virtio-serial) and carries 9P messages (`VIRTIO_9P_TRANSACT`, four in flight, up to 512 KiB each); `file_systems/9p` (`mount -t 9p`) speaks 9P2000.L over it, read-write -- create, mkdir, unlink, rmdir, rename, symlinks, links, chmod, chown, truncate, utimes, statfs, `read_pages`/`write_pages` -- names (UTF-8) as the host has them, 64-bit offsets, nothing cached in the guest. Host-side changes are seen at the next look (9P has no notifications). `renku-mac-folder` mounts a device tagged `renku_mac[:<name>]` as `/Mac` (instead of renku_macfs) and any other tag as `/<tag>`; the launcher offers them with `RENKU_MAC_FOLDER_9P=1` and `RENKU_9P_FOLDER`. `tests/desktop-e2e.sh` checks `/host9p` both ways, a 40 MB file included. |
+| `0118-welcome-window` | A new user's first desktop said nothing of what RenkuOS does with the computer it runs on. Welcome (`src/apps/welcome`, in Deskbar's Applications) says it in a line or two each -- one clipboard, files dropped on the window, seamless mode, the Mac folder, R AppMarket (with a button that opens it), and that closing the window keeps the session while Deskbar's Shutdown shuts RenkuOS down -- in the style of RenkuOS's own windows (an icon stripe and a bold header, as SoftwareUpdater has). Korean or English, the first in Locale preferences, following a change while it is open; on Linux (`~/config/cache/renku-mac/host`, from the launcher) without what only a Mac has. `data/launch/user`'s `renku-welcome` job starts it once for a home folder (until `~/config/settings/renku/welcome` is there), on the desktop after the restart `renku_grow_boot` asks for on a new overlay rather than under its alert. renku_mac (`0074`) writes back the token the launcher puts in `~/config/cache/renku-mac/launcher` as `.../desktop`, so the launcher knows the desktop is up: it says so, and notifies the Mac on a first start. |
+| `0119-virtio-9p-host-folder` | A folder of the host as a volume over virtio-9p (QEMU's `-fsdev local` + `virtio-9p-pci`), the way Linux guests mount one: the only way QEMU shares a folder on a Mac host (virtio-fs needs virtiofsd, which is Linux-only). Haiku had the device ID and nothing else, and no 9P client was found in HaikuPorts or the Haiku forks looked at (air/OS among them); this is the port's own. `drivers/misc/virtio_9p` publishes each device as `/dev/misc/virtio_9p/<n>` (reading it gives the mount tag; the device manager probes virtio-9p-pci, which has no PCI class of its own, for `/dev/misc` by its IDs, as 0083 does virtio-serial) and carries 9P messages (`VIRTIO_9P_TRANSACT`, four in flight, up to 512 KiB each); `file_systems/9p` (`mount -t 9p`) speaks 9P2000.L over it, read-write -- create, mkdir, unlink, rmdir, rename, symlinks, links, chmod, chown, truncate, utimes, statfs, `read_pages`/`write_pages` -- names (UTF-8) as the host has them, 64-bit offsets, nothing cached in the guest. Host-side changes are seen at the next look (9P has no notifications). `renku-mac-folder` mounts a device tagged `renku_mac[:<name>]` as `/Mac` (instead of renku_macfs) and any other tag as `/<tag>`; the launcher offers them with `RENKU_MAC_FOLDER_9P=1` and `RENKU_9P_FOLDER`. `tests/desktop-e2e.sh` checks `/host9p` both ways, a 40 MB file included. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -192,12 +193,20 @@ exercises arm64 and QEMU/hvf harder than most testing does, and a fix
 belongs upstream whether or not this port exists. Separated out for PR
 prep:
 
-**Already sent upstream:**
+**Already sent upstream** -- the list `tools/patch-upstream.py` reads is
+[`upstream-prs.tsv`](upstream-prs.tsv) (add a line there when a PR is
+sent); the daily Patches upstream workflow reports each PR's state and fails
+once one is merged:
 
 | Patch | PR |
 | --- | --- |
-| `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343) (merged; patch retired) |
-| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675) (open; with #1676 and #1677 for 0087's other two packagefs fixes). Replaces [#419](https://github.com/RenkuOS/Source/pull/419), closed. |
+| `0013-kernel-sock-nonblock` | [RenkuOS/Source#1670](https://github.com/RenkuOS/Source/pull/1670) |
+| `0024-libbe-app-launched-by-exec` | [RenkuOS/Source#1672](https://github.com/RenkuOS/Source/pull/1672) |
+| *(0026 retired)* `0026-vm-free-shadowed-modified-pages` | [RenkuOS/Source#343](https://github.com/RenkuOS/Source/pull/343) (merged; patch retired) |
+| `0036-packagefs-stat-detached-node` | [RenkuOS/Source#1675](https://github.com/RenkuOS/Source/pull/1675). Replaces [#419](https://github.com/RenkuOS/Source/pull/419), closed. |
+| `0051-pci-io-bar-port-address` | [RenkuOS/Source#1671](https://github.com/RenkuOS/Source/pull/1671) |
+| `0056-deskbar-stop-icon-preloader` | [RenkuOS/Source#1673](https://github.com/RenkuOS/Source/pull/1673) |
+| `0087-airos-kernel-fixes` (packagefs only) | [RenkuOS/Source#1676](https://github.com/RenkuOS/Source/pull/1676) (`UnpackingDirectory.cpp`), [#1677](https://github.com/RenkuOS/Source/pull/1677) (`LastModifiedIndex.cpp`) |
 
 **Flagged in the notes above as upstream material, not yet sent:**
 
@@ -211,18 +220,15 @@ look before deciding:**
 
 | Patch | Where |
 | --- | --- |
-| `0024-libbe-app-launched-by-exec` | `BApplication`/the roster's looper-port handoff across `exec()` -- generic libbe, any architecture. |
 | `0027-vfs-unlock-io-context-before-free` | `vfs_new_io_context()` not destroying the context's lock before freeing it on an allocation failure -- generic VFS code, any architecture. |
-| `0051-pci-io-bar-port-address` | `PCI::_GetBarInfo()` turning I/O BARs into memory addresses -- the PCI bus manager on every non-x86 architecture. |
 | `0054-virtio-block-discard` | Not a bug: discard support for `virtio_block`, useful to any VM host with thin disks. |
-| `0056-deskbar-stop-icon-preloader` | A Deskbar crash at shutdown, on any architecture: Deskbar never stopped Tracker's icon preloader thread before `exit()`. |
 | `0057-print-to-mac` (`ServerFont.cpp` only) | `GetGlyphShapes()` turning quadratic outline segments into the wrong cubics -- app_server, any architecture. |
 | `0109-early-power-button` (registrar only) | A shutdown asked for before the first desktop exists deadlocks the registrar and the app server (`ShutdownProcess::Init()` connects to the app server from the registrar's looper), and an input_server launched during a shutdown cancels it (taken for a user application) -- any architecture. |
 | `0110-network-device-handler-deadlock` | The network stack could deadlock: the device consumer thread holds its interface's `receive_lock` while handlers run, and TCP's wants the interface's lock for an ACK, while a socket's first ioctl for the interface (`CreateDomainDatalinkIfNeeded()`) holds that lock and its datalink protocols waited for `receive_lock` to register a handler (`ipv6_datalink_init()`) or a deframer (`ethernet_frame_init()`). SSH, the share and everything else on the network then stopped (found with `tests/kdl-dump.py`). A handler that cannot take `receive_lock` at once is now left on a list of its own for the consumer thread to add before its next packet, and the deframer's registration takes a lock of its own. |
 | `0113-userlandfs-quit-with-volume-mounted` (`UserlandFSServer.cpp` only) | userlandfs_server, asked to quit with a volume mounted (every shutdown), deleted its notification port before the file system whose `destroy()` stops the add-on's threads, and unloaded the add-on while such a thread could still run -- any architecture, any FUSE add-on with threads of its own. |
 | `0061-virtio-balloon-free-page-reporting` (with `0117`) | The virtio balloon driver that was never attached, and free page reporting (taking free pages only, `VM_PAGE_ALLOC_FREE_ONLY`) -- any VM host. |
 | `0063-virtio-gpu-damage-updates` | Not a bug: `virtio_gpu` sending only what changed on the screen, with app_server passing its changes on -- any VM host. |
-| `0118-virtio-9p-host-folder` | Not a bug: a virtio-9p driver and a 9P2000.L file system, a folder of the host as a volume -- any QEMU host. |
+| `0119-virtio-9p-host-folder` | Not a bug: a virtio-9p driver and a 9P2000.L file system, a folder of the host as a volume -- any QEMU host. |
 
 Everything else in the table above is this port's own: arm64 build-profile
 work, packaging, and config that only matters because this is a stripped

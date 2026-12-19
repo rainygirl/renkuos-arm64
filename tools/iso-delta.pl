@@ -17,6 +17,7 @@
 use strict;
 use warnings;
 use Digest::SHA;
+use FindBin;
 
 sub usage { die "usage: $0 make ISO > ISO.blocks | update OLD BLOCKS URL OUT\n" }
 my $command = shift // usage();
@@ -96,6 +97,13 @@ my $fetch = 0;
 $fetch += ($_->[1] - $_->[0] + 1) * $bs for @runs;
 printf "delta:    %d of %d blocks here; %.0f MB to download in %d requests\n",
 	@want - @need, scalar @want, $fetch / 1e6, scalar @runs;
+# how far it has come, as tools/progress.pl shows a download (none
+# without it: an older copy of the tools)
+my $progress;
+if (eval { require "$FindBin::Bin/progress.pl"; 1 }) {
+	$progress = RenkuProgress->new('What changed', $fetch);
+}
+my $fetched = 0;
 for my $run (@runs) {
 	my $start = $run->[0] * $bs;
 	my $end = ($run->[1] + 1) * $bs - 1;
@@ -103,9 +111,13 @@ for my $run (@runs) {
 	open(my $c, '-|', 'curl', '-fsSL', '--retry', '3', '--max-time', '600',
 		'-r', "$start-$end", $url) or $fail->("curl: $!");
 	binmode $c;
-	local $/;
-	my $data = <$c> // '';
-	close $c or $fail->("a download failed ($start-$end)");
+	my $data = '';
+	while ((my $got = read($c, my $chunk, 1 << 16)) > 0) {
+		$data .= $chunk;
+		$progress->update($fetched + length $data) if $progress;
+	}
+	close $c or do { $progress->done($fetched, 0) if $progress; $fail->("a download failed ($start-$end)") };
+	$fetched += length $data;
 	$fail->("$start-$end: " . length($data) . " bytes, not " . ($end - $start + 1))
 		unless length($data) == $end - $start + 1;
 	for my $i ($run->[0] .. $run->[1]) {
@@ -116,6 +128,7 @@ for my $run (@runs) {
 	seek($o, $start, 0);
 	print $o $data or $fail->("$out: $!");
 }
+$progress->done($fetched) if $progress;
 truncate($o, $head{size});
 close $o or $fail->("$out: $!");
 my $sha = Digest::SHA->new(256)->addfile($out, 'b')->hexdigest;

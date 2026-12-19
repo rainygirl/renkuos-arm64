@@ -250,6 +250,8 @@ wait_for 120 grep -q '^clipboard: shared with this desktop (xclip)' "$LOG" && pa
 wait_for 300 put_key || { fail "the share does not take this run's key"; exit 1; }
 ssh_login "$SSH_TIMEOUT" "ssh with a key put in through the share" 1 || { fail "ssh: no login"; exit 1; }
 wait_for 300 desktop_up && pass "Tracker and Deskbar run" || { fail "no desktop"; exit 1; }
+# (the Welcome window, 0118, closed: the screen below is the desktop's)
+close_welcome 180 || echo "      no Welcome window within 180 s"
 
 section "the screen"
 sleep 5

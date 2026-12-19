@@ -73,13 +73,16 @@ part's license: QEMU, virglrenderer, libepoxy, ANGLE and the third_party
 code gn says it builds in, each Homebrew library's). Each release publishes
 it (the Release workflow takes the newest QEMU with virgl run on main that
 passed, else the release before's), signed in the same `SHA256SUMS` as the
-images; the launcher fetches it from there with `RENKU_GPU=virgl`
-(`qemu-renkuos.sh --gpu virgl`), through `tools/qemu-virgl/fetch.sh`, and
+images; the launcher fetches it from there with virgl (the default on a
+Mac with QEMU's window; `qemu-renkuos.sh --gpu 2d` turns it off), through `tools/qemu-virgl/fetch.sh`, and
 `tests/virgl-fetch.sh` (Build ISO's virgl-e2e) checks that path.
 
 ### The launcher
 
-`RENKU_GPU=virgl` (default `2d`) opts in:
+`RENKU_GPU=virgl`, or `auto` -- the default since 2026-12-19, virgl on a Mac
+with QEMU's window (not `--headless`, `--install`, `--bridged`, Linux, or a
+`RENKU_QEMU_DIR` of one's own), after the whole window test passed with it
+(Build ISO runs 50429797436 and 50447216787, `virgl_full`):
 
 - the QEMU is taken from `RENKU_QEMU_DIR` (an unpacked tarball), else
   `$DIR/qemu-virgl/`; its `bin/` goes first on `PATH` for the whole run so
@@ -90,7 +93,15 @@ images; the launcher fetches it from there with `RENKU_GPU=virgl`
   (`RENKU_GPU_GL=core` for OpenGL.framework);
 - `--headless` keeps `virtio-gpu-pci` (there is no headless GL display on
   macOS) and says so; so does a missing virgl QEMU: the run never fails for
-  want of it.
+  want of it;
+- virgl that does not get RenkuOS to its desktop -- QEMU quits before the
+  guest boots, the boot watchdog sees a hang, or renku_windows lists no
+  window within `RENKU_GPU_DESKTOP_WAIT` (240 s; the guest is shut down
+  first) -- is started again, once, in 2D, the launcher saying why
+  (`RENKU_GPU_TEST_FAIL=gl|desktop` makes either happen, for window-e2e);
+- what it costs: no saved session (QEMU's virgl device blocks migration),
+  so quitting shuts RenkuOS down. A session saved in 2D is picked up in 2D
+  once (auto), and that run saves none.
 
 Why two devices: a guest that negotiates `VIRTIO_GPU_F_VIRGL` on a device
 has every resource of that device made by virglrenderer, and its scanout
@@ -391,7 +402,8 @@ GLTeapot from /boot draws on the host's GPU.
   `QemuCocoaAppController`; `pixman_image` is restored by our patch. Each
   feature the window test covers is checked with the virgl QEMU.
 - **Security**: virglrenderer replays guest command streams on the host's
-  GPU stack -- a larger attack surface than 2D. It stays opt-in.
+  GPU stack -- a larger attack surface than 2D. It was opt-in until it
+  became the default on Macs (`--gpu 2d` still turns it off).
 
 ## Licenses
 
