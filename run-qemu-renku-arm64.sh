@@ -325,7 +325,8 @@
 #   journal replay at most). A save that fails shuts RenkuOS down instead.
 #   Shutting down from inside (Deskbar > Shut Down) is a clean shutdown as
 #   before, and leaves nothing to resume. Not with --install or --bridged,
-#   nor with virgl -- the default on a Mac with QEMU's window, see "OpenGL
+#   nor with a virtio-9p folder (RENKU_MAC_FOLDER_9P, RENKU_9P_FOLDER: QEMU
+#   migrates no 9P export the guest has mounted), nor with virgl -- the default on a Mac with QEMU's window, see "OpenGL
 #   in the guest" above: --gpu=2d (RENKU_GPU=2d) brings it back.
 #
 # Updates (live sessions of qemu-renkuos.sh or MacRenkuOS; RENKU_UPDATE=0
@@ -741,6 +742,8 @@ RESUME="${RENKU_RESUME:-1}"
 [ "$INSTALL" = "1" ] && RESUME=0    # the installer's overlay is made anew
 [ "$BRIDGED" = "1" ] && RESUME=0    # QEMU under sudo, and vmnet does not migrate
 [ "$GPU_MODE" = virgl ] && RESUME=0  # virgl's state does not migrate
+# nor a virtio-9p folder the guest has mounted: QEMU refuses to migrate then
+{ [ "${RENKU_MAC_FOLDER_9P:-0}" = "1" ] || [ -n "${RENKU_9P_FOLDER:-}" ]; } && RESUME=0
 STATE="$BOOT_IMAGE.vmstate"
 STATE_IMAGES=("${SNAPSHOT_IMAGES[@]}")
 [ "$LIVE" = "1" ] && STATE_IMAGES+=("$ISO")
@@ -769,7 +772,7 @@ if [ -f "$STATE" ] || [ -f "$STATE.info" ]; then
 	if [ "$RESUME" != "1" ] && [ "$GPU_MODE" = virgl ]; then
 		why="RenkuOS starts with virgl (OpenGL on the Mac's GPU), which cannot pick one up -- RENKU_GPU=2d (renkuos --gpu 2d) does"
 	elif [ "$RESUME" != "1" ]; then
-		why="RENKU_RESUME=0 (or --install, --bridged)"
+		why="RENKU_RESUME=0 (or --install, --bridged, a virtio-9p folder)"
 	elif [ "$RESTORE" = "1" ]; then
 		why="--restore put back the clean copies"
 	elif [ ! -f "$STATE" ] || [ ! -f "$STATE.info" ]; then

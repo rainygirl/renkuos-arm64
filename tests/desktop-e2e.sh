@@ -1477,6 +1477,9 @@ fi
 
 # --- second boot, from a new overlay ------------------------------------------
 rm -f "$OVERLAY" "$OVERLAY.clean"
+# no virtio-9p folder from here on: QEMU saves no session with one mounted,
+# and this boot ends by saving one
+unset RENKU_9P_FOLDER
 start_guest || exit 1
 # a new overlay makes new host keys too (0016): the same wait as the first
 # boot, but the key is not put again -- it has to be the one kept
