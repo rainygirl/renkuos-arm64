@@ -33,16 +33,21 @@
 #   --fetch-only            the image (a new release, or the rollback) and
 #                           the launcher made ready, without starting RenkuOS
 #
-#   --gpu virgl|2d          OpenGL on the Mac's GPU (virgl) or in software
-#                           (2d, the default), for this Mac from now on
+#   --gpu auto|virgl|2d     OpenGL on the Mac's GPU (virgl) or in software
+#                           (2d), for this Mac from now on
 #                           (renku-arm64-live.gpu; RENKU_GPU overrides it).
-#                           virgl takes a QEMU of this project's own, which
-#                           the release publishes: fetched once into
-#                           qemu-virgl/ here, checked against the release's
-#                           signed SHA256SUMS (tools/qemu-virgl/fetch.sh),
-#                           and again only when a release changes it. Needs
-#                           macOS 15 and QEMU's window (not --headless);
-#                           where it cannot be had, RenkuOS starts in 2D.
+#                           auto, the default: virgl where it can be had,
+#                           else 2D. virgl takes a QEMU of this project's
+#                           own, which the release publishes: fetched once
+#                           into qemu-virgl/ here, checked against the
+#                           release's signed SHA256SUMS
+#                           (tools/qemu-virgl/fetch.sh), and again only when
+#                           a release changes it. Needs macOS 15 and QEMU's
+#                           window (not --headless); where it cannot be had,
+#                           or does not get RenkuOS to its desktop, RenkuOS
+#                           starts in 2D. With virgl, quitting shuts RenkuOS
+#                           down (QEMU cannot save virgl's state); --gpu 2d
+#                           brings back quitting and resuming where it was.
 #
 #   --mac-apps              shortcuts on the Mac to RenkuOS's applications, in
 #                           ~/Applications/RenkuOS (Spotlight, Launchpad); each
@@ -94,10 +99,14 @@ while [ "$#" -gt 0 ]; do
     --fetch-only) FETCH_ONLY=1; shift ;;
     --gpu|--gpu=*)
       if [ "$1" = --gpu ]; then g="${2:-}"; shift; else g="${1#--gpu=}"; fi
-      case "$g" in virgl|2d) ;; *) die "--gpu takes virgl or 2d" ;; esac
+      case "$g" in auto|virgl|2d) ;; *) die "--gpu takes auto, virgl or 2d" ;; esac
       mkdir -p "$DATA"
-      echo "$g" > "$GPU_FILE"
-      echo "RenkuOS's OpenGL on this Mac: $([ "$g" = virgl ] && echo "the Mac's GPU (virgl)" || echo "software (2d)")"
+      if [ "$g" = auto ]; then rm -f "$GPU_FILE"; else echo "$g" > "$GPU_FILE"; fi
+      case "$g" in
+        auto)  echo "RenkuOS's OpenGL on this Mac: the Mac's GPU (virgl) where it can be, else software (auto)" ;;
+        virgl) echo "RenkuOS's OpenGL on this Mac: the Mac's GPU (virgl); quitting shuts RenkuOS down" ;;
+        2d)    echo "RenkuOS's OpenGL on this Mac: software (2d); quitting saves the session" ;;
+      esac
       shift ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -383,17 +392,20 @@ else
 fi
 
 # ---------------------------------------------------------------- GPU
-# virgl: the release's QEMU with virgl, fetched (and checked) here, in the
-# foreground; the launcher is told which, or to go on in 2D
+# virgl (auto, the default, on a Mac): the release's QEMU with virgl,
+# fetched (and checked) here, in the foreground; the launcher is told which
+# (virgl), finds it here itself (auto: it may still choose 2D -- a session
+# saved in 2D), or is told to go on in 2D
 GPU="${RENKU_GPU:-$(cat "$GPU_FILE" 2>/dev/null || true)}"
-case "$GPU" in virgl) ;; *) GPU=2d ;; esac
+case "$GPU" in virgl|2d) ;; *) GPU=auto ;; esac
 export RENKU_GPU="$GPU"
-if [ "$GPU" = virgl ] && [ -z "${RENKU_QEMU_DIR:-}" ] && ! printf '%s\n' "$@" | grep -qx -- --headless; then
+if { [ "$GPU" = virgl ] || { [ "$GPU" = auto ] && [ "$OS" = Darwin ]; }; } \
+   && [ -z "${RENKU_QEMU_DIR:-}" ] && ! printf '%s\n' "$@" | grep -qx -- --headless; then
   log "The QEMU with virgl (OpenGL on the Mac's GPU)"
   if q=$(bash tools/qemu-virgl/fetch.sh "$(cat "$TAG_FILE" 2>/dev/null || echo none)" "$DATA"); then
-    export RENKU_QEMU_DIR="$q"
+    [ "$GPU" = virgl ] && export RENKU_QEMU_DIR="$q"
   else
-    echo "No QEMU with virgl for this Mac; RenkuOS's OpenGL draws in software this time (--gpu 2d stops trying)."
+    echo "No QEMU with virgl for this Mac; RenkuOS starts in 2D, its OpenGL in software, this time (--gpu 2d stops trying)."
     export RENKU_GPU=2d
   fi
 fi

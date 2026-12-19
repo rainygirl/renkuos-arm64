@@ -204,7 +204,7 @@ jobs:
             echo "- \`RenkuOS-UTM.zip\` -- the live medium as a [UTM](https://mac.getutm.app) virtual machine: unzip, open. The clipboard and a shared directory (as /Mac) work in it too."
             echo "- \`manifest.json\` -- this build: its commit, RenkuOS/Source's, the patches, every file's size and SHA-256."
             if [ -f out/qemu-virgl-macos-arm64.tar.gz ]; then
-              echo "- \`qemu-virgl-macos-arm64.tar.gz\` -- a QEMU for Apple silicon Macs (macOS 15+) with virgl: RenkuOS's OpenGL on the Mac's GPU, through ANGLE over Metal. \`qemu-renkuos.sh --gpu virgl\` fetches and checks it by itself. QEMU (GPL-2.0), virglrenderer and libepoxy (MIT), ANGLE (BSD-3-Clause) and the libraries they use; their licenses in \`LICENSES/\`, the source of each in \`SOURCES\` (from $(cat qv-from.txt))."
+              echo "- \`qemu-virgl-macos-arm64.tar.gz\` -- a QEMU for Apple silicon Macs (macOS 15+) with virgl: RenkuOS's OpenGL on the Mac's GPU, through ANGLE over Metal. The launcher and \`qemu-renkuos.sh\` fetch and check it by themselves: it is the default on a Mac (\`--gpu 2d\` turns it off, and with it quitting saves the session again). QEMU (GPL-2.0), virglrenderer and libepoxy (MIT), ANGLE (BSD-3-Clause) and the libraries they use; their licenses in \`LICENSES/\`, the source of each in \`SOURCES\` (from $(cat qv-from.txt))."
             fi
             echo
             if [ "$CHANNEL" = beta ]; then

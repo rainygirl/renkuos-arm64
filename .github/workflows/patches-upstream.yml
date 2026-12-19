@@ -1,0 +1,38 @@
+# Every day: arm64-patch/patches/ against RenkuOS/Source's current main, not
+# the commit the build pins -- which patches main already has (retire them),
+# which only partly or no longer apply (rework them when the pin moves), and
+# the state of each pull request arm64-patch/upstream-prs.tsv lists (a merged
+# one means its patch should go). The report is the run's summary; the run
+# fails only for something to do now: a patch wholly upstream, a listed PR
+# merged, or a line in upstream-prs.tsv naming a patch that is gone.
+# tools/patch-upstream.py. Also runs on a push that changes the tool, the
+# list or this workflow.
+name: Patches upstream
+on:
+  push:
+    paths:
+      - tools/patch-upstream.py
+      - arm64-patch/upstream-prs.tsv
+      - .github/workflows/patches-upstream.yml
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: RenkuOS/Source branch, tag or commit to check against
+        default: main
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patches against upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || 'main' }}
+        run: |
+          set -o pipefail
+          python3 tools/patch-upstream.py --ref "$REF" --markdown | tee -a "$GITHUB_STEP_SUMMARY"

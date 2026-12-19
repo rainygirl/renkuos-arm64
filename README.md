@@ -427,31 +427,44 @@ it. The microphone works the same way as with HDA.
 ## OpenGL on the Mac's GPU
 
 RenkuOS's OpenGL (`0114`-`0116`: Mesa's "Virgl" renderer, GLTeapot in
-Deskbar's Demos) draws in software by default. On an Apple silicon Mac with
-macOS 15 or later, the Mac's GPU can draw it instead -- through virtio-gpu's
-virgl and ANGLE over Metal, about three times as fast (240 fps against 73 in
-software on an M4 Pro). Turn it on once for this Mac:
+Deskbar's Demos) draws on the Mac's GPU by default on an Apple silicon Mac
+with macOS 15 or later -- through virtio-gpu's virgl and ANGLE over Metal,
+about three times as fast as in software (240 fps against 73 on an M4 Pro).
+Elsewhere, and wherever that cannot be had, it draws in software (2D).
+
+**What it costs: with virgl, quitting does not save the session.** QEMU
+cannot save virgl's state, so closing the window, Cmd-Q or Ctrl-C shut
+RenkuOS down, and the next start boots afresh (see
+[Quitting and resuming](#quitting-and-resuming)). To keep quitting and
+resuming instead, turn virgl off for this Mac:
 
 ```sh
-./qemu-renkuos.sh --gpu virgl     # or renkuos --gpu virgl; --gpu 2d turns it off
+./qemu-renkuos.sh --gpu 2d      # or renkuos --gpu 2d; --gpu auto (the default) or virgl turns it back on
 ```
+
+A session saved in 2D before is picked up in 2D, once, when virgl becomes
+the default: quitting that run shuts RenkuOS down, and the next start has
+OpenGL on the Mac's GPU.
 
 Homebrew's QEMU cannot do this, so the launcher downloads a QEMU of this
 project's own (`qemu-virgl-macos-arm64.tar.gz`, about 20 MB, published with
 each release) into `qemu-virgl/` next to it, takes it only as the
 release's signed `SHA256SUMS` gives it, and downloads it again only when a
 release changes it. Where it cannot be had -- offline the first time, a
-release without it, macOS before 15 -- or with `--headless`, RenkuOS starts
-as usual with software OpenGL and the launcher says why. The screen stays
-the usual one; nothing else changes. A virgl session is not saved on
-quitting (QEMU cannot save virgl's state): closing the window shuts RenkuOS
-down. In RenkuOS, `glprobe` shows which renderer draws;
-`LIBGL_ALWAYS_SOFTWARE=1` asks for software.
+release without it, macOS before 15 -- RenkuOS starts in 2D with Homebrew's
+QEMU and the launcher says why. When virgl does not get RenkuOS to its
+desktop -- QEMU cannot open its OpenGL display, the boot hangs, or no
+desktop comes within four minutes -- the launcher starts it again, once, in
+2D, and says why in one line. `--headless`, `--install`, `--bridged` and
+Linux hosts stay 2D. The screen stays the usual one; nothing else changes.
+In RenkuOS, `glprobe` shows which renderer draws; `LIBGL_ALWAYS_SOFTWARE=1`
+asks for software.
 
-With `run-qemu-renku-arm64.sh` directly it is `RENKU_GPU=virgl` (the same
-download, for the live image's release or else the latest);
-`RENKU_QEMU_DIR` takes a QEMU of your own instead, as
-tools/qemu-virgl/build.sh builds it. That QEMU is QEMU (GPL-2.0) with
+With `run-qemu-renku-arm64.sh` directly it is `RENKU_GPU=auto` (the
+default), `virgl` or `2d`, or `--gpu=2d` (the same download, for the live
+image's release or else the latest); `RENKU_QEMU_DIR` takes a QEMU of your
+own instead, as tools/qemu-virgl/build.sh builds it (in 2D unless
+`RENKU_GPU=virgl`). That QEMU is QEMU (GPL-2.0) with
 virglrenderer and libepoxy (MIT), ANGLE (BSD-3-Clause) and the libraries
 they use; the bundle carries each one's license in `LICENSES/` and its
 source in `SOURCES`. Details: [docs/virgl-plan.md](docs/virgl-plan.md).
@@ -629,15 +642,19 @@ turns that off.
 
 ## Quitting and resuming
 
-Closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
+With OpenGL on the Mac's GPU (virgl, the default on a Mac with macOS 15:
+see [OpenGL on the Mac's GPU](#opengl-on-the-macs-gpu)), closing the QEMU
+window, Cmd-Q or Ctrl-C shut RenkuOS down cleanly, and the next start
+boots afresh: QEMU cannot save virgl's state. In 2D (`--gpu 2d`, and
+wherever virgl cannot be had), closing the QEMU window, Cmd-Q, or Ctrl-C in the terminal running the
 launcher saves the session instead of shutting RenkuOS down: its memory
 goes to a file next to the disk (a few seconds; its size is about what the
 guest uses), and the next start picks up where it was -- open windows,
 running programs -- in a second or two instead of a boot. The clock is set
 right on resuming. The saved session is used only if nothing it depends on
 changed since: the disks, the ISO, QEMU's version and the vCPU count; it is
-otherwise thrown away with a message and RenkuOS boots afresh. `--install`
-and `--bridged` never save one; `RENKU_RESUME=0` turns it off, and `--status`
+otherwise thrown away with a message and RenkuOS boots afresh. `--install`,
+`--bridged` and virgl never save one; `RENKU_RESUME=0` turns it off, and `--status`
 shows whether one is saved.
 
 Deskbar > Shut Down shuts RenkuOS down as before, and leaves no saved
@@ -749,7 +766,8 @@ E2E_WINDOWS=1 tests/window-e2e.sh some-live.iso
     # on a folder window, seamless (each window's picture, a new window, a
     # click moving the focus), full screen across a second display (its
     # window's picture, a click there, the Deskbar on the main one), closing
-    # the window saving the session
+    # the window (saving the session in 2D, RENKU_GPU=2d; with virgl, the
+    # default, shutting down, and where the default goes to 2D)
 E2E_WINDOWS=1 xvfb-run -a -s '-screen 0 1920x1080x24' tests/linux-window-e2e.sh some-live.iso
     # on Linux arm64, in QEMU's GTK window: KVM with the host's GIC, the
     # screen's size from xrandr, the clipboard through xclip, a clean copy
@@ -844,6 +862,18 @@ they publish now (R Chromium's revisions are replaced within hours). Build
 ISO keeps a copy of each in this repository's `build-deps` prerelease, which
 the build falls back to, and a daily workflow (`.github/workflows/deps.yml`,
 `tools/build-deps.py`) fails if one is gone from its server with no copy.
+
+The build applies `arm64-patch/patches` to one pinned RenkuOS/Source commit,
+and upstream takes over some of what they do as it moves on. Every day the
+Patches upstream workflow (`.github/workflows/patches-upstream.yml`,
+`tools/patch-upstream.py`) applies them, in order, to upstream's current main
+instead and reports, in the run's summary, each patch that main already has
+(it reverse-applies, or every hunk of it does), has part of, or no longer
+takes, and the state of each pull request `arm64-patch/upstream-prs.tsv`
+lists. It fails only for something to do now -- a patch wholly upstream or a
+listed PR merged: retire it -- not for patches that conflict with main, which
+matter only when the pin moves. `tools/patch-upstream.py [--ref <ref>]` runs
+the same check here.
 
 This port's own packages (R AppMarket, the image translators, the Korean
 input method, R Chromium) are published in RENKU Apps. One whose pinned
