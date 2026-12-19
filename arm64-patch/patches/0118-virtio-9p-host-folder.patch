@@ -43,6 +43,13 @@ This adds both halves, written for this port:
   the tag, or what follows its first colon ("renku_mac:Projects").
   Shared (B_FS_IS_SHARED), like renku_macfs's /Mac.
 
+- device manager: a PCI node is probed on demand only for the paths its
+  class matches, and virtio-9p-pci has no class of its own (0x0002):
+  /dev/misc probes it too, by its IDs (1af4:1049, 1af4:1009), the way
+  0083 has /dev/misc probe a virtio-serial device. At boot, when the
+  virtio node is made, drivers/misc is not there yet (the system package
+  is not mounted), so without it the device never got its driver.
+
 - renku-mac-folder mounts every virtio-9p device first, by tag:
   "renku_mac[:<name>]" as /Mac (then renku_macfs is not tried), any other
   as /<tag>. The launcher offers /Mac over virtio-9p with
@@ -3238,6 +3245,29 @@ index 00000000..a6224173
 +	(module_info*)&sVirtio9PModuleInfo,
 +	NULL,
 +};
+diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
+index 87d9893e..65c779b3 100644
+--- a/src/system/kernel/device_manager/device_manager.cpp
++++ b/src/system/kernel/device_manager/device_manager.cpp
+@@ -2067,6 +2067,18 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+ 				// a VirtIO serial device: its ports are /dev/misc/virtio_ports
+ 				matches = type == PCI_simple_communications
+ 					&& subType == PCI_simple_communications_other;
++				// a VirtIO 9P device (class 0x0002, no class of its own):
++				// /dev/misc/virtio_9p
++				uint16 vendor = 0;
++				uint16 device = 0;
++				if (!matches
++					&& get_attr_uint16(this, B_DEVICE_VENDOR_ID, &vendor, false)
++						== B_OK
++					&& get_attr_uint16(this, B_DEVICE_ID, &device, false)
++						== B_OK) {
++					matches = vendor == 0x1af4
++						&& (device == 0x1009 || device == 0x1049);
++				}
+ 			}
+ 		} else {
+ 			// This driver does not support types, but still wants to its
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
 index 4121c7b..8c0c5cf 100755
 --- a/data/system/boot/renku-mac-folder
