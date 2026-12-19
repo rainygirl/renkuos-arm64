@@ -254,7 +254,7 @@
 #   confined to that folder; nothing else on the Mac or the LAN reaches it.
 #   RENKU_MAC_FOLDER_9P=1 shares the same folder over virtio-9p instead
 #   (QEMU's -fsdev local, security_model=none: files are the Mac user's,
-#   with the modes they have on the Mac), which the guest's virtio_9p file
+#   with the modes they have on the Mac), which the guest's 9p file
 #   system (arm64-patch 0118) mounts as /Mac: no perl in between, and
 #   faster, but what changes on the Mac side reaches Tracker only when it
 #   looks again (9P tells the guest of no change). RENKU_9P_FOLDER=<folder>

@@ -810,7 +810,7 @@ fi
 # 40 MB file intact each way
 host_sum() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -c1-64; }
 host_stat() { perl -e '@s = stat shift; printf "%o %d\n", $s[2] & 07777, $s[9]' "$1"; }
-if guest 'test -e /boot/system/add-ons/kernel/file_systems/virtio_9p'; then
+if guest 'test -e /boot/system/add-ons/kernel/file_systems/9p'; then
 	for i in $(seq 1 15); do
 		guest 'test -f /host9p/e2e-9p.txt' && break
 		sleep 2

@@ -25,8 +25,8 @@ This adds both halves, written for this port:
   the caller's buffer. The tag is read from configuration offset 0, in
   one piece: a 4-byte read at offset 2 would be unaligned device memory.
 
-- file_systems/virtio_9p: a kernel file system speaking 9P2000.L over
-  it -- "mount -t virtio_9p -p <tag> <directory>". Read and write, create,
+- file_systems/9p: a kernel file system speaking 9P2000.L over
+  it -- "mount -t 9p -p <tag> <directory>". Read and write, create,
   mkdir, unlink, rmdir, rename (Trenameat), symlinks, hard links, chmod,
   chown, truncate and utimes (Tsetattr), statfs, and read_pages/
   write_pages so files can be mapped. Names go
@@ -54,6 +54,10 @@ This adds both halves, written for this port:
   (gBootDevice set): devfs scans /dev/misc during boot too, and a node
   made by that scan was, again, never probed after (run 50454484408).
 
+- The file system is "9p", not "virtio_9p": two KernelAddon targets of
+  one name made the system package carry the file system twice, as
+  drivers/misc/virtio_9p too, and the driver never (run 50457049132).
+
 - renku-mac-folder mounts every virtio-9p device first, by tag:
   "renku_mac[:<name>]" as /Mac (then renku_macfs is not tried), any other
   as /<tag>. The launcher offers /Mac over virtio-9p with
@@ -66,14 +70,14 @@ This adds both halves, written for this port:
   both ways.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 4f369414..f9593e9f 100644
+index 4f369414..715ed307 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
 @@ -478,6 +478,7 @@ SYSTEM_ADD_ONS_FILE_SYSTEMS =
  	ramfs
  	reiserfs
  	udf
-+	virtio_9p
++	9p
  	write_overlay
  ;
  
@@ -787,23 +791,11 @@ index 00000000..789a3ea2
 +	(module_info*)&sVirtio9PDevice,
 +	NULL
 +};
-diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
-index 1dc06a38..dd702d33 100644
---- a/src/add-ons/kernel/file_systems/Jamfile
-+++ b/src/add-ons/kernel/file_systems/Jamfile
-@@ -21,6 +21,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
-+SubInclude HAIKU_TOP src add-ons kernel file_systems virtio_9p ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems websearchfs ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems xfs ;
- 
-diff --git a/src/add-ons/kernel/file_systems/virtio_9p/9p.h b/src/add-ons/kernel/file_systems/virtio_9p/9p.h
+diff --git a/src/add-ons/kernel/file_systems/9p/9p.h b/src/add-ons/kernel/file_systems/9p/9p.h
 new file mode 100644
 index 00000000..c0ceb1bd
 --- /dev/null
-+++ b/src/add-ons/kernel/file_systems/virtio_9p/9p.h
++++ b/src/add-ons/kernel/file_systems/9p/9p.h
 @@ -0,0 +1,131 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
@@ -936,26 +928,26 @@ index 00000000..c0ceb1bd
 +
 +
 +#endif	// _9P_H
-diff --git a/src/add-ons/kernel/file_systems/virtio_9p/Jamfile b/src/add-ons/kernel/file_systems/virtio_9p/Jamfile
+diff --git a/src/add-ons/kernel/file_systems/9p/Jamfile b/src/add-ons/kernel/file_systems/9p/Jamfile
 new file mode 100644
-index 00000000..01d85c30
+index 00000000..3ba36401
 --- /dev/null
-+++ b/src/add-ons/kernel/file_systems/virtio_9p/Jamfile
++++ b/src/add-ons/kernel/file_systems/9p/Jamfile
 @@ -0,0 +1,9 @@
-+SubDir HAIKU_TOP src add-ons kernel file_systems virtio_9p ;
++SubDir HAIKU_TOP src add-ons kernel file_systems 9p ;
 +
 +UsePrivateKernelHeaders ;
 +UsePrivateHeaders virtio ;
 +UsePrivateSystemHeaders ;
 +
-+KernelAddon virtio_9p :
++KernelAddon 9p :
 +	kernel_interface.cpp
 +	;
-diff --git a/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp b/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp
+diff --git a/src/add-ons/kernel/file_systems/9p/kernel_interface.cpp b/src/add-ons/kernel/file_systems/9p/kernel_interface.cpp
 new file mode 100644
-index 00000000..a6224173
+index 00000000..c2660be5
 --- /dev/null
-+++ b/src/add-ons/kernel/file_systems/virtio_9p/kernel_interface.cpp
++++ b/src/add-ons/kernel/file_systems/9p/kernel_interface.cpp
 @@ -0,0 +1,2292 @@
 +/*
 + * Copyright 2026, RenkuOS contributors.
@@ -963,14 +955,14 @@ index 00000000..a6224173
 + */
 +
 +
-+/*!	virtio_9p: a folder of the host, as a volume, over 9P2000.L.
++/*!	9p: a folder of the host, as a volume, over 9P2000.L.
 +
 +	QEMU shares a folder of the host with "-fsdev local,..." and
 +	"-device virtio-9p-pci,mount_tag=<tag>"; the virtio_9p driver
 +	(src/add-ons/kernel/drivers/misc/virtio_9p) publishes each such device as
 +	/dev/misc/virtio_9p/<n>, and this file system speaks 9P to it:
 +
-+		mount -t virtio_9p -p <tag> <directory>
++		mount -t 9p -p <tag> <directory>
 +
 +	The volume is named after the tag, or after what follows its first colon
 +	("renku_mac:Projects" is "Projects").
@@ -1019,11 +1011,11 @@ index 00000000..a6224173
 +
 +//#define TRACE_VIRTIO_9P_FS
 +#ifdef TRACE_VIRTIO_9P_FS
-+#	define TRACE(x...) dprintf("virtio_9p fs: " x)
++#	define TRACE(x...) dprintf("9p: " x)
 +#else
 +#	define TRACE(x...) ;
 +#endif
-+#define ERROR(x...)		dprintf("virtio_9p fs: " x)
++#define ERROR(x...)		dprintf("9p: " x)
 +
 +
 +// The largest small message: a walk of 16 names, a path, a symlink's target.
@@ -1451,7 +1443,7 @@ index 00000000..a6224173
 +	fReadOnly(false)
 +{
 +	fName[0] = '\0';
-+	mutex_init(&fRecordLock, "virtio_9p records");
++	mutex_init(&fRecordLock, "9p records");
 +}
 +
 +
@@ -1586,7 +1578,7 @@ index 00000000..a6224173
 +	}
 +	fRecords.Insert(record);
 +
-+	dprintf("virtio_9p: \"%s\" mounted as \"%s\", messages up to %" B_PRIuSIZE
++	dprintf("9p: \"%s\" mounted as \"%s\", messages up to %" B_PRIuSIZE
 +		" KiB\n", tag, fName, fMessageSize / 1024);
 +	return B_OK;
 +}
@@ -2227,7 +2219,7 @@ index 00000000..a6224173
 +	root->type = S_IFDIR;
 +	root->ioFid = P9_NOFID;
 +	root->ioWritable = false;
-+	mutex_init(&root->lock, "virtio_9p node");
++	mutex_init(&root->lock, "9p node");
 +	status = volume->Clone(volume->RootFid(), &root->fid);
 +	if (status == B_OK) {
 +		status = publish_vnode(fsVolume, root->id, root, &gVirtio9PVnodeOps,
@@ -2267,7 +2259,7 @@ index 00000000..a6224173
 +		info->flags |= B_FS_IS_READONLY;
 +	info->io_size = volume->MaxRead();
 +	strlcpy(info->volume_name, volume->Name(), sizeof(info->volume_name));
-+	strlcpy(info->fsh_name, "virtio_9p", sizeof(info->fsh_name));
++	strlcpy(info->fsh_name, "9p", sizeof(info->fsh_name));
 +
 +	// Tstatfs fid[4] -> Rstatfs type[4] bsize[4] blocks[8] bfree[8]
 +	// bavail[8] files[8] ffree[8] fsid[8] namelen[4]
@@ -2318,7 +2310,7 @@ index 00000000..a6224173
 +	node->type = type;
 +	node->ioFid = P9_NOFID;
 +	node->ioWritable = false;
-+	mutex_init(&node->lock, "virtio_9p node");
++	mutex_init(&node->lock, "9p node");
 +
 +	vnode->private_node = node;
 +	vnode->ops = &gVirtio9PVnodeOps;
@@ -3227,12 +3219,12 @@ index 00000000..a6224173
 +
 +static file_system_module_info sVirtio9PModuleInfo = {
 +	{
-+		"file_systems/virtio_9p" B_CURRENT_FS_API_VERSION,
++		"file_systems/9p" B_CURRENT_FS_API_VERSION,
 +		0,
 +		virtio_9p_std_ops,
 +	},
 +
-+	"virtio_9p",					// short_name
++	"9p",							// short_name
 +	"VirtIO 9P host folder",		// pretty_name
 +	0,								// DDM flags
 +
@@ -3249,6 +3241,18 @@ index 00000000..a6224173
 +	(module_info*)&sVirtio9PModuleInfo,
 +	NULL,
 +};
+diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
+index 1dc06a38..b706a4c0 100644
+--- a/src/add-ons/kernel/file_systems/Jamfile
++++ b/src/add-ons/kernel/file_systems/Jamfile
+@@ -21,6 +21,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
++SubInclude HAIKU_TOP src add-ons kernel file_systems 9p ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems websearchfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems xfs ;
+ 
 diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
 index 87d9893e..49a71ba1 100644
 --- a/src/system/kernel/device_manager/device_manager.cpp
@@ -3294,7 +3298,7 @@ index 87d9893e..49a71ba1 100644
  		} else {
  			// This driver does not support types, but still wants to its
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
-index 4121c7b..8c0c5cf 100755
+index 4121c7b..bda7073 100755
 --- a/data/system/boot/renku-mac-folder
 +++ b/data/system/boot/renku-mac-folder
 @@ -9,6 +9,11 @@
@@ -3303,7 +3307,7 @@ index 4121c7b..8c0c5cf 100755
  # 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
 +#
 +# A folder shared over virtio-9p instead (RENKU_MAC_FOLDER_9P=1, or
-+# RENKU_9P_FOLDER, arm64-patch 0118) is mounted with the virtio_9p file
++# RENKU_9P_FOLDER, arm64-patch 0118) is mounted with the 9p file
 +# system, by its device's tag: "renku_mac[:<name>]" as /Mac, any other tag
 +# as /<tag>.
  
@@ -3325,7 +3329,7 @@ index 4121c7b..8c0c5cf 100755
 +	esac
 +	[ -d "$dir" ] && [ "$(stat -c '%d' "$dir" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && continue
 +	mkdir -p "$dir" || continue
-+	mount -t virtio_9p -p "$tag" "$dir" 2>/tmp/renku-mac-folder.err \
++	mount -t 9p -p "$tag" "$dir" 2>/tmp/renku-mac-folder.err \
 +		|| { echo "renku-mac-folder: $tag: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log; rmdir "$dir" 2>/dev/null; }
 +done
 +# (mounted meanwhile by the run waited for, or over virtio-9p)
