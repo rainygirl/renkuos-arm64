@@ -3,7 +3,8 @@ Subject: [PATCH] Kernel fixes from air/OS: the arm64 timer tick, virtio_net, pac
 
 From air/OS (https://github.com/airos-works/haiku), MIT License,
 Copyright 2026 air/OS; each applied unchanged but the first, whose file
-differs here:
+differs here. (Its 8d1ca6e9b5, packagefs fstat() after a package change,
+is 0036 now: RenkuOS/Source#1675.)
 
 - 3968416c85 "arm64: take each CPU's timer tick without the vector's
   lock": the generic timer is a per-CPU interrupt, installed with no
@@ -17,11 +18,6 @@ differs here:
 - 25d0b572fa "virtio_net: Use the negotiated packet header size on both
   queues" (#257): a VirtIO 1 device's header has num_buffers even without
   mergeable buffers; legacy devices keep the 10-byte header.
-- 8d1ca6e9b5 "packagefs: fstat() of an open file works after a package
-  change replaced it" (#262): a file a package change replaced has no
-  parent; the hooks that lock the parent (0036's packagefs_read() among
-  them) failed with B_NO_INIT, and now read it without a lock, and look
-  again if the node loses its parent while they wait.
 - beae149fff "packagefs: a deactivated package's memory is freed again"
   (#263): every package update or removal (pkgman, R AppMarket) kept the
   old package, its nodes and its open file until the volume was unmounted.
@@ -209,49 +205,6 @@ index 9cd64486..b3bbc660 100644
  			delete iterator;
  			iterator = NULL;
  		}
-diff --git a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
-index b8ab3442..2fced07a 100644
---- a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
-+++ b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
-@@ -41,18 +41,35 @@ static const uint32 kOptimalIOSize = 64 * 1024;
- // #pragma mark - helper functions
- 
- 
-+/*!	Read-locks what protects \a node: the node itself, if it is a directory,
-+	otherwise its parent directory.
-+	A file or symlink that a package change replaced or removed has no parent
-+	anymore, but the VFS may still have it open. Nothing changes such a node
-+	from then on (an UnpackingLeafNode keeps its final package node, a package
-+	link isn't updated anymore), so it is read without a lock, like an
-+	unlinked file on another file system.
-+*/
- static bool
- lock_directory_for_node(Volume* volume, Node* node, DirectoryReadLocker& locker)
- {
- 	if (Directory* directory = dynamic_cast<Directory*>(node)) {
- 		locker.SetTo(directory, false, true);
- 		return locker.IsLocked();
--	} else {
-+	}
-+
-+	while (true) {
- 		BReference<Directory> parentRef = node->GetParent();
- 		if (!parentRef.IsSet())
--			return false;
-+			return true;
-+
- 		locker.SetTo(parentRef.Get(), false, true);
--		return locker.IsLocked() && node->GetParentUnchecked() == locker.Get();
-+		if (!locker.IsLocked())
-+			return false;
-+		if (node->GetParentUnchecked() == locker.Get())
-+			return true;
-+
-+		// The node was removed while we were waiting for the lock.
-+		locker.Unlock();
- 	}
- }
- 
 diff --git a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp b/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
 index 45281692..259d83d7 100644
 --- a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
@@ -270,23 +223,6 @@ index 45281692..259d83d7 100644
  	fPackageDirectories.MakeEmpty();
  }
  
-diff --git a/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp b/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
-index ac0f0279..5cb540ed 100644
---- a/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
-+++ b/src/add-ons/kernel/file_systems/packagefs/volume/Volume.cpp
-@@ -1462,9 +1462,9 @@ Volume::_RemoveNodeAndVNode(Node* node)
- 		parent = node->GetParentUnchecked();
- 
- 	// Remove the node from its parent and the volume. This makes the node
--	// inaccessible via the get_vnode() and lookup() hooks, and (if this
--	// is not a directory) prevents any future accesses, since regular Nodes
--	// do not have a lock of their own.
-+	// inaccessible via the get_vnode() and lookup() hooks. If this is not a
-+	// directory, a vnode the VFS still has reads it without a lock from now
-+	// on (lock_directory_for_node()): its package node is final.
- 	_RemoveNode(node);
- 
- 	const bool isKnownToVFS = node->IsKnownToVFS();
 diff --git a/src/system/kernel/arch/arm64/arch_timer.cpp b/src/system/kernel/arch/arm64/arch_timer.cpp
 index 48f24be9..61685215 100644
 --- a/src/system/kernel/arch/arm64/arch_timer.cpp
