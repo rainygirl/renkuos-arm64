@@ -174,7 +174,7 @@ linux_needs() {
 if [ "$OS" != Darwin ]; then
   [ "$(uname -m)" = aarch64 ] || echo "Note: this is not an arm64 machine ($(uname -m)); RenkuOS arm64 runs emulated, several times slower." >&2
   missing=""
-  for c in qemu-system-aarch64 qemu-img nc perl curl; do
+  for c in qemu-system-aarch64 qemu-img nc perl curl openssl; do
     command -v "$c" >/dev/null || missing="$missing $c"
   done
   [ -z "$missing" ] || die "missing:$missing -- install them: $(linux_needs)"
@@ -223,7 +223,7 @@ fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
 chmod +x run-qemu-renku-arm64.sh
 [ "$OS" != Darwin ] || chmod +x tools/qemu-notch/build.sh
-if [ "$OS" = Darwin ] && [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; then
+if [ "$OS" = Darwin ] && { [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; }; then
   log "Building the notch dylib"
   tools/qemu-notch/build.sh >/dev/null || die "could not build libqemu-notch.dylib"
 fi
