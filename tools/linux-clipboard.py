@@ -30,6 +30,7 @@ if not WAYLAND and not X11:
 
 lock = threading.Lock()
 sock = None
+generation = 0   # connections made so far
 # the digest of what each side last had: not sent back
 last_host = None
 # xclip and wl-copy take the selection a moment after they start: until
@@ -108,16 +109,17 @@ def digest(item):
 
 
 def send(item):
+    """The connection's generation it went out on, or 0."""
     with lock:
-        s = sock
+        s, gen = sock, generation
     if s is None:
-        return False
+        return 0
     kind, data = item
     try:
         s.sendall(b"clip 1\n%s %d\n" % (kind.encode(), len(data)) + data)
-        return True
+        return gen
     except OSError:
-        return False
+        return 0
 
 
 def read_exact(f, n):
@@ -179,7 +181,7 @@ def connect():
 
 
 def connection_loop():
-    global sock
+    global sock, generation
     while alive():
         s = connect()
         if s is None:
@@ -187,6 +189,7 @@ def connection_loop():
             continue
         with lock:
             sock = s
+            generation += 1
         receive(s)
         with lock:
             sock = None
@@ -198,13 +201,26 @@ threading.Thread(target=connection_loop, daemon=True).start()
 # what the host has now is not sent when RenkuOS starts: only what changes
 last_host = digest(host_get())
 pending = None
+# What the host copied last and on which connection it went: QEMU takes a
+# connection before RenkuOS listens, and what was sent on one that then
+# closed never got there -- it goes again on the next, while the host
+# still has it
+last_sent, sent_gen = None, 0
 while alive():
     time.sleep(1)
     if time.time() < quiet_until:
         continue
     item = host_get()
-    if item is not None and digest(item) != last_host and len(item[1]) <= CLIP_MAX:
+    d = digest(item)
+    if item is not None and d != last_host and len(item[1]) <= CLIP_MAX:
         pending = item
-    if pending is not None and send(pending):
-        last_host = digest(pending)
-        pending = None
+    with lock:
+        gen = generation
+    if pending is None and item is not None and d == last_sent and gen != sent_gen:
+        pending = item
+    if pending is not None:
+        went = send(pending)
+        if went:
+            last_host = last_sent = digest(pending)
+            sent_gen = went
+            pending = None

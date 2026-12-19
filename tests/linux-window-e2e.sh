@@ -228,6 +228,7 @@ rm -f "$OVERLAY" "$OVERLAY.clean"
 start_guest || exit 1
 qemu_pid="$(pgrep -f "qemu-system-aarch64.*$RENKU_QMP" | head -1 || true)"
 cmdline="$(tr '\0' ' ' < "/proc/$qemu_pid/cmdline" 2>/dev/null || true)"
+# (GitHub's arm64 runners have no /dev/kvm: TCG there)
 if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ "${RENKU_TCG:-0}" != 1 ]; then
 	grep -q -- '-accel kvm' <<<"$cmdline" && grep -q 'gic-version=host' <<<"$cmdline" \
 		&& pass "KVM, the host's GIC ($(grep -o 'gic-version=[a-z0-9]*' <<<"$cmdline"), -cpu host)" \
@@ -240,7 +241,8 @@ grep -q -- '-display gtk,window-close=off,zoom-to-fit=on,grab-on-hover=off,full-
 	|| fail "not the GTK window the launcher should ask for: $(grep -o -- '-display [^ ]*' <<<"$cmdline")"
 grep -q "^screen:   $SCREEN\$" "$LOG" && pass "the guest's screen is the X screen's size ($SCREEN, from xrandr)" \
 	|| fail "the launcher did not take the X screen's size $SCREEN: $(grep '^screen:' "$LOG")"
-grep -q '^clipboard: shared with this desktop (xclip)' "$LOG" && pass "the clipboard's host end runs (xclip)" \
+# (said once the boot watchdog is done with the boot)
+wait_for 120 grep -q '^clipboard: shared with this desktop (xclip)' "$LOG" && pass "the clipboard's host end runs (xclip)" \
 	|| fail "no clipboard host end: $(grep -i clipboard "$LOG" | tr '\n' ' ')"
 
 wait_for 300 put_key || { fail "the share does not take this run's key"; exit 1; }
