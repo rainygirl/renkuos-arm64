@@ -417,8 +417,9 @@ jobs:
           if-no-files-found: ignore
 
   # OpenGL through virgl (docs/virgl-plan.md): the ISO booted on a Mac with
-  # the QEMU a QEMU with virgl run built, RENKU_GPU=virgl; window-e2e's virgl
-  # part alone (E2E_VIRGL_ONLY), virgl_probe included.
+  # the QEMU a QEMU with virgl run built, RENKU_GPU=virgl, which the launcher
+  # fetches and checks as from a release (tools/qemu-virgl/fetch.sh);
+  # window-e2e's virgl part alone (E2E_VIRGL_ONLY), virgl_probe included.
   virgl-e2e:
     needs: [build, mesa-virgl]
     if: always() && inputs.virgl_qemu_run != '' && (needs.build.result == 'success' || inputs.iso_run != '')
@@ -439,11 +440,32 @@ jobs:
       - name: The QEMU of run ${{ inputs.virgl_qemu_run }}
         env:
           GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ inputs.virgl_qemu_run }}" -R "${{ github.repository }}" -n qemu-virgl-macos-arm64 -D qv-dl
+      # as a release publishes it, and the launcher fetches and checks it:
+      # the bundle's libraries and licenses, a tampered one or a bad
+      # signature refused, the fallback to 2D (tests/virgl-fetch.sh)
+      - name: Fetching it as from a release
+        run: tests/virgl-fetch.sh qv-dl/qemu-virgl-macos-arm64.tar.gz
+      # ... and the test below boots with no RENKU_QEMU_DIR: the launcher
+      # fetches it itself, from a "release" on this runner's disk signed
+      # with a key of this job's own (RENKU_RELEASE_TEST_PUBKEY, taken only
+      # from a file:// release)
+      - name: A release of it, on the disk
         run: |
-          gh run download "${{ inputs.virgl_qemu_run }}" -R "${{ github.repository }}" -n qemu-virgl-macos-arm64 -D qv-dl
-          tar -C "$RUNNER_TEMP" -xzf qv-dl/qemu-virgl-macos-arm64.tar.gz
-          echo "RENKU_QEMU_DIR=$RUNNER_TEMP/qemu-virgl" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/qemu-virgl/bin" >> "$GITHUB_PATH"
+          rel="$RUNNER_TEMP/virgl-release" tag=2099.01.01.1
+          mkdir -p "$rel/$tag" "$RUNNER_TEMP/virgl-key"
+          cp qv-dl/qemu-virgl-macos-arm64.tar.gz "$rel/$tag/"
+          ( umask 077; openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/virgl-key/key.pem" )
+          openssl ec -in "$RUNNER_TEMP/virgl-key/key.pem" -pubout -out "$RUNNER_TEMP/virgl-key/pub.pem"
+          (cd "$rel/$tag" && shasum -a 256 qemu-virgl-macos-arm64.tar.gz > SHA256SUMS)
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/virgl-key/key.pem" -out "$rel/$tag/SHA256SUMS.sig" "$rel/$tag/SHA256SUMS"
+          rm -f "$RUNNER_TEMP/virgl-key/key.pem"
+          {
+            echo "RENKU_RELEASE_DOWNLOAD=file://$rel"
+            echo "RENKU_RELEASE_TEST_PUBKEY=$RUNNER_TEMP/virgl-key/pub.pem"
+            echo "RENKU_VIRGL_RELEASE=$tag"
+            echo "RENKU_VIRGL_CACHE=$RUNNER_TEMP/virgl-cache"
+          } >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         if: needs.mesa-virgl.result == 'success'
         with:

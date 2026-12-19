@@ -129,9 +129,17 @@
 #   3D commands virglrenderer replays on the Mac's GPU (ANGLE over Metal);
 #   QEMU's window shows the first one, the usual 2D virtio-gpu-pci, with
 #   -display cocoa,gl=es (RENKU_GPU_GL=core: OpenGL.framework instead). Homebrew's QEMU cannot: it takes a QEMU built
-#   by tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR (default
-#   ./qemu-virgl), whose bin/ goes first on PATH for the whole run and
-#   whose firmware is used. A guest without virgl support uses the same
+#   by tools/qemu-virgl/build.sh, unpacked at RENKU_QEMU_DIR, whose bin/
+#   goes first on PATH for the whole run and whose firmware is used.
+#   Without RENKU_QEMU_DIR, the one a release publishes
+#   (qemu-virgl-macos-arm64.tar.gz) is fetched into ./qemu-virgl
+#   (RENKU_VIRGL_CACHE moves it) by tools/qemu-virgl/fetch.sh -- that of
+#   the live image's release (renku-arm64-live.tag; RENKU_VIRGL_RELEASE
+#   names another), else the latest -- and taken only as the release's
+#   signed SHA256SUMS gives it; again only when the release's changes. A
+#   ./qemu-virgl of one's own (build.sh's, unpacked) is used as it is.
+#   Where none can be had (offline with none here, an older release, a Mac
+#   before macOS 15) the run goes on in 2D. A guest without virgl support uses the same
 #   device in 2D. Without that QEMU, with --headless (no OpenGL display
 #   without a window on a Mac) or on Linux without a render node for
 #   egl-headless, the run goes on in 2D and says so. A virgl session is
@@ -497,6 +505,22 @@ GPU_GL="${RENKU_GPU_GL:-es}"
 case "$GPU_MODE" in 2d|virgl) ;; *) echo "RENKU_GPU is 2d or virgl, not $GPU_MODE" >&2; exit 1 ;; esac
 case "$GPU_GL" in es|core) ;; *) echo "RENKU_GPU_GL is es or core, not $GPU_GL" >&2; exit 1 ;; esac
 QEMU_DIR="${RENKU_QEMU_DIR:-}"
+# (the release's own, fetched and checked by tools/qemu-virgl/fetch.sh into
+# RENKU_VIRGL_CACHE, default here -- a ./qemu-virgl of one's own is kept as
+# it is -- not for what starts no QEMU)
+if [ -z "$QEMU_DIR" ] && [ "$GPU_MODE" = virgl ] && [ "$OS" = Darwin ] && [ "$HEADLESS" = 0 ] \
+   && [ "$STATUS$REPORT$CLEAN$MAC_APPS" = 0000 ] && [ -f "$DIR/tools/qemu-virgl/fetch.sh" ]; then
+	VIRGL_TAG="${RENKU_VIRGL_RELEASE:-$(cat "$DIR/renku-arm64-live.tag" 2>/dev/null || true)}"
+	[ -n "$VIRGL_TAG" ] || VIRGL_TAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/rainygirl/renkuos-arm64/releases/latest" 2>/dev/null \
+		| perl -MJSON::PP -0777 -ne 'my $r = eval { JSON::PP->new->decode($_) }; print $r->{tag_name} if $r && $r->{tag_name}' || true)"
+	if [ -n "$VIRGL_TAG" ] && QEMU_DIR="$(bash "$DIR/tools/qemu-virgl/fetch.sh" "$VIRGL_TAG" "${RENKU_VIRGL_CACHE:-$DIR}")"; then
+		echo "gpu:      QEMU with virgl: $QEMU_DIR ($(cut -d' ' -f1 "$QEMU_DIR/.release" 2>/dev/null || echo 'its own'))"
+	else
+		echo "gpu:      no QEMU with virgl for this Mac${VIRGL_TAG:+ in RenkuOS $VIRGL_TAG} -- the QEMU on PATH, in 2D" >&2
+		QEMU_DIR=""
+		GPU_MODE=2d
+	fi
+fi
 [ -z "$QEMU_DIR" ] && [ "$GPU_MODE" = virgl ] && QEMU_DIR="$DIR/qemu-virgl"
 if [ -n "$QEMU_DIR" ] && [ ! -x "$QEMU_DIR/bin/qemu-system-aarch64" ]; then
 	echo "gpu:      no QEMU at $QEMU_DIR (tools/qemu-virgl/build.sh makes one) -- the QEMU on PATH, in 2D" >&2

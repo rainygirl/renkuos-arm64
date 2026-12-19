@@ -16,6 +16,9 @@
 #               rewritten to @rpath
 #   share/qemu/ firmware and keymaps
 #   SOURCES     every source and patch it was built from
+#   LICENSES/   the license of each part: QEMU, virglrenderer, libepoxy,
+#               ANGLE and the third_party code it builds in, each Homebrew
+#               library's
 #
 # The work is Akihiko Odaki's (https://github.com/akihikodaki/v): QEMU with
 # "Support Virgil 3D renderer on macOS", and his virglrenderer, libepoxy and
@@ -75,7 +78,8 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$ANGLE_PREFIX/lib/pkgconfig:$BREW/
 
 stage_angle() {
 	log "ANGLE $ANGLE_REV"
-	if [ -f "$ANGLE_PREFIX/.rev" ] && [ "$(cat "$ANGLE_PREFIX/.rev")" = "$ANGLE_REV" ]; then
+	if [ -f "$ANGLE_PREFIX/.rev" ] && [ "$(cat "$ANGLE_PREFIX/.rev")" = "$ANGLE_REV" ] \
+	   && [ -f "$ANGLE_PREFIX/share/licenses/angle/LICENSE" ]; then
 		echo "already built"
 		return 0
 	fi
@@ -98,6 +102,36 @@ stage_angle() {
 			"install_prefix=\"$ANGLE_PREFIX\"")
 		gn gen out/rel --args="${args[*]}"
 		ninja -C out/rel install_angle
+		# the licenses of what went into libEGL/libGLESv2: ANGLE's own and
+		# those of the third_party directories their targets come from
+		# (gn's own list; all of third_party's when it cannot say)
+		local lic="$ANGLE_PREFIX/share/licenses/angle" d f
+		rm -rf "$lic"
+		mkdir -p "$lic"
+		cp LICENSE "$lic/LICENSE"
+		{ gn desc out/rel //:libGLESv2 deps --all; gn desc out/rel //:libEGL deps --all; } 2>/dev/null \
+			| sed -n 's|^[[:space:]]*//\(\(src/\)\{0,1\}third_party/[^:]*\):.*|\1|p' | sort -u > "$WORK/angle-third-party.txt" || true
+		[ -s "$WORK/angle-third-party.txt" ] \
+			|| find third_party -mindepth 1 -maxdepth 1 -type d > "$WORK/angle-third-party.txt"
+		while read -r d; do
+			# the license next to the target, or the nearest one above it
+			while [ "$d" != third_party ] && [ "$d" != . ]; do
+				f="$(find "$d" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) 2>/dev/null | sort | head -3 || true)"
+				if [ -n "$f" ]; then
+					mkdir -p "$lic/$d"
+					while read -r f; do cp "$f" "$lic/$d/"; done <<< "$f"
+					break
+				fi
+				d="$(dirname "$d")"
+			done
+		done < "$WORK/angle-third-party.txt"
+		# code of others kept inside ANGLE's own sources (src/common/third_party/
+		# xxhash and the like: files of its targets, not targets of their own)
+		find src -path '*/third_party/*' -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) | while read -r f; do
+			mkdir -p "$lic/$(dirname "$f")"
+			cp "$f" "$lic/$f"
+		done
+		echo "ANGLE licenses: $(find "$lic" -type f | wc -l) files"
 	)
 	# for libepoxy's headers check and QEMU's has_header: pkg-config files.
 	# EGL_NO_PLATFORM_SPECIFIC_TYPES: eglplatform.h's __APPLE__ case makes
@@ -186,6 +220,8 @@ bundle_deps() {
 				name="$(basename "$dep")"
 				if [ ! -f "$root/lib/$name" ]; then
 					cp -L "$dep" "$root/lib/$name"
+					# where it came from (its licence, SOURCES)
+					echo "$dep" >> "$root/.deps"
 					chmod u+w "$root/lib/$name"
 					changed=1
 				fi
@@ -205,6 +241,63 @@ bundle_deps() {
 	done
 }
 
+# The Homebrew formula a library came from: "name version (source URL)"
+brew_formula() {
+	local real keg formula version url
+	real="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
+	real="$(readlink -f "$real" 2>/dev/null || echo "$real")"
+	case "$real" in
+		*/Cellar/*) ;;
+		*) echo "(not from Homebrew: $1)"; return ;;
+	esac
+	keg="${real%%/lib/*}"
+	formula="$(basename "$(dirname "$keg")")"
+	version="$(basename "$keg")"
+	url="$(brew info --json=v2 "$formula" 2>/dev/null \
+		| python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["urls"]["stable"]["url"])' 2>/dev/null || true)"
+	echo "$formula $version${url:+ ($url)}"
+}
+
+# LICENSES/: QEMU's, virglrenderer's, libepoxy's, ANGLE's (and its third
+# parties'), and each Homebrew library's, from its keg
+bundle_licenses() {
+	local b="$1" L="$1/LICENSES" dep real keg formula f
+	rm -rf "$L"
+	mkdir -p "$L/qemu" "$L/virglrenderer" "$L/libepoxy" "$L/homebrew"
+	for f in COPYING COPYING.LIB LICENSE; do cp "$SRC/qemu/$f" "$L/qemu/"; done
+	cp "$SRC/virglrenderer/COPYING" "$L/virglrenderer/"
+	cp "$SRC/libepoxy/COPYING" "$L/libepoxy/"
+	cp -R "$ANGLE_PREFIX/share/licenses/angle" "$L/angle"
+	sort -u "$b/.deps" 2>/dev/null | while read -r dep; do
+		real="$(readlink -f "$dep" 2>/dev/null || echo "$dep")"
+		case "$real" in */Cellar/*) ;; *) continue ;; esac
+		keg="${real%%/lib/*}"
+		formula="$(basename "$(dirname "$keg")")"
+		[ -d "$L/homebrew/$formula" ] && continue
+		mkdir -p "$L/homebrew/$formula"
+		find "$keg" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'AUTHORS*' \) \
+			-exec cp {} "$L/homebrew/$formula/" \;
+		# (a keg without one at its top: the formula's license, by name)
+		if [ -z "$(ls -A "$L/homebrew/$formula")" ]; then
+			find "$keg/share" -maxdepth 3 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) 2>/dev/null | head -5 \
+				| while read -r f; do cp "$f" "$L/homebrew/$formula/"; done
+		fi
+		if [ -z "$(ls -A "$L/homebrew/$formula")" ]; then
+			brew info --json=v2 "$formula" 2>/dev/null \
+				| python3 -c 'import json,sys; print("License: " + str(json.load(sys.stdin)["formulae"][0]["license"]))' \
+				> "$L/homebrew/$formula/LICENSE-NAME" || true
+			# (the LGPL 2.1's text: QEMU ships it)
+			grep -q 'LGPL-2.1' "$L/homebrew/$formula/LICENSE-NAME" 2>/dev/null \
+				&& cp "$SRC/qemu/COPYING.LIB" "$L/homebrew/$formula/COPYING.LIB"
+		fi
+	done
+	echo "LICENSES: $(find "$L" -type f | wc -l | tr -d ' ') files"
+	# every part has one
+	for f in qemu virglrenderer libepoxy angle; do
+		[ -n "$(ls -A "$L/$f")" ] || { echo "no license for $f" >&2; exit 1; }
+	done
+}
+
 stage_bundle() {
 	log "bundle"
 	local b="$WORK/bundle/qemu-virgl"
@@ -214,7 +307,8 @@ stage_bundle() {
 	cp -R "$PREFIX/share/qemu" "$b/share/"
 	# (what QEMU's firmware lookup and the launcher need; the rest is other
 	# machines' firmware)
-	find "$b/share/qemu" -maxdepth 1 -type f \( -name 'edk2-*' -a ! -name 'edk2-aarch64-*' -a ! -name 'edk2-arm-*' \) -delete
+	# (edk2-arm-*, 32-bit Arm's, is 128 MB the launcher never uses)
+	find "$b/share/qemu" -maxdepth 1 -type f \( -name 'edk2-*' -a ! -name 'edk2-aarch64-*' \) -delete
 	cp -L "$ANGLE_PREFIX"/lib/libEGL.dylib "$ANGLE_PREFIX"/lib/libGLESv2.dylib "$b/lib/"
 	cp -L "$PREFIX"/lib/libepoxy.0.dylib "$PREFIX"/lib/libvirglrenderer.1.dylib "$b/lib/"
 	chmod -R u+w "$b"
@@ -233,10 +327,17 @@ stage_bundle() {
 		echo "libepoxy       $EPOXY_URL $EPOXY_REV (MIT), dlopen names made @rpath/"
 		echo "ANGLE          $ANGLE_URL $ANGLE_REV (BSD-3-Clause)"
 		echo
-		echo "Other libraries, from Homebrew:"
-		for f in "$b"/lib/*.dylib; do echo "  $(basename "$f")"; done
+		echo "Other libraries, from Homebrew (their licenses in LICENSES/):"
+		sort -u "$b/.deps" 2>/dev/null | while read -r dep; do
+			echo "  $(basename "$dep")  $(brew_formula "$dep")"
+		done
+		echo
+		echo "The source of each is at the URL given (for Homebrew's, its"
+		echo "formula's: https://formulae.brew.sh). Licenses: LICENSES/."
 	} > "$b/SOURCES"
 	cp "$HERE"/patches/*.patch "$b/" 2>/dev/null || true
+	bundle_licenses "$b"
+	rm -f "$b/.deps"
 	# does it start, and find its libraries without Homebrew's paths?
 	"$b/bin/qemu-system-aarch64" --version
 	"$b/bin/qemu-system-aarch64" -device help | grep virtio-gpu-gl

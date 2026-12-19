@@ -14,6 +14,14 @@
 # side by side (.github/workflows/soak.yml; a beta that fails stays one).
 # Promote it without waiting with promote=<tag> (the soak still runs).
 #
+# The QEMU with virgl (tools/qemu-virgl/build.sh, the QEMU with virgl
+# workflow) goes with each release too, qemu-virgl-macos-arm64.tar.gz,
+# signed in the same SHA256SUMS: what the launcher fetches for RENKU_GPU=virgl
+# (tools/qemu-virgl/fetch.sh). Taken from the newest QEMU with virgl run on
+# main that passed (or virgl_qemu_run), else carried over from the release
+# before (checked against its signed list); with neither, a release has none
+# and virgl stays 2D. Never without its LICENSES/.
+#
 # Tags are the date (UTC) and a number: 2026.12.15.6.
 name: Release
 
@@ -30,6 +38,10 @@ on:
         default: beta
       promote:
         description: "Only make this beta release (its tag) stable"
+        required: false
+        default: ""
+      virgl_qemu_run:
+        description: "The QEMU with virgl of this QEMU with virgl run (its id; empty: the newest on main that passed, else the release before's)"
         required: false
         default: ""
   schedule:
@@ -91,6 +103,56 @@ jobs:
             echo "previous=$previous"
           } >> "$GITHUB_OUTPUT"
           echo "release $today.$n ($CHANNEL) from run $RUN, $sha; the one before: $previous"
+      - name: The QEMU with virgl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.virgl_qemu_run }}
+          PREVIOUS: ${{ steps.build.outputs.previous }}
+        run: |
+          asset=qemu-virgl-macos-arm64.tar.gz
+          mkdir -p out qv-dl
+          if [ -z "$RUN" ]; then
+            RUN="$(gh run list -R "$REPO" --workflow qemu-virgl.yml --branch main --status success --limit 1 \
+              --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          from=""
+          if [ -n "$RUN" ]; then
+            # its build passed, and its artifact is still kept
+            if gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=20" --jq '.jobs[] | "\(.name) \(.conclusion)"' | grep -qx 'build success' \
+               && gh run download "$RUN" -R "$REPO" -n qemu-virgl-macos-arm64 -D qv-dl; then
+              mv "qv-dl/$asset" "out/$asset"
+              from="QEMU with virgl run $RUN"
+            else
+              echo "::warning::QEMU with virgl run $RUN: no bundle (its build did not pass, or its artifact has expired)"
+            fi
+          fi
+          if [ -z "$from" ] && [ -n "$PREVIOUS" ] \
+             && curl -fsSL --retry 3 -o "out/$asset" "https://github.com/$REPO/releases/download/$PREVIOUS/$asset" \
+             && [ -s "out/$asset" ]; then
+            # (only as the release before signed it)
+            want="$(bash tools/release-sums.sh "$PREVIOUS" "$asset" || true)"
+            if [ -n "$want" ] && [ "$want" = "$(sha256sum "out/$asset" | cut -d' ' -f1)" ]; then
+              from="the release before, $PREVIOUS"
+            else
+              echo "::warning::$PREVIOUS's $asset is not as its signed SHA256SUMS gives it: not carried over"
+              rm -f "out/$asset"
+            fi
+          fi
+          if [ -z "$from" ]; then
+            rm -f "out/$asset"
+            echo "::warning::no QEMU with virgl for this release: RENKU_GPU=virgl stays 2D with it"
+            exit 0
+          fi
+          # what it must hold: QEMU, and every part's license
+          tar -tzf "out/$asset" > qv-list.txt
+          grep -qx 'qemu-virgl/bin/qemu-system-aarch64' qv-list.txt || { echo "::error::$asset ($from) has no qemu-system-aarch64"; exit 1; }
+          for part in qemu virglrenderer libepoxy angle homebrew; do
+            grep -q "^qemu-virgl/LICENSES/$part/." qv-list.txt \
+              || { echo "::error::$asset ($from) has no license for $part: not published"; exit 1; }
+          done
+          tar -xzOf "out/$asset" qemu-virgl/SOURCES | head -12
+          echo "$from" > qv-from.txt
+          echo "QEMU with virgl: from $from" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,13 +171,13 @@ jobs:
           sudo apt-get install -y -q qemu-utils >/dev/null
           python3 tools/utm-bundle.py out/renku-arm64-live-current.iso out/RenkuOS-UTM.zip
           # what this release is, from what (tools/release-manifest.py)
+          files="renku-arm64-live-current.iso renku-arm64-current.iso renku-arm64-live-current.iso.gz
+            renku-arm64-live-current.iso.blocks RenkuOS-UTM.zip"
+          # (the QEMU with virgl, when the step before found one)
+          [ -f out/qemu-virgl-macos-arm64.tar.gz ] && files="$files qemu-virgl-macos-arm64.tar.gz"
           python3 tools/release-manifest.py "${{ steps.build.outputs.tag }}" "${{ inputs.channel }}" \
-            "${{ steps.build.outputs.run }}" "${{ steps.build.outputs.sha }}" out \
-            renku-arm64-live-current.iso renku-arm64-current.iso renku-arm64-live-current.iso.gz \
-            renku-arm64-live-current.iso.blocks RenkuOS-UTM.zip > out/manifest.json
-          (cd out && sha256sum renku-arm64-live-current.iso renku-arm64-current.iso \
-            renku-arm64-live-current.iso.gz renku-arm64-live-current.iso.blocks \
-            RenkuOS-UTM.zip manifest.json) > sums.txt
+            "${{ steps.build.outputs.run }}" "${{ steps.build.outputs.sha }}" out $files > out/manifest.json
+          (cd out && sha256sum $files manifest.json) > sums.txt
           cat sums.txt
           # signed: what the launcher and qemu-renkuos.sh go by
           # (tools/release-sums.sh); no release without it
@@ -141,6 +203,9 @@ jobs:
             echo "- \`renku-arm64-current.iso\` -- the USB install medium."
             echo "- \`RenkuOS-UTM.zip\` -- the live medium as a [UTM](https://mac.getutm.app) virtual machine: unzip, open. The clipboard and a shared directory (as /Mac) work in it too."
             echo "- \`manifest.json\` -- this build: its commit, RenkuOS/Source's, the patches, every file's size and SHA-256."
+            if [ -f out/qemu-virgl-macos-arm64.tar.gz ]; then
+              echo "- \`qemu-virgl-macos-arm64.tar.gz\` -- a QEMU for Apple silicon Macs (macOS 15+) with virgl: RenkuOS's OpenGL on the Mac's GPU, through ANGLE over Metal. \`qemu-renkuos.sh --gpu virgl\` fetches and checks it by itself. QEMU (GPL-2.0), virglrenderer and libepoxy (MIT), ANGLE (BSD-3-Clause) and the libraries they use; their licenses in \`LICENSES/\`, the source of each in \`SOURCES\` (from $(cat qv-from.txt))."
+            fi
             echo
             if [ "$CHANNEL" = beta ]; then
               echo "**Beta.** Taken by \`qemu-renkuos.sh --channel beta\` (or \`renkuos --channel beta\`); everyone else gets it once it has been out for $SOAK_DAYS days with no newer beta."
@@ -174,7 +239,8 @@ jobs:
           gh release create "$TAG" -R "$REPO" --target "$SHA" --title "$TITLE" --notes-file notes.md "$kind" \
             out/renku-arm64-live-current.iso out/renku-arm64-current.iso \
             out/renku-arm64-live-current.iso.gz out/renku-arm64-live-current.iso.blocks \
-            out/RenkuOS-UTM.zip out/manifest.json out/SHA256SUMS out/SHA256SUMS.sig
+            out/RenkuOS-UTM.zip out/manifest.json out/SHA256SUMS out/SHA256SUMS.sig \
+            $(ls out/qemu-virgl-macos-arm64.tar.gz 2>/dev/null)
       - name: An update from the release before, through the published files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -188,6 +254,16 @@ jobs:
             gh release delete "$TAG" -R "$REPO" --yes --cleanup-tag
             exit 1
           }
+          # the QEMU with virgl, as fetch.sh takes it
+          if [ -f out/qemu-virgl-macos-arm64.tar.gz ]; then
+            curl -fsSL --retry 3 -o qv.tar.gz "https://github.com/$REPO/releases/download/$TAG/qemu-virgl-macos-arm64.tar.gz"
+            want="$(bash tools/release-sums.sh "$TAG" qemu-virgl-macos-arm64.tar.gz)" \
+              && [ "$want" = "$(sha256sum qv.tar.gz | cut -d' ' -f1)" ] || {
+              echo "the published QEMU with virgl of $TAG is not as its signed SHA256SUMS gives it: taking the release down"
+              gh release delete "$TAG" -R "$REPO" --yes --cleanup-tag
+              exit 1
+            }
+          fi
           [ -n "$PREVIOUS" ] || { echo "no release before this one"; exit 0; }
           base="https://github.com/$REPO/releases/download"
           curl -fsSL --retry 3 -o old.iso.gz "$base/$PREVIOUS/renku-arm64-live-current.iso.gz" \

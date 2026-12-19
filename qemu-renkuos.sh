@@ -33,6 +33,17 @@
 #   --fetch-only            the image (a new release, or the rollback) and
 #                           the launcher made ready, without starting RenkuOS
 #
+#   --gpu virgl|2d          OpenGL on the Mac's GPU (virgl) or in software
+#                           (2d, the default), for this Mac from now on
+#                           (renku-arm64-live.gpu; RENKU_GPU overrides it).
+#                           virgl takes a QEMU of this project's own, which
+#                           the release publishes: fetched once into
+#                           qemu-virgl/ here, checked against the release's
+#                           signed SHA256SUMS (tools/qemu-virgl/fetch.sh),
+#                           and again only when a release changes it. Needs
+#                           macOS 15 and QEMU's window (not --headless);
+#                           where it cannot be had, RenkuOS starts in 2D.
+#
 #   --mac-apps              shortcuts on the Mac to RenkuOS's applications, in
 #                           ~/Applications/RenkuOS (Spotlight, Launchpad); each
 #                           runs this script with --seamless --open=<signature>
@@ -59,6 +70,7 @@ TAG_FILE="$DATA/renku-arm64-live.tag"
 CHANNEL_FILE="$DATA/renku-arm64-live.channel"
 SKIP_FILE="$DATA/renku-arm64-live.skip"    # a release rolled back from
 PREV_FILE="$DATA/renku-arm64-live.prev"    # the release the current one replaced
+GPU_FILE="$DATA/renku-arm64-live.gpu"      # virgl or 2d (--gpu)
 LOG="$DATA/qemu.log"
 
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -80,6 +92,13 @@ while [ "$#" -gt 0 ]; do
       case "${2:-}" in [0-9]*) ROLLBACK="$2"; shift ;; esac
       shift ;;
     --fetch-only) FETCH_ONLY=1; shift ;;
+    --gpu|--gpu=*)
+      if [ "$1" = --gpu ]; then g="${2:-}"; shift; else g="${1#--gpu=}"; fi
+      case "$g" in virgl|2d) ;; *) die "--gpu takes virgl or 2d" ;; esac
+      mkdir -p "$DATA"
+      echo "$g" > "$GPU_FILE"
+      echo "RenkuOS's OpenGL on this Mac: $([ "$g" = virgl ] && echo "the Mac's GPU (virgl)" || echo "software (2d)")"
+      shift ;;
     *) ARGS+=("$1"); shift ;;
   esac
 done
@@ -221,6 +240,8 @@ fetch tools/camera-test.pl
 fetch tools/iso-delta.pl
 fetch tools/mac-apps.pl
 fetch tools/release-sums.sh
+mkdir -p tools/qemu-virgl
+fetch tools/qemu-virgl/fetch.sh
 chmod +x run-qemu-renku-arm64.sh
 [ "$OS" != Darwin ] || chmod +x tools/qemu-notch/build.sh
 if [ "$OS" = Darwin ] && { [ ! -f tools/qemu-notch/libqemu-notch.dylib ] || [ ! -x tools/qemu-notch/mic-status ] || [ ! -x tools/qemu-notch/camera ]; }; then
@@ -358,6 +379,22 @@ else
       [ -s "$ISO" ] || die "could not download the RenkuOS live image (rerun to try again)"
       echo "Download failed; booting the cached image."
     fi
+  fi
+fi
+
+# ---------------------------------------------------------------- GPU
+# virgl: the release's QEMU with virgl, fetched (and checked) here, in the
+# foreground; the launcher is told which, or to go on in 2D
+GPU="${RENKU_GPU:-$(cat "$GPU_FILE" 2>/dev/null || true)}"
+case "$GPU" in virgl) ;; *) GPU=2d ;; esac
+export RENKU_GPU="$GPU"
+if [ "$GPU" = virgl ] && [ -z "${RENKU_QEMU_DIR:-}" ] && ! printf '%s\n' "$@" | grep -qx -- --headless; then
+  log "The QEMU with virgl (OpenGL on the Mac's GPU)"
+  if q=$(bash tools/qemu-virgl/fetch.sh "$(cat "$TAG_FILE" 2>/dev/null || echo none)" "$DATA"); then
+    export RENKU_QEMU_DIR="$q"
+  else
+    echo "No QEMU with virgl for this Mac; RenkuOS's OpenGL draws in software this time (--gpu 2d stops trying)."
+    export RENKU_GPU=2d
   fi
 fi
 

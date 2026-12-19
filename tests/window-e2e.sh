@@ -308,6 +308,13 @@ if [ "${RENKU_GPU:-2d}" = virgl ]; then
 	else
 		fail "virgl: not in QEMU's arguments: $(grep -h '^gpu:' "$E2E_DIR"/launcher-*.log | tr '\n' ' ')"
 	fi
+	# no RENKU_QEMU_DIR: the release's, which the launcher fetched and
+	# checked itself (tools/qemu-virgl/fetch.sh)
+	if [ -z "${RENKU_QEMU_DIR:-}" ]; then
+		fetched="$(grep -h '^gpu:      QEMU with virgl: ' "$E2E_DIR"/launcher-*.log | head -1)"
+		[ -n "$fetched" ] && pass "virgl: the launcher's own QEMU with virgl, as the release signs it (${fetched#gpu:      QEMU with virgl: })" \
+			|| fail "virgl: the launcher took no QEMU with virgl of a release: $(grep -h -E '^(gpu|qemu-virgl):' "$E2E_DIR"/launcher-*.log | tr '\n' ' ')"
+	fi
 	# (the desktop's first frames are the bare background: a while to draw)
 	for _ in $(seq 1 30); do
 		qmp screendump "$E2E_DIR/virgl-screen.ppm" || true
