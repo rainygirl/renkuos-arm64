@@ -43,12 +43,14 @@ This adds both halves, written for this port:
   the tag, or what follows its first colon ("renku_mac:Projects").
   Shared (B_FS_IS_SHARED), like renku_macfs's /Mac.
 
-- device manager: a PCI node is probed on demand only for the paths its
-  class matches, and virtio-9p-pci has no class of its own (0x0002):
-  /dev/misc probes it too, by its IDs (1af4:1049, 1af4:1009), the way
-  0083 has /dev/misc probe a virtio-serial device. At boot, when the
-  virtio node is made, drivers/misc is not there yet (the system package
-  is not mounted), so without it the device never got its driver.
+- device manager: virtio-9p-pci has no PCI class of its own (0x0002), and
+  a class 0 device is registered at boot, as the balloon is (its driver
+  is in the virtio bus manager). For 9P that made its virtio node then,
+  before drivers/misc was there (the system package not mounted yet),
+  and nothing probed that node again: no driver, ever (KDL dm_tree,
+  Build ISO run 50451955375). Now it is left for /dev/misc to probe, by
+  its IDs (1af4:1049, 1af4:1009), as 0083 has /dev/misc probe a
+  virtio-serial device.
 
 - renku-mac-folder mounts every virtio-9p device first, by tag:
   "renku_mac[:<name>]" as /Mac (then renku_macfs is not tried), any other
@@ -3246,10 +3248,28 @@ index 00000000..a6224173
 +	NULL,
 +};
 diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
-index 87d9893e..65c779b3 100644
+index 87d9893e..c6c9393f 100644
 --- a/src/system/kernel/device_manager/device_manager.cpp
 +++ b/src/system/kernel/device_manager/device_manager.cpp
-@@ -2067,6 +2067,18 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+@@ -1886,6 +1886,17 @@ device_node::_AlwaysRegisterDynamic()
+ 	get_attr_uint16(this, B_DEVICE_TYPE, &type, false);
+ 	get_attr_uint16(this, B_DEVICE_SUB_TYPE, &subType, false);
+ 
++	// A VirtIO 9P device has no class of its own (0x0002), but its driver is
++	// in drivers/misc, not there yet at boot: like a VirtIO serial device, it
++	// is probed for /dev/misc (see Probe()). Registered at boot instead, its
++	// VirtIO node would be made then, and find no driver for good.
++	uint16 vendor = 0;
++	uint16 device = 0;
++	if (get_attr_uint16(this, B_DEVICE_VENDOR_ID, &vendor, false) == B_OK
++		&& get_attr_uint16(this, B_DEVICE_ID, &device, false) == B_OK
++		&& vendor == 0x1af4 && (device == 0x1009 || device == 0x1049))
++		return false;
++
+ 	switch (type) {
+ 		case PCI_serial_bus:
+ 		case PCI_bridge:
+@@ -2067,6 +2078,18 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
  				// a VirtIO serial device: its ports are /dev/misc/virtio_ports
  				matches = type == PCI_simple_communications
  					&& subType == PCI_simple_communications_other;
