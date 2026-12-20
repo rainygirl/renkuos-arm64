@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0119
+### 오디오 너머: 0005-0120
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -176,6 +176,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0117-balloon-report-free-pages-only` | 모든 부팅의 시리얼 로그에(CI와 맥 모두) 부팅 10초쯤과 그 뒤 64 MiB가 풀릴 때마다 `vm_page_allocate_page_run(): Failed to allocate run of length 512 (976896 1048576) in second iteration (align: 2097152 boundary: 0)!`가 찍혔습니다(Build ISO 50417354016: 부팅당 2~24번). 0061의 free page reporting입니다. 한 번의 패스가 빈 메모리를 2 MiB 정렬 2 MiB 단위로, 매번 직전 것보다 위에서(`low_address`) 찾아 가져가다가 더 없을 때 끝나므로, 패스마다 찾지 못한 마지막 요청으로 끝나고 그것이 경고로 찍혔습니다(첫 숫자가 마지막 run이 끝난 곳). RAM 크기나 단편화와 관계없이 패스당 한 줄이고, 프레임버퍼나 드라이버 버퍼가 그 때문에 메모리를 못 받은 적은 없습니다. 다만 포기하기 전 `vm_page_allocate_page_run()`의 두 번째 반복이 캐시 페이지도 가져가, 패스마다 마지막 빈 run 위에서 빈 페이지와 캐시 페이지로만 된 2 MiB를 모두 파일 캐시에서 떼어 호스트에 알렸습니다. 디스크에서 다시 읽을 파일 데이터지 RenkuOS가 안 쓰는 메모리가 아닙니다. 새 `VM_PAGE_ALLOC_FREE_ONLY`는 빈 페이지만 보고, 두 번째 반복 없이, run이 없으면 경고 없이 NULL을 돌려줍니다. reporting 패스가 이것으로 요청하고, 다른 호출자는 경고까지 그대로입니다. |
 | `0118-welcome-window` | 처음 쓰는 사람의 첫 데스크톱은 RenkuOS가 돌아가는 컴퓨터와 무엇을 함께하는지 아무것도 말해 주지 않았습니다. Welcome(`src/apps/welcome`, Deskbar의 Applications)이 그것을 한두 줄씩 알려 줍니다 -- 하나의 클립보드, 창에 끌어다 놓는 파일, 심리스 모드, Mac 폴더, R AppMarket(여는 단추와 함께), 그리고 창을 닫으면 세션이 저장되고 Deskbar의 '시스템 종료'로는 꺼진다는 것 -- RenkuOS의 다른 창들과 같은 모양(SoftwareUpdater처럼 아이콘 띠와 굵은 머리글)으로. Locale 설정의 첫 언어를 따라 한국어나 영어로, 열려 있는 동안 바뀌면 그대로 따라갑니다. Linux에서는(런처가 쓰는 `~/config/cache/renku-mac/host`) 맥에만 있는 것을 뺍니다. `data/launch/user`의 `renku-welcome` 작업이 홈 폴더마다 한 번 띄웁니다(`~/config/settings/renku/welcome`이 생길 때까지). 새 overlay에서 `renku_grow_boot`이 재시작을 청하면 그 알림 밑에 띄우지 않고, 재시작한 뒤의 데스크톱에 띄웁니다. renku_mac(`0074`)은 런처가 `~/config/cache/renku-mac/launcher`에 넣은 토큰을 `.../desktop`으로 돌려 써서, 런처가 데스크톱이 떴음을 알게 합니다: 런처는 그것을 알리고, 첫 시작에는 맥에 알림을 띄웁니다. |
 | `0119-virtio-9p-host-folder` | 호스트의 폴더를 virtio-9p(QEMU의 `-fsdev local` + `virtio-9p-pci`)로 볼륨으로 붙입니다. 리눅스 게스트가 쓰는 방식이고, 맥 호스트에서 QEMU가 폴더를 공유하는 유일한 방법입니다(virtio-fs는 리눅스 전용인 virtiofsd가 필요). Haiku에는 장치 ID만 있었고 HaikuPorts와 살펴본 Haiku 포크(air/OS 포함)에도 9P 클라이언트가 없어 이 포트가 직접 작성했습니다. `drivers/misc/virtio_9p`가 장치마다 `/dev/misc/virtio_9p/<n>`을 만들고(읽으면 mount tag. virtio-9p-pci는 자기 PCI class가 없어, 0083의 virtio-serial처럼 장치 관리자가 ID로 `/dev/misc`에서 찾게 함) 9P 메시지를 나릅니다(`VIRTIO_9P_TRANSACT`, 동시에 4개, 각 최대 512 KiB). `file_systems/9p`(`mount -t 9p`)가 그 위에서 9P2000.L로 읽고 씁니다. 생성, mkdir, unlink, rmdir, rename, 심볼릭/하드 링크, chmod, chown, truncate, utimes, statfs, `read_pages`/`write_pages`를 지원하고, 이름(UTF-8)은 호스트에 있는 그대로, 오프셋은 64비트이며, 게스트에 캐시하지 않습니다. 호스트 쪽 변경은 다음에 볼 때 보입니다(9P에는 변경 알림이 없음). `renku-mac-folder`가 tag가 `renku_mac[:<이름>]`인 장치를 renku_macfs 대신 `/Mac`으로, 다른 tag는 `/<tag>`로 마운트하고, 런처는 `RENKU_MAC_FOLDER_9P=1`과 `RENKU_9P_FOLDER`로 제공합니다. `tests/desktop-e2e.sh`가 `/host9p`를 양방향으로(40 MB 파일 포함) 확인합니다. |
+| `0120-multi-audio-48khz-default` | Mac의 QEMU에서 소리가 1초에도 몇 번씩 끊겼습니다. 창 모드, seamless 모드, 헤드리스 모두 같았습니다. multi_audio 노드가 장치가 내놓는 가장 높은 샘플링 레이트를 골랐고, QEMU의 HDA 코덱은 96 kHz까지 내놓습니다. 96 kHz에서는 QEMU `hda-codec.c`가 스트림을 옮기는 8 KB 버퍼가 21 ms밖에 버티지 못하고, 버퍼가 차면 QEMU가 통째로 버립니다(`hda_audio_overrun`). 버려진 만큼 게스트의 오디오 시계가 14%쯤 빨리 가서, 네트워크 스트림은 1분에 30번쯤 바닥났습니다. 게스트에서 48 kHz 사인파를 틀고 QEMU의 `wavcapture`로 녹음하면 창 모드에서 1분에 403번(헤드리스 489번) 튀었고, `-audiodev` 설정은 어느 것도 도움이 되지 않았습니다. `select_sample_rate()`가 장치에 48 kHz가 있으면 그것을(없으면 가장 높은 레이트를) 고릅니다: 헤드리스에서 1분에 0번. 이전에 저장된 설정은 옛 기본값을 고른 값처럼 담고 있어서 그 레이트는 한 번 건너뛰고, 그다음부터 노드가 설정에 표시(`renku:rate chosen`)를 남겨 미디어 환경설정에서 고른 레이트는 지킵니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -227,6 +228,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0061-virtio-balloon-free-page-reporting` (`0117`과 함께) | 한 번도 장치에 붙지 않던 virtio balloon 드라이버와 free page reporting(빈 페이지만 가져감, `VM_PAGE_ALLOC_FREE_ONLY`): 모든 VM 호스트. |
 | `0063-virtio-gpu-damage-updates` | 버그는 아님: 화면에서 바뀐 부분만 보내는 `virtio_gpu`와 그 변경을 넘기는 app_server: 모든 VM 호스트. |
 | `0119-virtio-9p-host-folder` | 버그는 아님: virtio-9p 드라이버와 9P2000.L 파일 시스템, 호스트의 폴더를 볼륨으로: 모든 QEMU 호스트. |
+| `0120-multi-audio-48khz-default` | multi_audio의 `select_sample_rate()`가 가장 높은 레이트를 고름: QEMU HDA 코덱에서는 96 kHz인데, QEMU의 8 KB 코덱 버퍼가 따라가지 못함: intel-hda를 쓰는 모든 QEMU 호스트. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
 `@minimum-anyboot` 이미지라서만 의미가 있는 빌드 프로파일 작업과

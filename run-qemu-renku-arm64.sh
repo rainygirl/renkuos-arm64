@@ -64,7 +64,15 @@
 #     down from inside the guest (Deskbar > Shut Down, or `shutdown`) ends
 #     QEMU by itself through PSCI, which RenkuOS/Source has had since
 #     024aeb68a7; an older tree stops at "safe to turn off" instead.
-#   - RENKU_AUDIO=none swaps the CoreAudio backend for silence.
+#   - RENKU_AUDIO=none swaps the CoreAudio backend for silence. Whatever
+#     it says is QEMU's -audiodev as it is (",id=snd0" is added), options
+#     included: RENKU_AUDIO=coreaudio,out.buffer-count=8 for instance.
+#     The defaults are kept on purpose: sound that stutters many times a
+#     second is the guest running HDA at 96 kHz, which QEMU's 8 KB HDA
+#     buffer does not keep up with (arm64-patch 0120 makes it 48 kHz), and
+#     no CoreAudio buffer or timer setting helped there (measured into a
+#     wav with QEMU's wavcapture: out.buffer-count=8, timer-period=5000
+#     and 128-frame buffers were no better than the defaults).
 #   - The HDA codec defaults to output-only (hda-output): the duplex codec
 #     (hda-duplex, line-out + line-in) makes CoreAudio open the input side
 #     too, which fails outright with "Can not open `adc' (no host audio

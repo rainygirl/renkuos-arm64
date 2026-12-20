@@ -1,0 +1,89 @@
+From: RENKU arm64
+Subject: [PATCH] multi_audio: 48 kHz by default, where the device has it
+
+Sound in RenkuOS under QEMU on a Mac stuttered several times a second,
+in a window, in seamless mode and headless alike. The multi_audio node
+picked the highest rate the device offers, and QEMU's HDA codec
+(hda-output, hda-duplex) offers 16 to 96 kHz, so HDA ran at 96 kHz
+(trace hda_audio_format: "2 x PCM-S16 @ 96000 Hz"). QEMU moves the
+stream through an 8 KB buffer in hda-codec.c, timed by its own 1 ms
+timer and drained every 10 ms by the audio backend: at 96 kHz that is
+21 ms, and whenever it is full QEMU throws it away
+(hda_audio_overrun). Measured into a wav (QEMU's wavcapture) while a
+48 kHz sine played in the guest, on CoreAudio: 403 jumps a minute in a
+window, 489 headless; 55 a minute even with the wav backend. No
+audiodev setting helped (out.buffer-count=8: 387, timer-period=5000:
+704, 128-frame CoreAudio buffers: 396). Each buffer thrown away is
+21 ms the guest counts as played, so its sound card's clock ran some
+14% fast (55,000 frames a second taken at 48 kHz): a stream from the
+network, R WorldSDR's, ran dry about 30 times a minute, 38 s of
+silence in 5 minutes. At 48 kHz the buffer lasts 43 ms: 0 jumps a
+minute headless, 3 a minute in seamless mode; R WorldSDR for 5 minutes
+in seamless mode: no underrun, 48,005 frames a second.
+
+select_sample_rate() now takes 48 kHz when the device has it, and the
+highest rate otherwise. 48 kHz is what the media mixer and most sources
+run at anyway. Settings saved before this hold the old default as if it
+had been chosen, so the rates in them are left out once; the node then
+saves its settings with "renku:rate chosen", and a rate chosen in Media
+preferences from then on is kept.
+
+diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
+index 33484ec..6d3c2f0 100644
+--- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
++++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
+@@ -38,6 +38,9 @@
+ #define PARAMETER_ID_OUTPUT_FREQUENCY	2
+ #define PARAMETER_ID_BUFFER_FRAMES		3
+ 
++// in the settings: their rates are the user's or the 48 kHz default's
++static const char* kRateChosen = "renku:rate chosen";
++
+ // The buffer lengths offered besides the driver's default, in frames. Shorter
+ // buffers mean less latency and more wake-ups; the driver rounds a request to
+ // what its hardware can do. One step between each doubling up to 512, three
+@@ -718,7 +721,16 @@ MultiAudioNode::NodeRegistered()
+ 	int32 parameterID = 0;
+ 	const void *data;
+ 	ssize_t size;
++	// Settings saved before the default rate became 48 kHz (see
++	// select_sample_rate()) hold the old default, the highest rate, as if
++	// chosen: those leave the rates to the new default, once.
++	bool rateChosen = fConfig.GetBool(kRateChosen, false);
+ 	while (fConfig.FindInt32("parameterID", index, &parameterID) == B_OK) {
++		if (!rateChosen && (parameterID == PARAMETER_ID_INPUT_FREQUENCY
++				|| parameterID == PARAMETER_ID_OUTPUT_FREQUENCY)) {
++			index++;
++			continue;
++		}
+ 		if (fConfig.FindData("parameterData", B_RAW_TYPE, index, &data, &size)
+ 				== B_OK) {
+ 			SetParameterValue(parameterID, TimeSource()->Now(), data, size);
+@@ -3699,6 +3711,7 @@ MultiAudioNode::GetConfigurationFor(BMessage* message)
+ 	}
+ 
+ 	free(buffer);
++	message->AddBool(kRateChosen, true);
+ 	PRINT_OBJECT(*message);
+ 	return B_OK;
+ }
+diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
+index 999a942..ecb8971 100644
+--- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
++++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
+@@ -126,7 +126,14 @@ convert_from_media_format(uint32 format)
+ uint32
+ select_sample_rate(uint32 rate)
+ {
+-	// highest rate
++	// 48 kHz when the device has it: what the media mixer and most sources
++	// run at, and the rate an emulated sound card keeps up with. The highest
++	// rate (96 kHz on QEMU's HDA codec) halves the time QEMU's 8 KB codec
++	// buffer lasts, to 21 ms, and QEMU then drops it several times a second.
++	if (rate & B_SR_48000)
++		return B_SR_48000;
++
++	// else the highest rate
+ 	uint32 crate = B_SR_1536000;
+ 	while (crate != 0) {
+ 		if (rate & crate)
