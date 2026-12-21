@@ -17,6 +17,12 @@ QEMU rejects with "virtio-blk missing headers" before stopping the device.
 With num-queues=1 the network driver gave up for want of a second queue,
 which is why only multi-queue disks (QEMU's default, one per vCPU) failed.
 
+That makes two old problems in get_io_port_address() reachable, so it is
+fixed too: it returned mappedAdr + ioPort, but the area is mapped from the
+I/O range's host address, which is PCI port range.pci_address, not port 0
+(QEMU's virt puts the window at 0, so nothing changes there); and it
+returned NULL + ioPort when the range could not be mapped.
+
 Verified against RenkuOS/Source ba4356ca with patches 0001-0050 applied.
 
 diff --git a/src/add-ons/kernel/bus_managers/pci/pci.cpp b/src/add-ons/kernel/bus_managers/pci/pci.cpp
@@ -37,3 +43,28 @@ index 9c2d26ba..c0b16185 100644
  
  	_ramAddress = ramAddress;
  	_pciAddress = pciAddress;
+diff --git a/src/add-ons/kernel/bus_managers/pci/pci_io.cpp b/src/add-ons/kernel/bus_managers/pci/pci_io.cpp
+index 9c2a4865..1f8fab84 100644
+--- a/src/add-ons/kernel/bus_managers/pci/pci_io.cpp
++++ b/src/add-ons/kernel/bus_managers/pci/pci_io.cpp
+@@ -68,12 +68,18 @@ get_io_port_address(int ioPort)
+ {
+ 	uint8 domain;
+ 	pci_resource_range range;
+-	uint8 *mappedAdr;
++	uint8 *mappedAdr = NULL;
+ 
+ 	if (gPCI->LookupRange(B_IO_PORT, ioPort, domain, range, &mappedAdr) < B_OK)
+ 		return NULL;
+ 
+-	return mappedAdr + ioPort;
++	// The I/O port range could not be mapped.
++	if (mappedAdr == NULL)
++		return NULL;
++
++	// The area starts at the range's host address, which is PCI port
++	// range.pci_address, not port 0.
++	return mappedAdr + (ioPort - range.pci_address);
+ }
+ 
+ 
