@@ -1,0 +1,104 @@
+From: RENKU arm64
+Subject: [PATCH] libnetwork, libbnetapi: IPv4 before an IPv6 destination only a site-local source reaches
+
+Since net_server configures IPv6 itself (upstream 1b68f9f066, SLAAC),
+the guest takes the site-local prefix QEMU's user network advertises
+(fec0::/64), and getaddrinfo() with AI_ADDRCONFIG returns AAAA records
+too. BNetworkAddress then took the first IPv6 address on purpose
+("Prefer IPv6 addresses"), and on a Mac without IPv6 a connection to it
+went nowhere: pkgman's refresh of a dual-stack repository
+(pkgman.rainygirl.com, behind Cloudflare) failed with "Operation would
+block" after its 60 s timeout, while curl, trying the next address,
+worked.
+
+- getaddrinfo(): netresolv sorts the answers by RFC 3484/6724
+  (reorder()), but on Haiku it found no policy table (there is no
+  sysctl for it) and left them unsorted, AAAA first. It now sorts with
+  the rules that need no table: 1 (a destination with no source comes
+  last), 2 (matching scope), 3, 8 and 9. An IPv6 destination in global
+  scope that only a site-local source reaches comes after an IPv4 one,
+  as RFC 6724's own table has it; where IPv6 is routed (a global
+  source), the order stays as it was.
+- BNetworkAddress::SetTo(host, ...) takes getaddrinfo()'s first address
+  rather than the first IPv6 one.
+
+Not covered: a host with only a unique-local IPv6 address (fd00::/8),
+which needs rule 5's labels, that is the policy table.
+
+diff --git a/src/kits/network/libnetapi/NetworkAddress.cpp b/src/kits/network/libnetapi/NetworkAddress.cpp
+index c3195482..6ef05d5c 100644
+--- a/src/kits/network/libnetapi/NetworkAddress.cpp
++++ b/src/kits/network/libnetapi/NetworkAddress.cpp
+@@ -182,16 +182,15 @@ BNetworkAddress::SetTo(const char* host, uint16 port, uint32 flags)
+ 	if (status != B_OK)
+ 		return status;
+ 
+-	// Prefer IPv6 addresses
++	// The first address getaddrinfo() gives: it orders them by what this
++	// host can reach (RFC 6724), so an IPv6 address comes first only where
++	// IPv6 is routed. Always taking IPv6 first, a host with no more than a
++	// site-local IPv6 address (QEMU's user network) connected to nowhere.
+ 
+ 	uint32 cookie = 0;
+-	status = resolver->GetNextAddress(AF_INET6, &cookie, *this);
+-	if (status != B_OK) {
+-		cookie = 0;
+-		status = resolver->GetNextAddress(&cookie, *this);
+-		if (status != B_OK)
+-			Unset();
+-	}
++	status = resolver->GetNextAddress(&cookie, *this);
++	if (status != B_OK)
++		Unset();
+ 	fHostName = host;
+ 	fStatus = status;
+ 	return status;
+@@ -211,16 +210,15 @@ BNetworkAddress::SetTo(const char* host, const char* service, uint32 flags)
+ 	if (status != B_OK)
+ 		return status;
+ 
+-	// Prefer IPv6 addresses
++	// The first address getaddrinfo() gives: it orders them by what this
++	// host can reach (RFC 6724), so an IPv6 address comes first only where
++	// IPv6 is routed. Always taking IPv6 first, a host with no more than a
++	// site-local IPv6 address (QEMU's user network) connected to nowhere.
+ 
+ 	uint32 cookie = 0;
+-	status = resolver->GetNextAddress(AF_INET6, &cookie, *this);
+-	if (status != B_OK) {
+-		cookie = 0;
+-		status = resolver->GetNextAddress(&cookie, *this);
+-		if (status != B_OK)
+-			Unset();
+-	}
++	status = resolver->GetNextAddress(&cookie, *this);
++	if (status != B_OK)
++		Unset();
+ 	fHostName = host;
+ 	fStatus = status;
+ 	return status;
+diff --git a/src/system/libnetwork/netresolv/net/getaddrinfo.c b/src/system/libnetwork/netresolv/net/getaddrinfo.c
+index b1ad6821..ae4973cb 100644
+--- a/src/system/libnetwork/netresolv/net/getaddrinfo.c
++++ b/src/system/libnetwork/netresolv/net/getaddrinfo.c
+@@ -757,9 +757,20 @@ reorder(struct addrinfo *sentinel, struct servent_data *svd)
+ 	/* retrieve address selection policy from the kernel */
+ 	TAILQ_INIT(&policyhead);
+ 	if (!get_addrselectpolicy(&policyhead)) {
++#ifdef __HAIKU__
++		/*
++		 * Haiku has no policy table, but the rules that need none still
++		 * apply (1, 2, 3, 8 and 9): an IPv6 destination that only a
++		 * site-local or link-local source reaches comes after an IPv4
++		 * one in global scope, as it does with RFC 6724's table. Unsorted,
++		 * the resolver's order put AAAA first, and a connection to it
++		 * from a network without IPv6 routing went nowhere.
++		 */
++#else
+ 		/* no policy is installed into kernel, we don't sort. */
+ 		free(aio);
+ 		return n;
++#endif
+ 	}
+ 
+ 	for (i = 0, ai = sentinel->ai_next; i < n; ai = ai->ai_next, i++) {
