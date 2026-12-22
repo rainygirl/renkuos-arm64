@@ -182,8 +182,8 @@ jobs:
           name: metrics
           path: ${{ runner.temp }}/e2e/metrics.json
           if-no-files-found: ignore
-      # boot time and memory against the last builds of main (tools/trend.py)
-      - name: Boot time and memory, against the builds before
+      # boot time, memory and speed against the last builds of main (tools/trend.py)
+      - name: Boot time, memory and speed, against the builds before
         env:
           GH_TOKEN: ${{ github.token }}
           ACCEPT: ${{ inputs.trend_accept }}

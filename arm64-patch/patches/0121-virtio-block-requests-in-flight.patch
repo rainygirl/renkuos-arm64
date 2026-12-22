@@ -1,0 +1,279 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_block: keep several requests on the device
+
+do_io() queued one request and waited for it before returning, so the I/O
+scheduler's batch of operations went to the device one after the other:
+a disk on its own I/O thread in QEMU had one request at a time to work on,
+and four programs reading at once read no faster than one (27 MB/s for
+4 KiB reads either way, on QEMU's virt machine under hvf).
+
+do_io() now queues the operation and returns; virtio_block_callback()
+completes it from the queue's interrupt with OperationCompleted(), which
+IOSchedulerSimple takes from interrupt context (a spinlock and a condition
+variable). The scheduler waits for the whole batch as it did. Each request
+in flight has a header and a status byte of its own, 64 of them in the
+command buffer after the part do_discard() uses; a request with no free
+slot, or no room in the ring, waits for one to complete. A discard keeps
+the request lock and waits for its own completion, under a cookie of its
+own.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0120 applied.
+
+diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+index 6d9e3c08..0e83d4a3 100644
+--- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
++++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+@@ -14,9 +14,29 @@
+ 
+ 
+ class DMAResource;
++class IOOperation;
+ class IOScheduler;
+ 
+ 
++// Requests in flight at once. Each has a header and a status byte of its own
++// in the command buffer, after what do_discard() uses (offsets 0 to 128).
++#define VIRTIO_BLOCK_MAX_SLOTS		64
++#define VIRTIO_BLOCK_SLOT_OFFSET	128
++#define VIRTIO_BLOCK_SLOT_SIZE		32
++
++// The cookie do_discard() queues its request with; a slot's is its address.
++#define VIRTIO_BLOCK_DISCARD_COOKIE	((void*)(addr_t)1)
++
++
++struct virtio_block_slot {
++	IOOperation*			operation;
++	struct virtio_blk_outhdr*	header;
++	uint8*					ack;
++	phys_addr_t				headerPhysAddr;
++	virtio_block_slot*		next;
++};
++
++
+ static const uint8 kDriveIcon[] = {
+ 	0x6e, 0x63, 0x69, 0x66, 0x08, 0x03, 0x01, 0x00, 0x00, 0x02, 0x00, 0x16,
+ 	0x02, 0x3c, 0xc7, 0xee, 0x38, 0x9b, 0xc0, 0xba, 0x16, 0x57, 0x3e, 0x39,
+@@ -76,6 +96,13 @@ typedef struct {
+ 	mutex					lock;
+ 	int32					currentRequest;
+ 	ConditionVariable		interruptCondition;
++
++	// do_io() queues a request and returns; virtio_block_callback()
++	// completes it. slotLock guards freeSlots.
++	spinlock				slotLock;
++	virtio_block_slot		slots[VIRTIO_BLOCK_MAX_SLOTS];
++	virtio_block_slot*		freeSlots;
++	ConditionVariable		slotCondition;
+ } virtio_block_driver_info;
+ 
+ 
+@@ -187,77 +214,133 @@ virtio_block_callback(void* driverCookie, void* _cookie)
+ 	virtio_block_driver_info* info = (virtio_block_driver_info*)_cookie;
+ 
+ 	void* cookie = NULL;
++	bool slotsFreed = false;
+ 	while (info->virtio->queue_dequeue(info->virtio_queue, &cookie, NULL)) {
+-		if ((int32)(addr_t)cookie == atomic_get(&info->currentRequest))
++		if (cookie == VIRTIO_BLOCK_DISCARD_COOKIE) {
+ 			info->interruptCondition.NotifyAll();
++			continue;
++		}
++
++		virtio_block_slot* slot = (virtio_block_slot*)cookie;
++		IOOperation* operation = slot->operation;
++
++		status_t status;
++		generic_size_t bytesTransferred = 0;
++		switch (*slot->ack) {
++			case VIRTIO_BLK_S_OK:
++				status = B_OK;
++				bytesTransferred = operation->Length();
++				break;
++			case VIRTIO_BLK_S_UNSUPP:
++				status = ENOTSUP;
++				break;
++			default:
++				status = EIO;
++				break;
++		}
++
++		slot->operation = NULL;
++		{
++			InterruptsSpinLocker locker(info->slotLock);
++			slot->next = info->freeSlots;
++			info->freeSlots = slot;
++		}
++		slotsFreed = true;
++
++		info->io_scheduler->OperationCompleted(operation, status,
++			bytesTransferred);
++	}
++
++	if (slotsFreed)
++		info->slotCondition.NotifyAll();
++}
++
++
++// Takes a free slot, waiting for a request to complete if there is none.
++static virtio_block_slot*
++get_slot(virtio_block_driver_info* info)
++{
++	while (true) {
++		ConditionVariableEntry entry;
++		{
++			InterruptsSpinLocker locker(info->slotLock);
++			virtio_block_slot* slot = info->freeSlots;
++			if (slot != NULL) {
++				info->freeSlots = slot->next;
++				return slot;
++			}
++			info->slotCondition.Add(&entry);
++		}
++		entry.Wait();
++	}
++}
++
++
++static void
++put_slot(virtio_block_driver_info* info, virtio_block_slot* slot)
++{
++	slot->operation = NULL;
++	{
++		InterruptsSpinLocker locker(info->slotLock);
++		slot->next = info->freeSlots;
++		info->freeSlots = slot;
+ 	}
++	info->slotCondition.NotifyAll();
+ }
+ 
+ 
++// Queues the operation and returns: virtio_block_callback() completes it.
++// The I/O scheduler hands over a batch of operations and waits for all of
++// them, so a batch is on the device at once instead of one after the other.
+ static status_t
+ do_io(void* cookie, IOOperation* operation)
+ {
+ 	virtio_block_driver_info* info = (virtio_block_driver_info*)cookie;
+ 
+-	// Waits rather than giving up: the I/O scheduler does not retry an
+-	// operation this returns early for, and virtio_block_trim() holds the
+-	// lock for the duration of a discard.
+-	MutexLocker locker(&info->lock);
++	virtio_block_slot* slot = get_slot(info);
++	slot->operation = operation;
+ 
+ 	BStackOrHeapArray<physical_entry, 16> entries(operation->VecCount() + 2);
++	if (!entries.IsValid()) {
++		put_slot(info, slot);
++		info->io_scheduler->OperationCompleted(operation, B_NO_MEMORY, 0);
++		return B_NO_MEMORY;
++	}
+ 
+-	struct virtio_blk_outhdr *header = (struct virtio_blk_outhdr*)info->bufferAddr;
+-	header->type = operation->IsWrite() ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
+-	header->sector = operation->Offset() / 512;
+-	header->ioprio = 1;
+-
+-	uint8* ack = (uint8*)info->bufferAddr + sizeof(struct virtio_blk_outhdr);
+-	*ack = 0xff;
++	slot->header->type = operation->IsWrite()
++		? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
++	slot->header->sector = operation->Offset() / 512;
++	slot->header->ioprio = 1;
++	*slot->ack = 0xff;
+ 
+-	entries[0].address = info->bufferPhysAddr;
++	entries[0].address = slot->headerPhysAddr;
+ 	entries[0].size = sizeof(struct virtio_blk_outhdr);
+-	entries[operation->VecCount() + 1].address = entries[0].address
++	entries[operation->VecCount() + 1].address = slot->headerPhysAddr
+ 		+ sizeof(struct virtio_blk_outhdr);
+ 	entries[operation->VecCount() + 1].size = sizeof(uint8);
+ 
+ 	memcpy(entries + 1, operation->Vecs(), operation->VecCount()
+ 		* sizeof(physical_entry));
+ 
+-	atomic_add(&info->currentRequest, 1);
+-
+-	ConditionVariableEntry entry;
+-	info->interruptCondition.Add(&entry);
+-
+-	status_t result = info->virtio->queue_request_v(info->virtio_queue, entries,
+-		1 + (operation->IsWrite() ? operation->VecCount() : 0 ),
+-		1 + (operation->IsWrite() ? 0 : operation->VecCount()),
+-		(void *)(addr_t)info->currentRequest);
+-
+-	if (result == B_OK)
+-		result = entry.Wait(B_RELATIVE_TIMEOUT, 10 * 1000 * 1000);
++	while (true) {
++		// The slot's condition is notified when a request completes, which
++		// is also what frees room in the ring.
++		ConditionVariableEntry entry;
++		info->slotCondition.Add(&entry);
+ 
+-	size_t bytesTransferred = 0;
+-	status_t status = B_OK;
+-	if (result != B_OK) {
+-		status = EIO;
+-	} else {
+-		switch (*ack) {
+-			case VIRTIO_BLK_S_OK:
+-				status = B_OK;
+-				bytesTransferred = operation->Length();
+-				break;
+-			case VIRTIO_BLK_S_UNSUPP:
+-				status = ENOTSUP;
+-				break;
+-			default:
+-				status = EIO;
+-				break;
++		status_t result = info->virtio->queue_request_v(info->virtio_queue,
++			entries, 1 + (operation->IsWrite() ? operation->VecCount() : 0),
++			1 + (operation->IsWrite() ? 0 : operation->VecCount()), slot);
++		if (result == B_OK)
++			return B_OK;
++		if (result != B_BUSY) {
++			put_slot(info, slot);
++			info->io_scheduler->OperationCompleted(operation, EIO, 0);
++			return EIO;
+ 		}
+-	}
+ 
+-	info->io_scheduler->OperationCompleted(operation, status,
+-		bytesTransferred);
+-	return status;
++		entry.Wait(B_RELATIVE_TIMEOUT, 100 * 1000);
++	}
+ }
+ 
+ 
+@@ -298,7 +381,7 @@ do_discard(virtio_block_driver_info* info, uint64 sector, uint32 count)
+ 	info->interruptCondition.Add(&entry);
+ 
+ 	status_t result = info->virtio->queue_request_v(info->virtio_queue,
+-		entries, 2, 1, (void*)(addr_t)info->currentRequest);
++		entries, 2, 1, VIRTIO_BLOCK_DISCARD_COOKIE);
+ 	if (result == B_OK)
+ 		result = entry.Wait(B_RELATIVE_TIMEOUT, 10 * 1000 * 1000);
+ 	if (result != B_OK)
+@@ -714,6 +797,20 @@ virtio_block_init_driver(device_node *node, void **cookie)
+ 
+ 	info->bufferPhysAddr = entry.address;
+ 	info->interruptCondition.Init(info, "virtio block transfer");
++
++	B_INITIALIZE_SPINLOCK(&info->slotLock);
++	info->slotCondition.Init(info, "virtio block slot");
++	info->freeSlots = NULL;
++	for (int32 i = VIRTIO_BLOCK_MAX_SLOTS - 1; i >= 0; i--) {
++		virtio_block_slot* slot = &info->slots[i];
++		size_t offset = VIRTIO_BLOCK_SLOT_OFFSET + i * VIRTIO_BLOCK_SLOT_SIZE;
++		slot->operation = NULL;
++		slot->header = (struct virtio_blk_outhdr*)(info->bufferAddr + offset);
++		slot->ack = (uint8*)slot->header + sizeof(struct virtio_blk_outhdr);
++		slot->headerPhysAddr = info->bufferPhysAddr + offset;
++		slot->next = info->freeSlots;
++		info->freeSlots = slot;
++	}
+ 	info->currentRequest = 0;
+ 	mutex_init(&info->lock, "virtio block request");
+ 

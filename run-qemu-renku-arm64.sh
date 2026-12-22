@@ -789,6 +789,9 @@ if [ -f "$STATE" ] || [ -f "$STATE.info" ]; then
 		why="QEMU changed since ($(qemu_version))"
 	elif [ "$(grep '^disk ' "$STATE.info")" != "$(disk_fingerprint)" ]; then
 		why="the disks changed since"
+	elif [ "$(sed -n 's/^boot_bus //p' "$STATE.info")" != "${RENKU_BOOT_BUS:-virtio}" ]; then
+		# (a session saved before RENKU_BOOT_BUS has none: it was on USB)
+		why="the boot disk is on ${RENKU_BOOT_BUS:-virtio} now, not where the session was saved"
 	fi
 	if [ -z "$why" ]; then
 		RESUMING=1
@@ -1431,6 +1434,30 @@ elif [ "$FORCE_TCG" = "0" ] && [ "$OS" = "Linux" ]; then
 fi
 
 MEDIA=()
+# The disk RenkuOS boots from is a virtio-blk device (RENKU_BOOT_BUS=virtio,
+# the default), on an I/O thread of its own. USB mass storage, what it used
+# to be, takes one command at a time through QEMU's xHCI emulation: reading
+# the boot volume 4 KiB at a time ran at 28 MB/s. RENKU_BOOT_BUS=usb goes
+# back to it.
+RENKU_BOOT_BUS="${RENKU_BOOT_BUS:-virtio}"
+case "$RENKU_BOOT_BUS" in
+	virtio|usb) ;;
+	*) echo "RENKU_BOOT_BUS is virtio or usb, not $RENKU_BOOT_BUS" >&2; exit 2 ;;
+esac
+IOTHREADS=()
+# boot_disk <drive options> <id>: the -drive and -device for the boot disk
+boot_disk() {
+	if [ "$RENKU_BOOT_BUS" = "virtio" ]; then
+		[ "${#IOTHREADS[@]}" -gt 0 ] || IOTHREADS=(-object iothread,id=io0)
+		# Modern only: a legacy device has I/O ports, which a guest from
+		# before arm64-patch 0051 reads as port 0 (virtio_net's).
+		# bootindex=0: the firmware boots it before anything on USB.
+		MEDIA+=(-drive "$1",if=none,id="$2"
+		        -device virtio-blk-pci,drive="$2",disable-legacy=on,iothread=io0,bootindex=0)
+	else
+		MEDIA+=(-drive "$1",if=none,id="$2" -device usb-storage,bus=usb.0,drive="$2")
+	fi
+}
 if [ "$LIVE" = "1" ]; then
 	if [ ! -f "$ISO" ]; then
 		echo "live medium not found: $ISO -- build it with RENKU_LIVE_BUILD=1 ./build-renku-arm64-iso.sh renku-arm64-live.iso" >&2
@@ -1466,8 +1493,7 @@ if [ "$LIVE" = "1" ]; then
 	fi
 	# discard=unmap: a guest with arm64-patch 0076 passes `fstrim /boot` on,
 	# and QEMU gives the space back to the Mac
-	MEDIA=(-drive file="$ISO_OVERLAY",if=none,id=drv0,format=qcow2,discard=unmap
-	       -device usb-storage,bus=usb.0,drive=drv0)
+	boot_disk "file=$ISO_OVERLAY,format=qcow2,discard=unmap" drv0
 	echo "medium:   $ISO (live, writes persist in $ISO_OVERLAY -- delete it to reset)"
 	if [ "$HOME_VOLUME" = "1" ] && [ ! -f "$HOME_DISK" ]; then
 		# Empty, but for the marker that tells the guest it may make a
@@ -1493,8 +1519,10 @@ if [ "$LIVE" = "1" ]; then
 		# the boot). Not legacy: before arm64-patch 0051 every legacy device's
 		# I/O ports read as port 0 in the guest, so a legacy disk there would
 		# be driven by virtio_net too; a modern-only one has no I/O ports.
+		# On the boot disk's I/O thread when that is virtio-blk too
+		[ "$RENKU_BOOT_BUS" = "virtio" ] && home_io=",iothread=io0" || home_io=""
 		MEDIA+=(-drive file="$HOME_DISK",if=none,id=home,format=qcow2,discard=unmap
-		        -device virtio-blk-pci,drive=home,disable-legacy=on)
+		        -device virtio-blk-pci,drive=home,disable-legacy=on$home_io)
 		echo "home:     $HOME_DISK (the home folder, kept when the ISO changes)"
 	fi
 elif [ "$INSTALL" = "1" ]; then
@@ -1530,8 +1558,7 @@ elif [ "$INSTALL" = "1" ]; then
 	       -device usb-storage,bus=usb2.0,drive=drv1)
 	echo "medium:   $ISO (via a throwaway qcow2 overlay)"
 else
-	MEDIA=(-drive file="$DISK",if=none,id=drv0,format=raw
-	       -device usb-storage,bus=usb.0,drive=drv0)
+	boot_disk "file=$DISK,format=raw" drv0
 fi
 
 # What Time Machine need not back up (see tm_exclude).
@@ -1803,6 +1830,9 @@ qemu_args_for() {
 		-M "$MACHINE" -cpu "$CPU" -accel "$ACCEL" -smp "$1" -m "${RENKU_MEM:-8192}" \
 		-bios "$FW" -boot menu=on,splash-time="${RENKU_FW_WAIT:-0}" \
 		-device qemu-xhci,id=usb
+	if [ "${#IOTHREADS[@]}" -gt 0 ]; then
+		printf '%s\n' "${IOTHREADS[@]}"
+	fi
 	printf '%s\n' "${MEDIA[@]}"
 	printf '%s\n' \
 		-device usb-kbd,bus=usb.0 \
@@ -3149,6 +3179,7 @@ after_exit() {
 			echo "qemu $(qemu_version)"
 			echo "format $(cat "$RUN_DIR/suspended")"
 			echo "smp $(cat "$RUN_DIR/suspended-smp" 2>/dev/null || echo 4)"
+			echo "boot_bus $RENKU_BOOT_BUS"
 			echo "share_key $SHARE_KEY"
 			echo "control_key $CONTROL_KEY"
 			disk_fingerprint

@@ -5,7 +5,8 @@
 
 CURRENT.json is what tests/desktop-e2e.sh wrote (metrics.json): seconds
 from the launcher's start to the first SSH login and to Tracker and
-Deskbar running, and the memory the guest used with the desktop up.
+Deskbar running, the memory the guest used with the desktop up, and what
+tests/perf-bench.sh measured (disks, the network, drawing).
 EARLIER_DIR holds one directory per earlier build (its run id), each with
 its metrics.json, newest first by run id.
 
@@ -19,11 +20,21 @@ import os
 import statistics
 import sys
 
-# name: (label, unit, factor, slack): worse when > median * factor + slack
+# name: (label, unit, factor, slack): worse when > median * factor + slack.
+# A factor below 1 is for a number where more is better: worse when
+# < median * factor - slack. Disk and network speeds vary on a runner far
+# more than boot time does, hence their wide margins.
 LIMITS = {
     "login_seconds": ("first SSH login", "s", 1.25, 10),
     "desktop_seconds": ("Tracker and Deskbar", "s", 1.25, 10),
     "memory_used_mb": ("memory used, desktop up", "MB", 1.10, 32),
+    "disk_boot_seq_mbs": ("boot disk, 1 MiB reads", "MB/s", 0.5, 0),
+    "disk_boot_4k_mbs": ("boot disk, 4 KiB reads", "MB/s", 0.6, 0),
+    "disk_boot_4k_par_mbs": ("boot disk, 4 KiB reads x4", "MB/s", 0.6, 0),
+    "disk_home_write_mbs": ("home disk, writing", "MB/s", 0.5, 0),
+    "files_ms": ("2000 files made and deleted", "ms", 1.5, 100),
+    "net_down_mbs": ("download from the host", "MB/s", 0.6, 0),
+    "draw_ops": ("drawing", "ops/s", 0.7, 0),
 }
 HISTORY = 7
 NEEDED = 3
@@ -55,10 +66,12 @@ def main():
             print(f"| {label} | {shown} | (fewer than {NEEDED} builds) | | {', '.join(map(str, values))} |")
             continue
         median = statistics.median(values)
-        limit = median * factor + slack
+        more_is_better = factor < 1
+        limit = median * factor - slack if more_is_better else median * factor + slack
         mark = ""
-        if now > limit:
-            worse.append(f"{label}: {now} {unit}, over {limit:.0f} ({median:g} the median)")
+        if (now < limit) if more_is_better else (now > limit):
+            side = "under" if more_is_better else "over"
+            worse.append(f"{label}: {now} {unit}, {side} {limit:.0f} ({median:g} the median)")
             mark = " **worse**"
         print(f"| {label} | {now} {unit}{mark} | {median:g} {unit} | {limit:.0f} {unit} | {', '.join(map(str, values))} |")
 

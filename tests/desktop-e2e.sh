@@ -474,11 +474,17 @@ PY
 # written at the end, whatever passed
 FIRST_START=0 METRIC_LOGIN="" METRIC_DESKTOP="" METRIC_MEMORY=""
 write_metrics() {
-	python3 -I - "$E2E_DIR/metrics.json" "$METRIC_LOGIN" "$METRIC_DESKTOP" "$METRIC_MEMORY" <<'PY'
-import json, sys
-out, *values = sys.argv[1:]
+	python3 -I - "$E2E_DIR/metrics.json" "$E2E_DIR/perf.json" "$METRIC_LOGIN" "$METRIC_DESKTOP" "$METRIC_MEMORY" <<'PY'
+import json, os, sys
+out, perf, *values = sys.argv[1:]
 names = ("login_seconds", "desktop_seconds", "memory_used_mb")
-json.dump({n: int(v) for n, v in zip(names, values) if v.isdigit()}, open(out, "w"))
+metrics = {n: int(v) for n, v in zip(names, values) if v.isdigit()}
+if os.path.exists(perf):	# tests/perf-bench.sh's
+    try:
+        metrics.update(json.load(open(perf)))
+    except ValueError:
+        pass
+json.dump(metrics, open(out, "w"))
 PY
 }
 
@@ -672,6 +678,13 @@ m = re.search(r"used/max\s+(\d+)\s*/\s*\d+", sys.stdin.read())
 if m:
     print(int(m.group(1)) // 1048576)
 ' 2>/dev/null || true)"
+
+# Disks, the network and drawing, for the trend too (tests/perf-bench.sh):
+# before anything else opens, so nothing else competes. E2E_PERF=0 skips it.
+if [ "${E2E_PERF:-1}" = 1 ]; then
+	# shellcheck source=tests/perf-bench.sh
+	( . "$DIR/tests/perf-bench.sh" "$E2E_DIR/perf.json" ) || echo "      perf-bench did not finish"
+fi
 
 # The desktop as it looked when it was right (tests/baselines/, see
 # tests/screen-compare.py): light, then dark. Only with E2E_SCREENS=1 (the
