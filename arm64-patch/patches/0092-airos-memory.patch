@@ -46,10 +46,10 @@ Left out: a7227e0d29 (a later VM copy-on-write fix to the same file, not
 part of these changes).
 ---
 diff --git a/headers/os/kernel/OS.h b/headers/os/kernel/OS.h
-index 1d1210d3..65f562a1 100644
+index 8428679c..5abc038f 100644
 --- a/headers/os/kernel/OS.h
 +++ b/headers/os/kernel/OS.h
-@@ -472,7 +472,7 @@ typedef struct {
+@@ -478,7 +478,7 @@ typedef struct {
  	uint64			ignored_pages;		/* # of ignored/inaccessible pages */
  
  	uint64			needed_memory;
@@ -329,10 +329,10 @@ index 6aa22606..e40807c1 100644
  
  
 diff --git a/src/system/kernel/vm/vm.cpp b/src/system/kernel/vm/vm.cpp
-index 475e7841..40dc8919 100644
+index cf15a7df..370a59d6 100644
 --- a/src/system/kernel/vm/vm.cpp
 +++ b/src/system/kernel/vm/vm.cpp
-@@ -4384,7 +4384,6 @@ vm_get_info(system_info* info)
+@@ -4786,7 +4786,6 @@ vm_get_info(system_info* info)
  
  	InterruptsWriteSpinLocker locker(sAvailableMemoryLock);
  	info->needed_memory = sNeededMemory;
@@ -340,7 +340,7 @@ index 475e7841..40dc8919 100644
  }
  
  
-@@ -6395,6 +6394,56 @@ _user_sync_memory(void* _address, size_t size, uint32 flags)
+@@ -7173,6 +7172,56 @@ dontneed_address_range(team_id team, addr_t address, addr_t size)
  }
  
  
@@ -397,9 +397,9 @@ index 475e7841..40dc8919 100644
  status_t
  _user_memory_advice(void* _address, size_t size, uint32 advice)
  {
-@@ -6417,6 +6466,9 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
- 			// TODO: Implement!
- 			break;
+@@ -7200,6 +7249,9 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
+ 			return dontneed_address_range(team_get_current_team_id(), address,
+ 				size);
  
 +		case MADV_REMOVE:
 +			return size == 0 ? B_OK : remove_shared_pages(address, size);
@@ -408,10 +408,10 @@ index 475e7841..40dc8919 100644
  		{
  			AddressSpaceWriteLocker locker;
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index d33112e2..1a2a1e83 100644
+index 37b86f49..16dbb3e4 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
-@@ -3320,6 +3320,10 @@ vm_page_get_stats(system_info *info)
+@@ -3516,6 +3516,10 @@ vm_page_get_stats(system_info *info)
  		info->cached_pages = info->max_pages - info->used_pages;
  	}
  

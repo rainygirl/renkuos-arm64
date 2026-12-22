@@ -29,10 +29,10 @@ vendor line in the `.PackageInfo` extraction writes out, and repack with
 that edited copy -- same binaries, only the metadata differs.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 9b58af3e4e5..68dfe4cb0e4 100644
+index f3060456..15aa6bf0 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -278,6 +278,18 @@ rule DefineDefaultBuildProfiles
+@@ -312,6 +312,18 @@ rule DefineDefaultBuildProfiles
  					;
  			}
  
@@ -52,7 +52,7 @@ index 9b58af3e4e5..68dfe4cb0e4 100644
  			# alone, so ShowImage opened nothing and a picture chosen as the
  			# desktop background was never drawn. JPEG, PNG, WebP and AVIF
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index 633648d36fc..57f444f5d53 100644
+index baf2c2fc..6c0b3555 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
 @@ -356,6 +356,10 @@ RemotePackageRepository HaikuPorts

@@ -20,7 +20,7 @@ own.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0120 applied.
 
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index 6d9e3c08..0e83d4a3 100644
+index aba83da8..2a80b661 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 @@ -14,9 +14,29 @@
@@ -67,7 +67,7 @@ index 6d9e3c08..0e83d4a3 100644
  } virtio_block_driver_info;
  
  
-@@ -187,77 +214,133 @@ virtio_block_callback(void* driverCookie, void* _cookie)
+@@ -188,81 +215,133 @@ virtio_block_callback(void* driverCookie, void* _cookie)
  	virtio_block_driver_info* info = (virtio_block_driver_info*)_cookie;
  
  	void* cookie = NULL;
@@ -163,11 +163,11 @@ index 6d9e3c08..0e83d4a3 100644
 +	slot->operation = operation;
  
  	BStackOrHeapArray<physical_entry, 16> entries(operation->VecCount() + 2);
-+	if (!entries.IsValid()) {
+ 	if (!entries.IsValid()) {
 +		put_slot(info, slot);
-+		info->io_scheduler->OperationCompleted(operation, B_NO_MEMORY, 0);
-+		return B_NO_MEMORY;
-+	}
+ 		info->io_scheduler->OperationCompleted(operation, B_NO_MEMORY, 0);
+ 		return B_NO_MEMORY;
+ 	}
  
 -	struct virtio_blk_outhdr *header = (struct virtio_blk_outhdr*)info->bufferAddr;
 -	header->type = operation->IsWrite() ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
@@ -247,7 +247,7 @@ index 6d9e3c08..0e83d4a3 100644
  }
  
  
-@@ -298,7 +381,7 @@ do_discard(virtio_block_driver_info* info, uint64 sector, uint32 count)
+@@ -303,7 +382,7 @@ do_discard(virtio_block_driver_info* info, uint64 sector, uint32 count)
  	info->interruptCondition.Add(&entry);
  
  	status_t result = info->virtio->queue_request_v(info->virtio_queue,
@@ -256,7 +256,7 @@ index 6d9e3c08..0e83d4a3 100644
  	if (result == B_OK)
  		result = entry.Wait(B_RELATIVE_TIMEOUT, 10 * 1000 * 1000);
  	if (result != B_OK)
-@@ -714,6 +797,20 @@ virtio_block_init_driver(device_node *node, void **cookie)
+@@ -801,6 +880,20 @@ virtio_block_init_driver(device_node *node, void **cookie)
  
  	info->bufferPhysAddr = entry.address;
  	info->interruptCondition.Init(info, "virtio block transfer");

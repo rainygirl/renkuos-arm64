@@ -23,7 +23,7 @@ Files with data and attributes written, the guest restarted: the same
 contents, and checkfs finds the home volume clean.
 
 diff --git a/src/system/kernel/cache/block_cache.cpp b/src/system/kernel/cache/block_cache.cpp
-index dbab2f51..a9942d42 100644
+index b80a6b09..414704c4 100644
 --- a/src/system/kernel/cache/block_cache.cpp
 +++ b/src/system/kernel/cache/block_cache.cpp
 @@ -104,6 +104,10 @@ struct cached_block {
@@ -114,7 +114,7 @@ index dbab2f51..a9942d42 100644
  	block->original_data = NULL;
  	block->parent_data = NULL;
  	block->busy_reading = false;
-@@ -2332,8 +2380,10 @@ get_writable_cached_block(block_cache* cache, off_t blockNumber,
+@@ -2333,8 +2381,10 @@ get_writable_cached_block(block_cache* cache, off_t blockNumber,
  		transaction->first_block = block;
  		transaction->num_blocks++;
  	}
@@ -126,7 +126,7 @@ index dbab2f51..a9942d42 100644
  
  	bool wasUnchanged = block->original_data == NULL
  		|| block->previous_transaction != NULL;
-@@ -3184,6 +3234,8 @@ cache_end_transaction(void* _cache, int32 id,
+@@ -3185,6 +3235,8 @@ cache_end_transaction(void* _cache, int32 id,
  
  	T(Action("end", cache, transaction));
  
@@ -135,7 +135,7 @@ index dbab2f51..a9942d42 100644
  	// iterate through all blocks and free the unchanged original contents
  
  	cached_block* next;
-@@ -3238,6 +3290,8 @@ cache_abort_transaction(void* _cache, int32 id)
+@@ -3239,6 +3291,8 @@ cache_abort_transaction(void* _cache, int32 id)
  	T(Abort(cache, transaction));
  	notify_transaction_listeners(cache, transaction, TRANSACTION_ABORTED);
  
@@ -144,7 +144,7 @@ index dbab2f51..a9942d42 100644
  	// iterate through all blocks and restore their original contents
  
  	cached_block* block = transaction->first_block;
-@@ -3290,6 +3344,8 @@ cache_detach_sub_transaction(void* _cache, int32 id,
+@@ -3291,6 +3345,8 @@ cache_detach_sub_transaction(void* _cache, int32 id,
  	if (!transaction->has_sub_transaction)
  		return B_BAD_VALUE;
  
@@ -153,7 +153,7 @@ index dbab2f51..a9942d42 100644
  	// iterate through all blocks and free the unchanged original contents
  
  	status_t status = write_blocks_in_previous_transaction(cache, transaction);
-@@ -3396,6 +3452,8 @@ cache_abort_sub_transaction(void* _cache, int32 id)
+@@ -3397,6 +3453,8 @@ cache_abort_sub_transaction(void* _cache, int32 id)
  	T(Abort(cache, transaction));
  	notify_transaction_listeners(cache, transaction, TRANSACTION_ABORTED);
  
@@ -162,7 +162,7 @@ index dbab2f51..a9942d42 100644
  	// revert all changes back to the version of the parent
  
  	cached_block* block = transaction->first_block;
-@@ -3479,13 +3537,14 @@ cache_start_sub_transaction(void* _cache, int32 id)
+@@ -3480,13 +3538,14 @@ cache_start_sub_transaction(void* _cache, int32 id)
  
  	notify_transaction_listeners(cache, transaction, TRANSACTION_ENDED);
  
@@ -183,7 +183,7 @@ index dbab2f51..a9942d42 100644
  		if (block->parent_data != NULL) {
  			// There already is an older sub transaction - we acknowledge
  			// its changes and move its blocks up to the parent
-@@ -3504,13 +3563,32 @@ cache_start_sub_transaction(void* _cache, int32 id)
+@@ -3505,13 +3564,32 @@ cache_start_sub_transaction(void* _cache, int32 id)
  				cache->Free(block->original_data);
  				block->original_data = NULL;
  			}
@@ -217,7 +217,7 @@ index dbab2f51..a9942d42 100644
  
  	// all subsequent changes will go into the sub transaction
  	transaction->has_sub_transaction = true;
-@@ -3857,6 +3935,8 @@ block_cache_discard(void* _cache, off_t blockNumber, size_t numBlocks)
+@@ -3875,6 +3953,8 @@ block_cache_discard(void* _cache, off_t blockNumber, size_t numBlocks)
  
  			// mark it as discarded (in the current transaction only, if any)
  			block->discard = true;

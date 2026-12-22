@@ -26,10 +26,10 @@ haiku-boot-cd.iso first (jam -q @minimum-anyboot haiku-boot-cd.iso): the
 anyboot rule reads it but did not rebuild it after it went missing.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index d1a64aea0ae..c5a7c15df4d 100644
+index 22b85547..fbf70b73 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -221,6 +221,24 @@ rule DefineDefaultBuildProfiles
+@@ -255,6 +255,24 @@ rule DefineDefaultBuildProfiles
  				ca_root_certificates
  				openssl3
  				;

@@ -22,10 +22,10 @@ hangs up.
 - CodyCam, which shows a camera, is on the image and in the Deskbar.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 02dfd953..f3067772 100644
+index d7ceb47e..d83ea5f9 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -142,6 +142,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -143,6 +143,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	BootManager@x86,x86_64
  	CharacterMap
  	Clipper
@@ -33,7 +33,7 @@ index 02dfd953..f3067772 100644
  	Debugger@libedit
  	DeskCalc
  	Devices
-@@ -162,6 +163,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -163,6 +164,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  DESKBAR_APPLICATIONS =
  	CharacterMap
  	Clipper
@@ -41,7 +41,7 @@ index 02dfd953..f3067772 100644
  	DeskCalc
  	Devices
  	DiskProbe
-@@ -345,6 +347,7 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
+@@ -347,6 +349,7 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
  
  SYSTEM_ADD_ONS_MEDIA =
  	hmulti_audio.media_addon

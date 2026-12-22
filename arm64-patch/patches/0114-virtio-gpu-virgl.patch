@@ -41,10 +41,10 @@ stream waited for the host's GPU to go idle before the guest could
 encode the next one.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index f3067772..0cdd4453 100644
+index d83ea5f9..0787819d 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renice
  	renku_clipboard
  	renku_drop
@@ -931,7 +931,7 @@ index 3d71cfa3..b2e0edca 100644
  
  
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index f09e45d2..9b7aeef9 100644
+index 5fdac35a..8a0bb108 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -5,6 +5,7 @@ HAIKU_MULTIPLE_LOCALIZED_TARGETS on $(SUBDIR) = 1 ;
@@ -942,7 +942,7 @@ index f09e45d2..9b7aeef9 100644
  UsePrivateSystemHeaders ;
  SubDirHdrs $(HAIKU_TOP) src add-ons kernel file_cache ;
  UseBuildFeatureHeaders ncurses ;
-@@ -55,6 +56,7 @@ StdBinCommands
+@@ -56,6 +57,7 @@ StdBinCommands
  	rescan.c
  	system_time.cpp
  	unchop.c

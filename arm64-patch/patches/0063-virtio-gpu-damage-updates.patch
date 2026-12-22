@@ -314,10 +314,10 @@ index 8eda8da0..e95dce8b 100644
  
  	info->node = node;
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 053564c6..8319c6f4 100644
+index aedebafb..78ada285 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -1213,6 +1213,7 @@ Desktop::LockDirectScreen(team_id team)
+@@ -1224,6 +1224,7 @@ Desktop::LockDirectScreen(team_id team)
  	status_t status = fDirectScreenLock.LockWithTimeout(1000000L);
  	if (status == B_OK) {
  		fDirectScreenTeam = team;
@@ -325,7 +325,7 @@ index 053564c6..8319c6f4 100644
  		if (fCompositor.IsSet())
  			fCompositor->ScreenTaken();
  	}
-@@ -1227,6 +1228,7 @@ Desktop::UnlockDirectScreen(team_id team)
+@@ -1238,6 +1239,7 @@ Desktop::UnlockDirectScreen(team_id team)
  	if (fDirectScreenTeam == team) {
  		fDirectScreenLock.Unlock();
  		fDirectScreenTeam = -1;
@@ -333,7 +333,7 @@ index 053564c6..8319c6f4 100644
  		if (fCompositor.IsSet())
  			fCompositor->ScreenReleased();
  		return B_OK;
-@@ -4418,6 +4420,7 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+@@ -4534,6 +4536,7 @@ Desktop::_SetCurrentWorkspaceConfiguration()
  
  		debug_thread(fDirectScreenTeam);
  		fDirectScreenTeam = -1;
@@ -373,10 +373,10 @@ index 8be42e35..af2aac79 100644
  
  
 diff --git a/src/servers/app/drawing/HWInterface.cpp b/src/servers/app/drawing/HWInterface.cpp
-index 332a440a..2d21ab94 100644
+index dded7e43..cb30da7a 100644
 --- a/src/servers/app/drawing/HWInterface.cpp
 +++ b/src/servers/app/drawing/HWInterface.cpp
-@@ -774,6 +774,24 @@ HWInterface::_DrawCursor(IntRect area) const
+@@ -855,6 +855,24 @@ HWInterface::_DrawCursor(IntRect area) const
  void
  HWInterface::_CopyToFront(uint8* src, uint32 srcBPR, int32 x, int32 y,
  	int32 right, int32 bottom) const
@@ -402,10 +402,10 @@ index 332a440a..2d21ab94 100644
  	if (fRotation != 0) {
  		_CopyToFrontRotated(src, srcBPR, x, y, right, bottom);
 diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
-index 75e6a3d6..93cf1794 100644
+index 3fcfe660..5770a084 100644
 --- a/src/servers/app/drawing/HWInterface.h
 +++ b/src/servers/app/drawing/HWInterface.h
-@@ -77,6 +77,11 @@ public:
+@@ -81,6 +81,11 @@ public:
  };
  
  
@@ -417,7 +417,7 @@ index 75e6a3d6..93cf1794 100644
  class HWInterface : protected MultiLocker {
  public:
  								HWInterface();
-@@ -254,6 +259,12 @@ protected:
+@@ -266,6 +271,12 @@ protected:
  	// does the actual transfer and handles color space conversion
  			void				_CopyToFront(uint8* src, uint32 srcBPR, int32 x,
  									int32 y, int32 right, int32 bottom) const;
@@ -431,7 +431,7 @@ index 75e6a3d6..93cf1794 100644
  									uint32 srcBPR, int32 x, int32 y,
  									int32 right, int32 bottom) const;
 diff --git a/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp b/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
-index 53fa2e0d..e8e3515a 100644
+index 62c45924..e0b566dd 100644
 --- a/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
 @@ -44,6 +44,8 @@
@@ -451,7 +451,7 @@ index 53fa2e0d..e8e3515a 100644
  	fAccelerantImage(-1),
  	fAccelerantHook(NULL),
  	fEngineToken(NULL),
-@@ -208,8 +211,19 @@ AccelerantHWInterface::Initialize()
+@@ -214,8 +217,19 @@ AccelerantHWInterface::Initialize()
  				continue;
  			}
  
@@ -472,7 +472,7 @@ index 53fa2e0d..e8e3515a 100644
  
  			close(fCardFD);
  			// _OpenAccelerant() failed, try to open next graphics card
-@@ -1647,6 +1661,53 @@ AccelerantHWInterface::_CopyBackToFront(/*const*/ BRegion& region)
+@@ -1723,6 +1737,53 @@ AccelerantHWInterface::_CopyBackToFront(/*const*/ BRegion& region)
  // #pragma mark -
  
  
@@ -527,10 +527,10 @@ index 53fa2e0d..e8e3515a 100644
  AccelerantHWInterface::_DrawCursor(IntRect area) const
  {
 diff --git a/src/servers/app/drawing/interface/local/AccelerantHWInterface.h b/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
-index 38b0f457..dedd3b33 100644
+index 5158bf71..dd04eeb3 100644
 --- a/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
 +++ b/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
-@@ -95,8 +95,13 @@ protected:
+@@ -99,8 +99,13 @@ protected:
  	virtual	void				_CopyBackToFront(/*const*/ BRegion& region);
  
  	virtual	void				_DrawCursor(IntRect area) const;
@@ -544,7 +544,7 @@ index 38b0f457..dedd3b33 100644
  			int					_OpenGraphicsDevice(int deviceNumber);
  			bool				_RecursiveScan(const char* directory, int deviceNumber,
  									int& count, char* _path);
-@@ -120,6 +125,9 @@ private:
+@@ -126,6 +131,9 @@ private:
  
  private:
  			int					fCardFD;

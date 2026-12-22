@@ -24,7 +24,7 @@ before and after:
 	the same, B_RGBA32 with B_OP_ALPHA                    4903 -> 7110/s
 
 diff --git a/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h b/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
-index d4769e4f..c186d29f 100644
+index 9384838a..d8a4509a 100644
 --- a/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
 +++ b/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
 @@ -11,6 +11,7 @@

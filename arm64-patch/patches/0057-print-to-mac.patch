@@ -57,10 +57,10 @@ has is removed; printers made by hand are left alone; without a launcher
 that offers the list nothing changes.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index e2d771c5..efb95199 100644
+index deacd5cf..1bf0db18 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -223,6 +223,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
+@@ -224,6 +224,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
  	Locale
  	Network
  	Notifications
@@ -68,16 +68,16 @@ index e2d771c5..efb95199 100644
  	Screen
  	Shortcuts
  	Time
-@@ -284,6 +285,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+@@ -285,6 +286,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
  	notification_server
  	package_daemon
  	power_daemon
 +	print_addon_server
 +	print_server
  	registrar
+ 	rotation_daemon
  	syslog_daemon
- ] ;
-@@ -339,9 +342,15 @@ SYSTEM_ADD_ONS_MEDIA =
+@@ -341,9 +344,15 @@ SYSTEM_ADD_ONS_MEDIA =
  
  SYSTEM_ADD_ONS_MEDIA_PLUGINS =  ;
  
@@ -96,10 +96,10 @@ index e2d771c5..efb95199 100644
  SYSTEM_ADD_ONS_SCREENSAVERS = ;
  
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 4d716550..f96c6e03 100644
+index fb14c27f..fa628c48 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -309,7 +309,10 @@ AddSymlinkToPackage bin : trash : untrash ;
+@@ -325,7 +325,10 @@ AddSymlinkToPackage bin : trash : untrash ;
  AddSymlinkToPackage bin : less : more ;
  
  # scripts and data files
@@ -112,10 +112,10 @@ index 4d716550..f96c6e03 100644
  AddFilesToPackage boot : $(bootScripts) ;
  
 diff --git a/data/launch/user b/data/launch/user
-index c35a0c20..e09bec75 100644
+index b309bb4b..78c9b9a4 100644
 --- a/data/launch/user
 +++ b/data/launch/user
-@@ -81,6 +81,13 @@ target desktop {
+@@ -88,6 +88,13 @@ target desktop {
  		on network_available
  	}
  

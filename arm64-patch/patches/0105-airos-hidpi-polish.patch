@@ -102,10 +102,10 @@ index e7ac6fe3..4eb9e263 100644
  	BPrivate::gWidthBuffer = NULL;
  
 diff --git a/src/kits/interface/Menu.cpp b/src/kits/interface/Menu.cpp
-index c76b5fd7..4cb27271 100644
+index 095bac63..aaf23caa 100644
 --- a/src/kits/interface/Menu.cpp
 +++ b/src/kits/interface/Menu.cpp
-@@ -2686,10 +2686,7 @@ void
+@@ -2700,10 +2700,7 @@ void
  BMenu::_ComputeColumnLayout(int32 index, bool bestFit, bool moveItems,
  	BRect* overrideFrame, BRect& frame)
  {
@@ -117,7 +117,7 @@ index c76b5fd7..4cb27271 100644
  	bool submenu = false;
  
  	if (index > 0)
-@@ -2713,17 +2710,7 @@ BMenu::_ComputeColumnLayout(int32 index, bool bestFit, bool moveItems,
+@@ -2727,17 +2724,7 @@ BMenu::_ComputeColumnLayout(int32 index, bool bestFit, bool moveItems,
  
  		if (item->fModifiers && item->fShortcutChar) {
  			width += font.Size();
@@ -136,7 +136,7 @@ index c76b5fd7..4cb27271 100644
  		}
  
  		item->fBounds.left = 0.0f;
-@@ -2739,22 +2726,7 @@ BMenu::_ComputeColumnLayout(int32 index, bool bestFit, bool moveItems,
+@@ -2753,22 +2740,7 @@ BMenu::_ComputeColumnLayout(int32 index, bool bestFit, bool moveItems,
  	}
  
  	// Compute the extra space needed for shortcuts and submenus
@@ -161,7 +161,7 @@ index c76b5fd7..4cb27271 100644
  		frame.right += ItemAt(0)->Frame().Height() / 2;
  		fHasSubmenus = true;
 diff --git a/src/kits/interface/MenuItem.cpp b/src/kits/interface/MenuItem.cpp
-index ac8560cb..30418bf2 100644
+index 89020aa9..8037cc2d 100644
 --- a/src/kits/interface/MenuItem.cpp
 +++ b/src/kits/interface/MenuItem.cpp
 @@ -17,7 +17,6 @@
@@ -172,7 +172,7 @@ index ac8560cb..30418bf2 100644
  #include <ControlLook.h>
  #include <MenuItem.h>
  #include <Shape.h>
-@@ -802,38 +801,9 @@ BMenuItem::_DrawShortcutSymbol(bool submenus)
+@@ -810,38 +809,9 @@ BMenuItem::_DrawShortcutSymbol(bool submenus)
  	} else
  		fSuper->DrawChar(fShortcutChar, where + BPoint(0, ascent));
  

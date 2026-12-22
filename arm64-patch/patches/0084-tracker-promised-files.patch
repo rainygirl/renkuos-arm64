@@ -59,7 +59,7 @@ index 00000000..b1af2c0e
 +
 +#endif	// _PROMISED_FILES_H
 diff --git a/src/kits/tracker/FSClipboard.cpp b/src/kits/tracker/FSClipboard.cpp
-index dd1973ab..778ebca6 100644
+index 3a51123a..e465d551 100644
 --- a/src/kits/tracker/FSClipboard.cpp
 +++ b/src/kits/tracker/FSClipboard.cpp
 @@ -41,6 +41,8 @@ All rights reserved.

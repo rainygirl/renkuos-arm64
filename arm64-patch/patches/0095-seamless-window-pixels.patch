@@ -436,10 +436,10 @@ index 91bd8788..e7ac6fe3 100644
  	hidden or leave the current workspace, so that get_window_preview() can
  	still show it, until this application takes it back or quits. Windows
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 9aab829a..6bdeaa9b 100644
+index bb6ce967..8f33f6d4 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -2757,6 +2757,90 @@ Desktop::WindowAction(int32 windowToken, int32 action)
+@@ -2816,6 +2816,90 @@ Desktop::WindowAction(int32 windowToken, int32 action)
  }
  
  
@@ -531,10 +531,10 @@ index 9aab829a..6bdeaa9b 100644
  Desktop::WriteWindowList(team_id team, BPrivate::LinkSender& sender)
  {
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index ad9af588..9c51869b 100644
+index 0ca9e064..5a0f19f4 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -268,6 +268,9 @@ public:
+@@ -271,6 +271,9 @@ public:
  			void				MinimizeApplication(team_id team);
  			void				BringApplicationToFront(team_id team);
  			void				WindowAction(int32 windowToken, int32 action);
@@ -545,10 +545,10 @@ index ad9af588..9c51869b 100644
  			void				WriteWindowList(team_id team,
  									BPrivate::LinkSender& sender);
 diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
-index 63d86f27..9e51f788 100644
+index 2c70b22c..b4e2ce13 100644
 --- a/src/servers/app/ServerApp.cpp
 +++ b/src/servers/app/ServerApp.cpp
-@@ -3676,6 +3676,29 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -3677,6 +3677,29 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			break;
  		}
  
@@ -579,7 +579,7 @@ index 63d86f27..9e51f788 100644
  		{
  			// RenkuOS: the program drags one of its windows by a title bar
 diff --git a/src/servers/app/ServerWindow.cpp b/src/servers/app/ServerWindow.cpp
-index fc2cfb00..054527b9 100644
+index df6c5f9c..3b221697 100644
 --- a/src/servers/app/ServerWindow.cpp
 +++ b/src/servers/app/ServerWindow.cpp
 @@ -1067,6 +1067,12 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
@@ -596,7 +596,7 @@ index fc2cfb00..054527b9 100644
  			DTRACE(("ServerWindow %s: Message AS_SYNC\n", Title()));
  			// the synchronisation works by the fact that the client
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 92221024..93565272 100644
+index 3b62e9c1..3a0de75b 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -16,8 +16,10 @@
@@ -653,7 +653,7 @@ index 92221024..93565272 100644
  }
  
  
-@@ -939,7 +954,8 @@ Window::ReloadDecor()
+@@ -935,7 +950,8 @@ Window::ReloadDecor()
  	stack->SetDecorator(decorator);
  	// It must draw to the buffer that is shown when compositing.
  	if (fBufferInterface.IsSet())
@@ -663,7 +663,7 @@ index 92221024..93565272 100644
  
  	fWindowBehaviour.SetTo(windowBehaviour);
  
-@@ -981,7 +997,7 @@ void
+@@ -977,7 +993,7 @@ void
  Window::GetEffectiveDrawingRegion(View* view, BRegion& region)
  {
  	if (!fEffectiveDrawingRegionValid) {
@@ -672,7 +672,7 @@ index 92221024..93565272 100644
  		if (fUpdateRequested && !fInUpdate) {
  			// We requested an update, but the client has not started it yet,
  			// so it is only allowed to draw outside the pending update sessions
-@@ -2169,6 +2185,12 @@ Window::_TransferToUpdateSession(BRegion* contentDirtyRegion)
+@@ -2166,6 +2182,12 @@ Window::_TransferToUpdateSession(BRegion* contentDirtyRegion)
  	if (contentDirtyRegion->CountRects() <= 0)
  		return;
  
@@ -685,7 +685,7 @@ index 92221024..93565272 100644
  //fDrawingEngine->FillRegion(*contentDirtyRegion, sPendingColor);
  //snooze(20000);
  
-@@ -2229,6 +2251,13 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2226,6 +2248,13 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  	fCurrentUpdateSession = fPendingUpdateSession;
  	fPendingUpdateSession = temp;
  	fPendingUpdateSession->SetUsed(false);
@@ -699,7 +699,7 @@ index 92221024..93565272 100644
  	// all drawing command from the client
  	// will have the dirty region from the update
  	// session enforced
-@@ -2251,7 +2280,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2248,7 +2277,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  		return;
  	}
  
@@ -708,7 +708,7 @@ index 92221024..93565272 100644
  
  //if (!fCurrentUpdateSession->IsExpose()) {
  ////sCurrentColor.red = rand() % 255;
-@@ -2285,7 +2314,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2282,7 +2311,7 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  	// would show the background alone: until the client is done, it keeps
  	// what was there, except where the background is new.
  	// A frame being drawn right now has to finish first.
@@ -717,7 +717,7 @@ index 92221024..93565272 100644
  		? fDesktop->GetCompositor() : NULL;
  	if (compositor != NULL && compositor->Lock()) {
  		BAutolock _(fUpdatingLock);
-@@ -2296,10 +2325,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2293,10 +2322,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  		compositor->Unlock();
  	}
  
@@ -732,7 +732,7 @@ index 92221024..93565272 100644
  	} // else the background was cleared already
  
  	fRegionPool.Recycle(dirty);
-@@ -2312,6 +2342,7 @@ Window::EndUpdate()
+@@ -2309,6 +2339,7 @@ Window::EndUpdate()
  	// NOTE: see comment in _BeginUpdate()
  
  	bool ended = fInUpdate;
@@ -740,7 +740,7 @@ index 92221024..93565272 100644
  	BRegion shown;
  	if (fInUpdate) {
  		if (fBufferInterface.IsSet()) {
-@@ -2322,15 +2353,23 @@ Window::EndUpdate()
+@@ -2319,15 +2350,23 @@ Window::EndUpdate()
  		// re-enable copy to front
  		fDrawingEngine->SetCopyToFrontEnabled(true);
  
@@ -771,7 +771,7 @@ index 92221024..93565272 100644
  		}
  
  		fCurrentUpdateSession->SetUsed(false);
-@@ -2359,6 +2398,228 @@ Window::EndUpdate()
+@@ -2356,6 +2395,228 @@ Window::EndUpdate()
  	} else {
  		fUpdateRequested = false;
  	}
@@ -1000,7 +1000,7 @@ index 92221024..93565272 100644
  }
  
  
-@@ -2495,7 +2756,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
+@@ -2492,7 +2753,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
  	Window* remainingTop = fCurrentStack->TopLayerWindow();
  	if (remainingTop != NULL) {
  		if (decorator != NULL)
@@ -1009,7 +1009,7 @@ index 92221024..93565272 100644
  		// propagate focus to the decorator
  		remainingTop->SetFocus(remainingTop->IsFocus());
  		remainingTop->SetLook(remainingTop->Look(), NULL);
-@@ -2565,7 +2826,7 @@ Window::AddWindowToStack(Window* window)
+@@ -2562,7 +2823,7 @@ Window::AddWindowToStack(Window* window)
  	// draw to the one that is shown.
  	if (fBufferInterface.IsSet() && decorator != NULL) {
  		decorator->SetDrawingEngine(
@@ -1018,7 +1018,7 @@ index 92221024..93565272 100644
  	}
  	fDesktop->RebuildAndRedrawAfterWindowChange(TopLayerStackWindow(), dirty);
  	window->SetFocus(window->IsFocus());
-@@ -2614,7 +2875,7 @@ Window::MoveToTopStackLayer()
+@@ -2611,7 +2872,7 @@ Window::MoveToTopStackLayer()
  	if (decorator == NULL)
  		return false;
  	bool wasOnTop = fCurrentStack->TopLayerWindow() == this;
@@ -1028,7 +1028,7 @@ index 92221024..93565272 100644
  	decorator->SetTopTab(PositionInStack());
  	bool moved = fCurrentStack->MoveToTopLayer(this);
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 0219aa4c..891cd308 100644
+index 6e476980..d0d3e3f4 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -30,6 +30,9 @@
@@ -1062,7 +1062,7 @@ index 0219aa4c..891cd308 100644
  class Window {
  public:
  								Window(const BRect& frame, const char *name,
-@@ -233,7 +250,22 @@ public:
+@@ -239,7 +256,22 @@ public:
  									{ return fUpdateRequested; }
  
  			DrawingEngine*		GetDrawingEngine() const
@@ -1085,10 +1085,10 @@ index 0219aa4c..891cd308 100644
  
  			// managing a region pool
  			::RegionPool*		RegionPool()
-@@ -546,6 +578,23 @@ private:
- 			// one: kUpdateWaiting until frame fUpdateFrame, then kUpdateDue.
- 			int32				fDeferredUpdate;
+@@ -554,6 +586,23 @@ private:
  			uint32				fUpdateFrame;
+ 			// See CompositeContentRegion().
+ 			BRegion				fCompositeContentRegion;
 +
 +			// RenkuOS (from air/OS): whole-content captures, see
 +			// StartCapture(). Last, for the same reason.
@@ -1110,22 +1110,13 @@ index 0219aa4c..891cd308 100644
  
  
 diff --git a/src/servers/app/decorator/DecorManager.cpp b/src/servers/app/decorator/DecorManager.cpp
-index 3364a062..aa598e31 100644
+index 85ef2865..91437a61 100644
 --- a/src/servers/app/decorator/DecorManager.cpp
 +++ b/src/servers/app/decorator/DecorManager.cpp
-@@ -183,7 +183,7 @@ DecorManager::AllocateDecorator(Window* window)
- 	if (window == fPreviewWindow) {
- 		if (fPreviewDecor != NULL) {
- 			return fPreviewDecor->AllocateDecorator(window->Desktop(),
--				window->GetDrawingEngine(), window->Frame(), window->Title(),
-+				window->ScreenDrawingEngine(), window->Frame(), window->Title(),
- 				window->Look(), window->Flags());
- 		} else {
- 			fPreviewWindow = NULL;
-@@ -191,7 +191,7 @@ DecorManager::AllocateDecorator(Window* window)
- 	}
- 
- 	return fCurrentDecor->AllocateDecorator(window->Desktop(),
+@@ -201,7 +201,7 @@ DecorManager::AllocateDecorator(Window* window)
+ 	// the lock; it locks the desktop, which must not happen while we hold
+ 	// fLock.
+ 	return decor->AllocateDecorator(window->Desktop(),
 -		window->GetDrawingEngine(), window->Frame(), window->Title(),
 +		window->ScreenDrawingEngine(), window->Frame(), window->Title(),
  		window->Look(), window->Flags());

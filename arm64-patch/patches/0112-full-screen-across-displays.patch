@@ -431,7 +431,7 @@ index 2063db85..a8fbb1c6 100644
  	MoveTo(static_cast<BWindow*>(this)->AlertPosition(frame));
  		// Hidden by BAlert::AlertPosition()
 diff --git a/src/kits/interface/Window.cpp b/src/kits/interface/Window.cpp
-index 18c651aa..ee09af68 100644
+index acee76a3..3a8a741e 100644
 --- a/src/kits/interface/Window.cpp
 +++ b/src/kits/interface/Window.cpp
 @@ -48,6 +48,7 @@
@@ -442,7 +442,7 @@ index 18c651aa..ee09af68 100644
  #include <ToolTipWindow.h>
  #include <UnicodeChar.h>
  #include <WindowPrivate.h>
-@@ -2550,7 +2551,8 @@ BWindow::CenterIn(const BRect& rect)
+@@ -2566,7 +2567,8 @@ BWindow::CenterIn(const BRect& rect)
  void
  BWindow::CenterOnScreen()
  {

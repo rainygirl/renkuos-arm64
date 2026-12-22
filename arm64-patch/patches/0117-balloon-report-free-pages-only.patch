@@ -67,10 +67,10 @@ index 89c3c18a..cd991727 100644
  				more = false;
  				break;
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index a14bd4c7..3ac7b273 100644
+index db9d7876..65ac0d59 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
-@@ -3076,8 +3076,11 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3257,8 +3257,11 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  	// consider cached pages. If there are only few free pages and many cached
  	// ones, the odds are that we won't find enough contiguous ones, so we skip
  	// the first iteration in this case.
@@ -83,7 +83,7 @@ index a14bd4c7..3ac7b273 100644
  
  	page_num_t searched = 0;
  		// pages looked at since the queues were locked
-@@ -3108,7 +3111,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3289,7 +3292,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  		}
  
  		if (start + length > end) {
@@ -92,7 +92,7 @@ index a14bd4c7..3ac7b273 100644
  				// The first iteration with free pages only was unsuccessful.
  				// Try again also considering cached pages.
  				useCached = true;
-@@ -3116,11 +3119,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3297,11 +3300,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  				continue;
  			}
  

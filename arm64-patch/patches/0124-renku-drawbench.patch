@@ -13,10 +13,10 @@ output (0123 was checked so).
 	renku_drawbench --check
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index c1bf6375..cfe04199 100644
+index e1a998a2..39025218 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -95,6 +95,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -96,6 +96,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	vm_cliptool
  	renku_grow_boot
  	renku_resize
@@ -25,7 +25,7 @@ index c1bf6375..cfe04199 100644
  	renku_webdavd
  	resattr
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 9b7aeef9..4cbba04e 100644
+index 8a0bb108..e711162a 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -22,6 +22,7 @@ AddResources mimeset : mimeset.rdef ;
@@ -36,7 +36,7 @@ index 9b7aeef9..4cbba04e 100644
  AddResources renku_drop : renku_drop.rdef ;
  AddResources renku_mac : renku_mac.rdef ;
  AddResources notify : notify.rdef ;
-@@ -187,6 +188,11 @@ StdBinCommands
+@@ -188,6 +189,11 @@ StdBinCommands
  	renku_resize.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  

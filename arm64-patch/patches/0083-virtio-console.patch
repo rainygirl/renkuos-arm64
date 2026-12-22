@@ -23,10 +23,10 @@ writes of up to 64 KiB at a time.
 (AGENTS.md's "no virtio-console exists in Haiku" is no longer so.)
 ---
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 1b624288..4a72ef4d 100644
+index 7608a4b4..28652e26 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -197,6 +197,11 @@ AddNewDriversToPackage audio hmulti :
+@@ -213,6 +213,11 @@ AddNewDriversToPackage audio hmulti :
  AddNewDriversToPackage hyperv :
  	hyperv_ic@x86,x86_64,arm64
  	;
@@ -80,7 +80,7 @@ index 00000000..d6fef283
 +
 +#endif	// _VIRTIO_CONSOLE_DRIVER_H
 diff --git a/headers/private/virtio/virtio.h b/headers/private/virtio/virtio.h
-index 29a13a0a..81c8515e 100644
+index 6131a152..c02df0a9 100644
 --- a/headers/private/virtio/virtio.h
 +++ b/headers/private/virtio/virtio.h
 @@ -36,7 +36,7 @@

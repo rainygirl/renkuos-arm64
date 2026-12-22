@@ -8,10 +8,10 @@ and glu_devel, which the RenkuPorts repository has), shows it, in
 Deskbar's Demos menu; glu, which it needs, comes onto the image with it.
 ---
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 4cbc3e66..7a1baff3 100644
+index 613e86e1..d9c7aa66 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -310,6 +310,7 @@ rule DefineDefaultBuildProfiles
+@@ -344,6 +344,7 @@ rule DefineDefaultBuildProfiles
  			if $(TARGET_PACKAGING_ARCH) = arm64 {
  				AddHaikuImageSystemPackages
  					mesa_virgl
@@ -20,10 +20,10 @@ index 4cbc3e66..7a1baff3 100644
  			}
  
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 0cdd4453..3950b408 100644
+index 0787819d..396a72d0 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -242,6 +242,11 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
+@@ -243,6 +243,11 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
  ] ;
  
  SYSTEM_DEMOS = ;

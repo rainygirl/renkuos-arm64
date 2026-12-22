@@ -34,10 +34,10 @@ Verified against RenkuOS/Source ba4356ca with patches 0001-0051 applied
 
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 6a89e024..cfe37d48 100644
+index d8e3cb0c..8112a714 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renice
  	renku_grow_boot
  	renku_resize
@@ -46,7 +46,7 @@ index 6a89e024..cfe37d48 100644
  	resattr
  	resizefs
 diff --git a/data/launch/user b/data/launch/user
-index a41f5e75..c35a0c20 100644
+index e7705150..b309bb4b 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -24,6 +24,13 @@ target desktop {
@@ -64,7 +64,7 @@ index a41f5e75..c35a0c20 100644
  		launch /system/apps/LaunchBox
  		if setting ~/config/settings/LaunchBox/main_settings autostart
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index cefff76f..6a3f04be 100644
+index e7c83990..11c10a1e 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -19,6 +19,7 @@ AddResources fortune : fortune.rdef ;
@@ -75,7 +75,7 @@ index cefff76f..6a3f04be 100644
  AddResources renku_resize : renku_resize.rdef ;
  AddResources notify : notify.rdef ;
  AddResources setmime : setmime.rdef ;
-@@ -182,6 +183,12 @@ StdBinCommands
+@@ -183,6 +184,12 @@ StdBinCommands
  	renku_resize.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  

@@ -199,7 +199,7 @@ Both are attached to the
 as `renku-arm64-current.iso` and `renku-arm64-live-current.iso`; MacRenkuOS
 fetches the latter by that name, so a release must keep it.
 
-Both are built on RenkuOS/Source `ba4356ca6d`, whose kernel unlocks the
+Both are built on RenkuOS/Source `4e920a21cf`, whose kernel unlocks the
 cache that `madvise(MADV_FREE)` used to leave locked, so a `munmap()` after
 it no longer panics with "double lock". The RENKU Apps packages on them are
 the very files RENKU Apps publishes (`0071`; `tools/pkgman-packages.sh
@@ -701,7 +701,7 @@ requests at a time (`0121`);
 `RENKU_BOOT_BUS=usb` puts it back on USB. Devices interrupt through MSIs,
 spread over the processors (`0122`), and app_server scales pictures with
 NEON (`0123`). Virtio devices now hear which features the driver took
-(`0126`, fixed upstream too, after the commit this image builds), so the disk and the network interrupt and are
+(upstream `795d52a6`, which was `0126` here), so the disk and the network interrupt and are
 notified only when needed (`0125`): sending from RenkuOS 43 -> 67 MB/s.
 An idle processor polls briefly before it sleeps when its wake-ups come
 soon (`0128`), and TCP acknowledges without a detour through a timer
@@ -905,7 +905,7 @@ fails with the new screen and the difference in red next to the logs, and a
 UI change that is meant goes in with its new screenshot copied into
 `tests/baselines/`. And it takes the network interface down and up three
 times while data comes in from the Mac and goes out to the net, after which
-the guest must still answer (`0110`).
+the guest must still answer (upstream `46e1e1ff09`, which was `0110` here).
 
 A guest that stops answering is looked into by the test itself: QEMU's
 vCPU registers, five times (`fail-<n>-cpus.txt`), then the kernel debugger

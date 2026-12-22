@@ -20,10 +20,10 @@ understood, it is left to the user.)
 
 ---
 diff --git a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
-index f1e18d44..6b4b7ddf 100644
+index b19a37a8..a66599b3 100644
 --- a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
 +++ b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
-@@ -1229,6 +1229,73 @@ usb_disk_synchronize(device_lun *lun, bool force)
+@@ -1382,6 +1382,73 @@ usb_disk_synchronize(device_lun *lun, bool force)
  }
  
  
@@ -97,7 +97,7 @@ index f1e18d44..6b4b7ddf 100644
  //
  //#pragma mark - Device Attach/Detach Notifications and Callback
  //
-@@ -2154,6 +2221,17 @@ usb_disk_ioctl(void *cookie, uint32 op, void *buffer, size_t length)
+@@ -2307,6 +2374,17 @@ usb_disk_ioctl(void *cookie, uint32 op, void *buffer, size_t length)
  			return usb_disk_synchronize(lun, true);
  		}
  

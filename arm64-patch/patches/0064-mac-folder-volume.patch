@@ -29,7 +29,7 @@ mounts it (mount -t userlandfs -p renku_macfs /Mac); with nothing offered
 at that address the mount fails at once (3 s at most to connect) and /Mac
 is removed again.
 diff --git a/build/jam/images/HaikuImage b/build/jam/images/HaikuImage
-index f9f1175f..c2770da3 100644
+index e4f0b513..65e30488 100644
 --- a/build/jam/images/HaikuImage
 +++ b/build/jam/images/HaikuImage
 @@ -39,6 +39,13 @@ if $(HAIKU_BUILD_TYPE) = test {
@@ -47,10 +47,10 @@ index f9f1175f..c2770da3 100644
  	if $(TARGET_ARCH) = x86_64 {
  		AddPackageFilesToHaikuImage system packages
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index b7b56350..e9b351de 100644
+index 85c6c075..3c2eafb9 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -315,7 +315,7 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
+@@ -331,7 +331,7 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
  	# (the printers of the Mac running this guest, set up at every boot by
  	# data/launch/user's renku-mac-printers job)
  if $(architecture) = arm64 {
@@ -74,7 +74,7 @@ index a5c6d59c..4f44cf5e 100644
  # libs
  local userlandfsLibs = [ FFilterByBuildFeatures
 diff --git a/build/jam/repositories/Renku b/build/jam/repositories/Renku
-index 895b8f62..e84d8701 100644
+index 431e04f1..92d1b76f 100644
 --- a/build/jam/repositories/Renku
 +++ b/build/jam/repositories/Renku
 @@ -37,6 +37,12 @@ if $(HAIKU_IS_BOOTSTRAP) != 1
@@ -91,10 +91,10 @@ index 895b8f62..e84d8701 100644
  	packages += haiku_unittests ;
  }
 diff --git a/data/launch/user b/data/launch/user
-index 1d68d3b3..724eccc3 100644
+index a42620f7..f3267ec9 100644
 --- a/data/launch/user
 +++ b/data/launch/user
-@@ -95,6 +95,13 @@ target desktop {
+@@ -102,6 +102,13 @@ target desktop {
  		on network_available
  	}
  
@@ -135,13 +135,13 @@ index 00000000..594d7fe5
 +rmdir "$mountPoint" 2>/dev/null
 +exit 0
 diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
-index 8b29b05c..4256e208 100644
+index fa3f42af..04c3929b 100644
 --- a/src/add-ons/kernel/file_systems/Jamfile
 +++ b/src/add-ons/kernel/file_systems/Jamfile
-@@ -16,6 +16,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems ntfs ;
- SubInclude HAIKU_TOP src add-ons kernel file_systems packagefs ;
+@@ -17,6 +17,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems packagefs ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems ramfs ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems reiserfs ;
+ SubInclude HAIKU_TOP src add-ons kernel file_systems squashfs ;
 +SubInclude HAIKU_TOP src add-ons kernel file_systems renku_macfs ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;

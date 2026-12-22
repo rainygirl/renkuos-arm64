@@ -32,7 +32,7 @@ retry mechanism of its own, where any other transient failure would
 have the exact same fatal, silent effect).
 
 diff --git a/src/bin/autologin.cpp b/src/bin/autologin.cpp
-index 76c69c1f5f3..c03bc774bda 100644
+index 76c69c1f..c03bc774 100644
 --- a/src/bin/autologin.cpp
 +++ b/src/bin/autologin.cpp
 @@ -8,6 +8,8 @@

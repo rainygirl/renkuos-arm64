@@ -81,10 +81,10 @@ index 10d2c8c0..58eae766 100644
  				sUnusedVnodes++;
  			}
 diff --git a/src/system/kernel/fs/vfs.cpp b/src/system/kernel/fs/vfs.cpp
-index c8624a6f..1f49bc3e 100644
+index 3d7f3106..ed73e24a 100644
 --- a/src/system/kernel/fs/vfs.cpp
 +++ b/src/system/kernel/fs/vfs.cpp
-@@ -1399,6 +1399,72 @@ free_unused_vnodes(int32 level)
+@@ -1437,6 +1437,72 @@ free_unused_vnodes(int32 level)
  }
  
  
@@ -157,7 +157,7 @@ index c8624a6f..1f49bc3e 100644
  /*!	\brief Thread that frees vnodes.
  
  	Freeing vnodes usually requires acquiring filesystem locks and sometimes doing
-@@ -1409,12 +1475,18 @@ free_unused_vnodes(int32 level)
+@@ -1447,12 +1513,18 @@ free_unused_vnodes(int32 level)
  static status_t
  vnode_undertaker(void*)
  {
@@ -178,7 +178,7 @@ index c8624a6f..1f49bc3e 100644
  		}
  
  		while (true) {
-@@ -1429,6 +1501,11 @@ vnode_undertaker(void*)
+@@ -1467,6 +1539,11 @@ vnode_undertaker(void*)
  
  		if (atomic_get_and_set(&sFreeUnusedVnodes, 0) != 0)
  			free_unused_vnodes();

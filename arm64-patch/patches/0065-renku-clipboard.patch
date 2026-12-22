@@ -28,10 +28,10 @@ types: text/plain (UTF-8), text/rtf, image/png.
 
 `renku_clipboard --copy` and `--paste` are a Terminal's pbcopy and pbpaste.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 02063022..9d5e14a5 100644
+index 01bcb2e6..03c84dff 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -87,6 +87,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	reindex
  	release
  	renice
@@ -40,7 +40,7 @@ index 02063022..9d5e14a5 100644
  	renku_grow_boot
  	renku_resize
 diff --git a/data/launch/user b/data/launch/user
-index 724eccc3..c4f2c679 100644
+index f3267ec9..833d10a0 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -21,6 +21,13 @@ target desktop {
@@ -58,10 +58,10 @@ index 724eccc3..c4f2c679 100644
  		launch /bin/renku_drop
  		no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index eb902039..65179ac7 100644
+index 0f038e24..41b528b6 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
-@@ -302,6 +302,7 @@ SubInclude HAIKU_TOP src bin pkgman ;
+@@ -303,6 +303,7 @@ SubInclude HAIKU_TOP src bin pkgman ;
  SubInclude HAIKU_TOP src bin power ;
  SubInclude HAIKU_TOP src bin query ;
  SubInclude HAIKU_TOP src bin rc ;

@@ -20,10 +20,10 @@ no agent port shows up within 3 s, as under the launcher, which shares the
 clipboard through renku_clipboard (0065) instead.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index b3ebbc78..23e71e02 100644
+index 8b3154aa..9b5b42a1 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -91,6 +91,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -92,6 +92,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renku_drop
  	renku_mac
  	renku_windows
@@ -31,20 +31,20 @@ index b3ebbc78..23e71e02 100644
  	renku_grow_boot
  	renku_resize
  	renku_apps
-@@ -293,6 +294,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
- 	print_server
+@@ -295,6 +296,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
  	registrar
+ 	rotation_daemon
  	syslog_daemon
 +	vm_agent
  ] ;
  
  SYSTEM_NETWORK_DEVICES =
 diff --git a/data/launch/user b/data/launch/user
-index 2e6bfffe..0a3b5ab8 100644
+index db918a5b..bde68604 100644
 --- a/data/launch/user
 +++ b/data/launch/user
-@@ -72,6 +72,16 @@ target desktop {
- 		no_safemode
+@@ -79,6 +79,16 @@ target desktop {
+ 		if file_exists /dev/sensor/accelerometer
  	}
  
 +	# vm_agent (air/OS's, arm64-patch 0085): the clipboard and files shared
@@ -61,10 +61,10 @@ index 2e6bfffe..0a3b5ab8 100644
  		launch /bin/sh ~/config/settings/boot/UserBootscript
  	}
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index a729e13d..f09e45d2 100644
+index cf06a400..5fdac35a 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
-@@ -313,6 +313,7 @@ SubInclude HAIKU_TOP src bin query ;
+@@ -314,6 +314,7 @@ SubInclude HAIKU_TOP src bin query ;
  SubInclude HAIKU_TOP src bin rc ;
  SubInclude HAIKU_TOP src bin renku_clipboard ;
  SubInclude HAIKU_TOP src bin renku_windows ;
@@ -237,12 +237,12 @@ index 00000000..dbff753b
 +	return 0;
 +}
 diff --git a/src/servers/Jamfile b/src/servers/Jamfile
-index 327d0c2f..f82e4caf 100644
+index cd2cc5d9..72ed3dba 100644
 --- a/src/servers/Jamfile
 +++ b/src/servers/Jamfile
-@@ -20,3 +20,4 @@ SubInclude HAIKU_TOP src servers print ;
- SubInclude HAIKU_TOP src servers print_addon ;
+@@ -21,3 +21,4 @@ SubInclude HAIKU_TOP src servers print_addon ;
  SubInclude HAIKU_TOP src servers registrar ;
+ SubInclude HAIKU_TOP src servers rotation_daemon ;
  SubInclude HAIKU_TOP src servers syslog_daemon ;
 +SubInclude HAIKU_TOP src servers vm_agent ;
 diff --git a/src/servers/vm_agent/Clipboard.cpp b/src/servers/vm_agent/Clipboard.cpp

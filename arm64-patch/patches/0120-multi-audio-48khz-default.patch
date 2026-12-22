@@ -29,7 +29,7 @@ saves its settings with "renku:rate chosen", and a rate chosen in Media
 preferences from then on is kept.
 
 diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
-index 33484ec..6d3c2f0 100644
+index ed5e8f37..05c448e6 100644
 --- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
 +++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
 @@ -38,6 +38,9 @@
@@ -42,7 +42,7 @@ index 33484ec..6d3c2f0 100644
  // The buffer lengths offered besides the driver's default, in frames. Shorter
  // buffers mean less latency and more wake-ups; the driver rounds a request to
  // what its hardware can do. One step between each doubling up to 512, three
-@@ -718,7 +721,16 @@ MultiAudioNode::NodeRegistered()
+@@ -719,7 +722,16 @@ MultiAudioNode::NodeRegistered()
  	int32 parameterID = 0;
  	const void *data;
  	ssize_t size;
@@ -59,7 +59,7 @@ index 33484ec..6d3c2f0 100644
  		if (fConfig.FindData("parameterData", B_RAW_TYPE, index, &data, &size)
  				== B_OK) {
  			SetParameterValue(parameterID, TimeSource()->Now(), data, size);
-@@ -3699,6 +3711,7 @@ MultiAudioNode::GetConfigurationFor(BMessage* message)
+@@ -3708,6 +3720,7 @@ MultiAudioNode::GetConfigurationFor(BMessage* message)
  	}
  
  	free(buffer);
@@ -68,7 +68,7 @@ index 33484ec..6d3c2f0 100644
  	return B_OK;
  }
 diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
-index 999a942..ecb8971 100644
+index 999a9421..ecb8971e 100644
 --- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
 +++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
 @@ -126,7 +126,14 @@ convert_from_media_format(uint32 format)

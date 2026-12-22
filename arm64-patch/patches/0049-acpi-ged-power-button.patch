@@ -26,10 +26,10 @@ listens to, was only built for x86.
 run-qemu-renku-arm64.sh keeps asking renku_webdavd for the shutdown as well:
 images from before this patch need it.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 2554df15..04873856 100644
+index 2bd2599a..305b0e18 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -407,6 +407,8 @@ SYSTEM_ADD_ONS_DRIVERS_POWER = [ FFilterByBuildFeatures
+@@ -409,6 +409,8 @@ SYSTEM_ADD_ONS_DRIVERS_POWER = [ FFilterByBuildFeatures
  		amd_thermal
  		pch_thermal
  	}@ # x86,x86_64

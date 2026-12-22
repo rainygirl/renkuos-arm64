@@ -35,10 +35,10 @@ keeps the session while Deskbar's Shutdown shuts RenkuOS down.
 The icon is FirstBootPrompt's "Desktop" (Haiku, MIT).
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 4f369414..14183c4d 100644
+index 396a72d0..4209705f 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -158,6 +158,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -159,6 +159,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	StyledEdit
  	Terminal
  	TextSearch
@@ -46,7 +46,7 @@ index 4f369414..14183c4d 100644
  	Workspaces
  ] ;
  
-@@ -174,6 +175,7 @@ DESKBAR_APPLICATIONS =
+@@ -175,6 +176,7 @@ DESKBAR_APPLICATIONS =
  	Installer
  	StyledEdit
  	Terminal
@@ -55,7 +55,7 @@ index 4f369414..14183c4d 100644
  
  # The live medium (RENKU_LIVE_BUILD=1, set by build-renku-arm64-iso.sh) is
 diff --git a/data/launch/user b/data/launch/user
-index 0a3b5ab8..1d02509b 100644
+index bde68604..338dee70 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -45,6 +45,19 @@ target desktop {

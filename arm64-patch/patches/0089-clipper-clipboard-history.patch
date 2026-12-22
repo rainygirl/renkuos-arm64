@@ -22,10 +22,10 @@ What the Mac copies comes in through renku_clipboard (0065) like anything
 else copied, so it is in the list too.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 23e71e02..02dfd953 100644
+index 9b5b42a1..d7ceb47e 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -141,6 +141,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -142,6 +142,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	AboutSystem
  	BootManager@x86,x86_64
  	CharacterMap
@@ -33,7 +33,7 @@ index 23e71e02..02dfd953 100644
  	Debugger@libedit
  	DeskCalc
  	Devices
-@@ -160,6 +161,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -161,6 +162,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  
  DESKBAR_APPLICATIONS =
  	CharacterMap
@@ -42,10 +42,10 @@ index 23e71e02..02dfd953 100644
  	Devices
  	DiskProbe
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 4a72ef4d..4c78b890 100644
+index 28652e26..d6f11f33 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -502,6 +502,7 @@ AddSymlinkToPackage add-ons Tracker
+@@ -518,6 +518,7 @@ AddSymlinkToPackage add-ons Tracker
  	: /boot/system/apps/DiskUsage : DiskUsage ;
  
  AddFilesToPackage add-ons input_server devices :
@@ -53,7 +53,7 @@ index 4a72ef4d..4c78b890 100644
  	<input>keyboard
  	<input>mouse
  	<input>renku_scroll
-@@ -510,6 +511,7 @@ AddFilesToPackage add-ons input_server devices :
+@@ -526,6 +527,7 @@ AddFilesToPackage add-ons input_server devices :
  	<input>wacom
  	;
  AddFilesToPackage add-ons input_server filters :

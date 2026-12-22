@@ -26,10 +26,10 @@ returned NULL + ioPort when the range could not be mapped.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0050 applied.
 
 diff --git a/src/add-ons/kernel/bus_managers/pci/pci.cpp b/src/add-ons/kernel/bus_managers/pci/pci.cpp
-index 9c2d26ba..c0b16185 100644
+index 15518196..a18fd899 100644
 --- a/src/add-ons/kernel/bus_managers/pci/pci.cpp
 +++ b/src/add-ons/kernel/bus_managers/pci/pci.cpp
-@@ -1517,7 +1517,12 @@ PCI::_GetBarInfo(PCIDev *dev, uint8 offset, uint32 &_ramAddress,
+@@ -1754,7 +1754,12 @@ PCI::_GetBarInfo(PCIDev *dev, uint8 offset, uint32 &_ramAddress,
  	size &= ((uint64)0xffffffff << 32) | mask;
  
  	size = _BarSize(size);

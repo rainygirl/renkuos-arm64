@@ -18,10 +18,10 @@ instead of letting QEMU make a notch of it; a mouse wheel, and a guest
 without this device, go on through QEMU as before.
 
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index e33844b0..6930c58b 100644
+index 258efdfb..d9cd1dfe 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -498,6 +498,7 @@ AddSymlinkToPackage add-ons Tracker
+@@ -514,6 +514,7 @@ AddSymlinkToPackage add-ons Tracker
  AddFilesToPackage add-ons input_server devices :
  	<input>keyboard
  	<input>mouse

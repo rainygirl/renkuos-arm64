@@ -5,9 +5,7 @@
 #   patch (file name, no .patch)	PR number	what of the patch it covers (empty: all of it)
 # Add a line when a PR is sent; take it out with the patch it names.
 0013-kernel-sock-nonblock	1670
-0024-libbe-app-launched-by-exec	1672
 0036-packagefs-stat-detached-node	1675
 0051-pci-io-bar-port-address	1671
-0056-deskbar-stop-icon-preloader	1673
 0087-airos-kernel-fixes	1676	packagefs: UnpackingDirectory.cpp
 0087-airos-kernel-fixes	1677	packagefs: LastModifiedIndex.cpp

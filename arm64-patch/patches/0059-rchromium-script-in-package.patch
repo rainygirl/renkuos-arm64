@@ -14,10 +14,10 @@ The script goes into the haiku package with the other boot scripts
 (build/jam/packages/Haiku), on arm64 only, where packagefs serves it.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index efb95199..29582711 100644
+index 1bf0db18..e135f04c 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -558,11 +558,7 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+@@ -563,11 +563,7 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
  		: $(renkuApps) : "RENKU Apps" ;
  }
  
@@ -34,10 +34,10 @@ index efb95199..29582711 100644
 +# /boot/system/boot/renku-install-rchromium, which the haiku package holds
 +# (build/jam/packages/Haiku).
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index f96c6e03..e33844b0 100644
+index fa628c48..258efdfb 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -313,6 +313,14 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
+@@ -329,6 +329,14 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
  	renku-mac-printers ;
  	# (the printers of the Mac running this guest, set up at every boot by
  	# data/launch/user's renku-mac-printers job)

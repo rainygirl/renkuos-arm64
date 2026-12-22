@@ -35,10 +35,10 @@ out of the VM's map, puts a fresh anonymous mapping over it and maps it back
 guest, QEMU's footprint 3.4 GB while used, 1.6 GB a few seconds after).
 
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 6930c58b..b7b56350 100644
+index d9cd1dfe..85c6c075 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -81,6 +81,7 @@ AddFilesToPackage add-ons kernel busses usb :
+@@ -95,6 +95,7 @@ AddFilesToPackage add-ons kernel busses usb :
  AddFilesToPackage add-ons kernel busses virtio :
  	virtio_mmio@riscv64,arm,arm64
  	virtio_pci
@@ -47,7 +47,7 @@ index 6930c58b..b7b56350 100644
  AddFilesToPackage add-ons kernel console :
  	vga_text
 diff --git a/headers/private/kernel/vm/vm_page.h b/headers/private/kernel/vm/vm_page.h
-index 8f7d474e..828d9262 100644
+index a756a2c1..ffe15424 100644
 --- a/headers/private/kernel/vm/vm_page.h
 +++ b/headers/private/kernel/vm/vm_page.h
 @@ -44,6 +44,8 @@ status_t vm_mark_page_inuse(page_num_t page);
@@ -948,7 +948,7 @@ index b871dfb0..93d1da7d 100644
  /* Size of a PFN in the balloon interface. */
  #define VIRTIO_BALLOON_PFN_SHIFT 12
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index 6541b88b..d33112e2 100644
+index acd055a4..37b86f49 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
 @@ -96,6 +96,8 @@ static const int32 kPageUsageDecline = 1;
@@ -960,7 +960,7 @@ index 6541b88b..d33112e2 100644
  static VMPageQueue sClearPageQueue;
  static ModifiedPageQueue sDefaultModifiedPageQueue;
  static VMPageQueue sInactivePageQueue;
-@@ -1538,6 +1540,7 @@ free_page(vm_page* page, bool clear)
+@@ -1562,6 +1564,7 @@ free_page(vm_page* page, bool clear)
  		page->SetState(PAGE_STATE_FREE);
  		sFreePageQueue.PrependUnlocked(page);
  		sFreePageCondition.NotifyAll();
@@ -968,7 +968,7 @@ index 6541b88b..d33112e2 100644
  	}
  
  	locker.Unlock();
-@@ -1907,6 +1910,7 @@ free_cached_pages(uint32 pagesToFree, bool dontWait)
+@@ -1931,6 +1934,7 @@ free_cached_pages(uint32 pagesToFree, bool dontWait)
  			DEBUG_PAGE_ACCESS_END(page);
  			sFreePageQueue.PrependUnlocked(page);
  			locker.Unlock();
@@ -976,7 +976,7 @@ index 6541b88b..d33112e2 100644
  
  			TA(StolenPage());
  
-@@ -3186,6 +3190,34 @@ vm_page_free_etc(VMCache* cache, vm_page* page,
+@@ -3367,6 +3371,34 @@ vm_page_free_etc(VMCache* cache, vm_page* page,
  }
  
  

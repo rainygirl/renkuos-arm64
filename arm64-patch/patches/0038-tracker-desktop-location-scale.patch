@@ -18,7 +18,7 @@ into the image rather than left to a later pkgman install. Applies
 cleanly as-is to this port's pinned commit.
 
 diff --git a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
-index 12a8674bb61..da2a6d5941c 100644
+index 12a8674b..da2a6d59 100644
 --- a/src/kits/tracker/PoseView.cpp
 +++ b/src/kits/tracker/PoseView.cpp
 @@ -113,6 +113,9 @@ const int32 kMaxAddPosesChunk = 50;
@@ -124,7 +124,7 @@ index 12a8674bb61..da2a6d5941c 100644
  		}
  
 diff --git a/src/kits/tracker/PoseView.h b/src/kits/tracker/PoseView.h
-index d2ee879fea6..eec0ea400c1 100644
+index d2ee879f..eec0ea40 100644
 --- a/src/kits/tracker/PoseView.h
 +++ b/src/kits/tracker/PoseView.h
 @@ -815,8 +815,13 @@ private:

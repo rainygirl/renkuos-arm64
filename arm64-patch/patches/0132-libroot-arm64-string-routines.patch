@@ -1,12 +1,13 @@
 From: RENKU arm64
 Subject: [PATCH] libroot: arm64 string functions from Arm Optimized Routines
 
-Only memcpy, memmove and memset had arm64 versions (from Arm Optimized
-Routines); the rest were musl's or Haiku's C, a byte or a word at a
-time. Adds memchr, memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp,
-strcpy, strlen, strncmp, strnlen and strrchr from the same release
-(v26.07, 4be260a5117480382690c6d8c300bc784e927d76, MIT), with Haiku's
-entry points as memcpy.S has them; libroot leaves out the C versions on
+Only memchr, memcpy, memmove, memset, strlen and strnlen have arm64
+versions (from Arm Optimized Routines; memchr, strlen and strnlen came
+upstream in aed7558028); the rest were musl's or Haiku's C, a byte or a
+word at a time. Adds memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp,
+strcpy, strncmp and strrchr from the same release (v26.07,
+4be260a5117480382690c6d8c300bc784e927d76, MIT), with Haiku's entry
+points as memcpy.S has them; libroot leaves out the C versions on
 arm64, and so does the runtime loader, which takes them from libroot's
 arch object as it already did memmove. The kernel and the boot loader
 keep theirs (these use the NEON registers).
@@ -15,32 +16,40 @@ Checked against plain C versions for every alignment and length up to
 200, with strings that end right before an unmapped page (25,728 cases).
 On 100-byte strings, or a 1 MiB buffer: strlen 13.1 -> 31.3 GB/s, strcmp
 4.2 -> 17.5, strchr 10.6 -> 33.4, strcpy 11.4 -> 38.4, memcmp 29.8 ->
-55.8, memchr 24.0 -> 97.0.
+55.8, memchr 24.0 -> 97.0 (memchr and strlen measured before upstream
+had them).
 
 diff --git a/src/system/libroot/posix/musl/string/Jamfile b/src/system/libroot/posix/musl/string/Jamfile
-index 31e3f5c3..ccdc39ee 100644
+index b9508fef..ccdc39ee 100644
 --- a/src/system/libroot/posix/musl/string/Jamfile
 +++ b/src/system/libroot/posix/musl/string/Jamfile
-@@ -10,31 +10,26 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+@@ -10,38 +10,26 @@ for architectureObject in [ MultiArchSubDirSetup ] {
  	on $(architectureObject) {
  		local architecture = $(TARGET_PACKAGING_ARCH) ;
  
--		# arm64 has its own memmove (posix/string/arch/arm64/memcpy.S).
+-		# arm64 has its own memchr, memmove (memcpy.S), strlen and strnlen
+-		# in posix/string/arch/arm64.
+-		local memchrSource = memchr.c ;
 -		local memmoveSource = memmove.c ;
+-		local strlenSource = strlen.c ;
+-		local strnlenSource = strnlen.c ;
 +		# arm64 has its own memmove, memchr, memrchr, stpcpy, strchr,
 +		# strchrnul, strcpy, strlen and strnlen (posix/string/arch/arm64,
 +		# from Arm Optimized Routines).
 +		local archSources = memmove.c memchr.c memrchr.c stpcpy.c strchr.c
 +			strchrnul.c strcpy.c strlen.c strnlen.c ;
  		if $(TARGET_ARCH) = arm64 {
+-			memchrSource = ;
 -			memmoveSource = ;
+-			strlenSource = ;
+-			strnlenSource = ;
 +			archSources = ;
  		}
  
  		MergeObject <$(architecture)>posix_musl_string.o :
  			index.c
  			memccpy.c
--			memchr.c
+-			$(memchrSource)
  			memmem.c
 -			$(memmoveSource)
 -			memrchr.c
@@ -54,9 +63,9 @@ index 31e3f5c3..ccdc39ee 100644
  			strcspn.c
  			strlcat.c
  			strlcpy.c
--			strlen.c
+-			$(strlenSource)
  			strncat.c
--			strnlen.c
+-			$(strnlenSource)
  			strpbrk.c
  			strspn.c
  			strstr.c
@@ -96,14 +105,13 @@ index 554837b6..a9ca87ab 100644
  			strupr.c
  			strxfrm.cpp
 diff --git a/src/system/libroot/posix/string/arch/arm64/Jamfile b/src/system/libroot/posix/string/arch/arm64/Jamfile
-index 8728e1a0..41a6ad47 100644
+index e4c51e47..41a6ad47 100644
 --- a/src/system/libroot/posix/string/arch/arm64/Jamfile
 +++ b/src/system/libroot/posix/string/arch/arm64/Jamfile
-@@ -8,8 +8,20 @@ for architectureObject in [ MultiArchSubDirSetup arm64 ] {
- 		UsePrivateSystemHeaders ;
+@@ -9,10 +9,19 @@ for architectureObject in [ MultiArchSubDirSetup arm64 ] {
  
  		MergeObject <$(architecture)>posix_string_arch_$(TARGET_ARCH).o :
-+			memchr.S
+ 			memchr.S
 +			memcmp.S
  			memcpy.S
 +			memrchr.S
@@ -113,172 +121,13 @@ index 8728e1a0..41a6ad47 100644
 +			strchrnul.S
 +			strcmp.S
 +			strcpy.S
-+			strlen.S
+ 			strlen.S
 +			strncmp.S
-+			strnlen.S
+ 			strnlen.S
 +			strrchr.S
  			;
  	}
  }
-diff --git a/src/system/libroot/posix/string/arch/arm64/memchr.S b/src/system/libroot/posix/string/arch/arm64/memchr.S
-new file mode 100644
-index 00000000..5769b0aa
---- /dev/null
-+++ b/src/system/libroot/posix/string/arch/arm64/memchr.S
-@@ -0,0 +1,153 @@
-+/*
-+ * memchr - find a character in a memory zone
-+ *
-+ * Copyright (c) 2014-2022, Arm Limited.
-+ * SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
-+ *
-+ * Ported-from: Arm Optimized Routines v26.07 (4be260a5117480382690c6d8c300bc784e927d76),
-+ *   string/aarch64/memchr.S
-+ * Ported-from-license: MIT (upstream: MIT OR Apache-2.0 WITH LLVM-exception)
-+ * Changes: Haiku entry points (asm_defs.h) instead of asmdefs.h.
-+ */
-+
-+/* Assumptions:
-+ *
-+ * ARMv8-a, AArch64
-+ * Neon Available.
-+ */
-+
-+#include <asm_defs.h>
-+
-+/* Local labels, as in the upstream asmdefs.h. */
-+#define L(l) .L ## l
-+
-+/* Arguments and results.  */
-+#define srcin		x0
-+#define chrin		w1
-+#define cntin		x2
-+
-+#define result		x0
-+
-+#define src		x3
-+#define	tmp		x4
-+#define wtmp2		w5
-+#define synd		x6
-+#define soff		x9
-+#define cntrem		x10
-+
-+#define vrepchr		v0
-+#define vdata1		v1
-+#define vdata2		v2
-+#define vhas_chr1	v3
-+#define vhas_chr2	v4
-+#define vrepmask	v5
-+#define vend		v6
-+
-+/*
-+ * Core algorithm:
-+ *
-+ * For each 32-byte chunk we calculate a 64-bit syndrome value, with two bits
-+ * per byte. For each tuple, bit 0 is set if the relevant byte matched the
-+ * requested character and bit 1 is not used (faster than using a 32bit
-+ * syndrome). Since the bits in the syndrome reflect exactly the order in which
-+ * things occur in the original string, counting trailing zeros allows to
-+ * identify exactly which byte has matched.
-+ */
-+
-+	.p2align 6
-+FUNCTION(memchr):
-+	/* Do not dereference srcin if no bytes to compare.  */
-+	cbz	cntin, L(zero_length)
-+	/*
-+	 * Magic constant 0x40100401 allows us to identify which lane matches
-+	 * the requested byte.
-+	 */
-+	mov	wtmp2, #0x0401
-+	movk	wtmp2, #0x4010, lsl #16
-+	dup	vrepchr.16b, chrin
-+	/* Work with aligned 32-byte chunks */
-+	bic	src, srcin, #31
-+	dup	vrepmask.4s, wtmp2
-+	ands	soff, srcin, #31
-+	and	cntrem, cntin, #31
-+	b.eq	L(loop)
-+
-+	/*
-+	 * Input string is not 32-byte aligned. We calculate the syndrome
-+	 * value for the aligned 32 bytes block containing the first bytes
-+	 * and mask the irrelevant part.
-+	 */
-+
-+	ld1	{vdata1.16b, vdata2.16b}, [src], #32
-+	sub	tmp, soff, #32
-+	adds	cntin, cntin, tmp
-+	cmeq	vhas_chr1.16b, vdata1.16b, vrepchr.16b
-+	cmeq	vhas_chr2.16b, vdata2.16b, vrepchr.16b
-+	and	vhas_chr1.16b, vhas_chr1.16b, vrepmask.16b
-+	and	vhas_chr2.16b, vhas_chr2.16b, vrepmask.16b
-+	addp	vend.16b, vhas_chr1.16b, vhas_chr2.16b		/* 256->128 */
-+	addp	vend.16b, vend.16b, vend.16b			/* 128->64 */
-+	mov	synd, vend.d[0]
-+	/* Clear the soff*2 lower bits */
-+	lsl	tmp, soff, #1
-+	lsr	synd, synd, tmp
-+	lsl	synd, synd, tmp
-+	/* The first block can also be the last */
-+	b.ls	L(masklast)
-+	/* Have we found something already? */
-+	cbnz	synd, L(tail)
-+
-+L(loop):
-+	ld1	{vdata1.16b, vdata2.16b}, [src], #32
-+	subs	cntin, cntin, #32
-+	cmeq	vhas_chr1.16b, vdata1.16b, vrepchr.16b
-+	cmeq	vhas_chr2.16b, vdata2.16b, vrepchr.16b
-+	/* If we're out of data we finish regardless of the result */
-+	b.ls	L(end)
-+	/* Use a fast check for the termination condition */
-+	orr	vend.16b, vhas_chr1.16b, vhas_chr2.16b
-+	addp	vend.2d, vend.2d, vend.2d
-+	mov	synd, vend.d[0]
-+	/* We're not out of data, loop if we haven't found the character */
-+	cbz	synd, L(loop)
-+
-+L(end):
-+	/* Termination condition found, let's calculate the syndrome value */
-+	and	vhas_chr1.16b, vhas_chr1.16b, vrepmask.16b
-+	and	vhas_chr2.16b, vhas_chr2.16b, vrepmask.16b
-+	addp	vend.16b, vhas_chr1.16b, vhas_chr2.16b		/* 256->128 */
-+	addp	vend.16b, vend.16b, vend.16b			/* 128->64 */
-+	mov	synd, vend.d[0]
-+	/* Only do the clear for the last possible block */
-+	b.hs	L(tail)
-+
-+L(masklast):
-+	/* Clear the (32 - ((cntrem + soff) % 32)) * 2 upper bits */
-+	add	tmp, cntrem, soff
-+	and	tmp, tmp, #31
-+	sub	tmp, tmp, #32
-+	neg	tmp, tmp, lsl #1
-+	lsl	synd, synd, tmp
-+	lsr	synd, synd, tmp
-+
-+L(tail):
-+	/* Count the trailing zeros using bit reversing */
-+	rbit	synd, synd
-+	/* Compensate the last post-increment */
-+	sub	src, src, #32
-+	/* Check that we have found a character */
-+	cmp	synd, #0
-+	/* And count the leading zeros */
-+	clz	synd, synd
-+	/* Compute the potential result */
-+	add	result, src, synd, lsr #1
-+	/* Select result or NULL */
-+	csel	result, xzr, result, eq
-+	ret
-+
-+L(zero_length):
-+	mov	result, #0
-+	ret
-+
-+FUNCTION_END(memchr)
-+
 diff --git a/src/system/libroot/posix/string/arch/arm64/memcmp.S b/src/system/libroot/posix/string/arch/arm64/memcmp.S
 new file mode 100644
 index 00000000..aace06e9
@@ -1266,213 +1115,6 @@ index 00000000..bd140730
 +	ret
 +
 +FUNCTION_END(STRCPY)
-diff --git a/src/system/libroot/posix/string/arch/arm64/strlen.S b/src/system/libroot/posix/string/arch/arm64/strlen.S
-new file mode 100644
-index 00000000..0f0458fb
---- /dev/null
-+++ b/src/system/libroot/posix/string/arch/arm64/strlen.S
-@@ -0,0 +1,201 @@
-+/*
-+ * strlen - calculate the length of a string.
-+ *
-+ * Copyright (c) 2020-2022, Arm Limited.
-+ * SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
-+ *
-+ * Ported-from: Arm Optimized Routines v26.07 (4be260a5117480382690c6d8c300bc784e927d76),
-+ *   string/aarch64/strlen.S
-+ * Ported-from-license: MIT (upstream: MIT OR Apache-2.0 WITH LLVM-exception)
-+ * Changes: Haiku entry points (asm_defs.h) instead of asmdefs.h.
-+ */
-+
-+/* Assumptions:
-+ *
-+ * ARMv8-a, AArch64, Advanced SIMD, unaligned accesses.
-+ * Not MTE compatible.
-+ */
-+
-+#include <asm_defs.h>
-+
-+/* Local labels, as in the upstream asmdefs.h. */
-+#define L(l) .L ## l
-+
-+#define srcin	x0
-+#define len	x0
-+
-+#define src	x1
-+#define data1	x2
-+#define data2	x3
-+#define has_nul1 x4
-+#define has_nul2 x5
-+#define tmp1	x4
-+#define tmp2	x5
-+#define tmp3	x6
-+#define tmp4	x7
-+#define zeroones x8
-+
-+#define maskv	v0
-+#define maskd	d0
-+#define dataq1	q1
-+#define dataq2	q2
-+#define datav1	v1
-+#define datav2	v2
-+#define tmp	x2
-+#define tmpw	w2
-+#define synd	x3
-+#define syndw	w3
-+#define shift	x4
-+
-+/* For the first 32 bytes, NUL detection works on the principle that
-+   (X - 1) & (~X) & 0x80 (=> (X - 1) & ~(X | 0x7f)) is non-zero if a
-+   byte is zero, and can be done in parallel across the entire word.  */
-+
-+#define REP8_01 0x0101010101010101
-+#define REP8_7f 0x7f7f7f7f7f7f7f7f
-+
-+/* To test the page crossing code path more thoroughly, compile with
-+   -DTEST_PAGE_CROSS - this will force all calls through the slower
-+   entry path.  This option is not intended for production use.  */
-+
-+#ifdef TEST_PAGE_CROSS
-+# define MIN_PAGE_SIZE 32
-+#else
-+# define MIN_PAGE_SIZE 4096
-+#endif
-+
-+/* Core algorithm:
-+
-+   Since strings are short on average, we check the first 32 bytes of the
-+   string for a NUL character without aligning the string.  In order to use
-+   unaligned loads safely we must do a page cross check first.
-+
-+   If there is a NUL byte we calculate the length from the 2 8-byte words
-+   using conditional select to reduce branch mispredictions (it is unlikely
-+   strlen will be repeatedly called on strings with the same length).
-+
-+   If the string is longer than 32 bytes, align src so we don't need further
-+   page cross checks, and process 32 bytes per iteration using a fast SIMD
-+   loop.
-+
-+   If the page cross check fails, we read 32 bytes from an aligned address,
-+   and ignore any characters before the string.  If it contains a NUL
-+   character, return the length, if not, continue in the main loop.  */
-+
-+	.p2align 6
-+FUNCTION(strlen):
-+	and	tmp1, srcin, MIN_PAGE_SIZE - 1
-+	cmp	tmp1, MIN_PAGE_SIZE - 32
-+	b.hi	L(page_cross)
-+
-+	/* Look for a NUL byte in the first 16 bytes.  */
-+	ldp	data1, data2, [srcin]
-+	mov	zeroones, REP8_01
-+
-+#ifdef __AARCH64EB__
-+	/* For big-endian, carry propagation (if the final byte in the
-+	   string is 0x01) means we cannot use has_nul1/2 directly.
-+	   Since we expect strings to be small and early-exit,
-+	   byte-swap the data now so has_null1/2 will be correct.  */
-+	rev	data1, data1
-+	rev	data2, data2
-+#endif
-+	sub	tmp1, data1, zeroones
-+	orr	tmp2, data1, REP8_7f
-+	sub	tmp3, data2, zeroones
-+	orr	tmp4, data2, REP8_7f
-+	bics	has_nul1, tmp1, tmp2
-+	bic	has_nul2, tmp3, tmp4
-+	ccmp	has_nul2, 0, 0, eq
-+	b.eq	L(bytes16_31)
-+
-+	/* Find the exact offset of the first NUL byte in the first 16 bytes
-+	   from the string start.  Enter with C = has_nul1 == 0.  */
-+	csel	has_nul1, has_nul1, has_nul2, cc
-+	mov	len, 8
-+	rev	has_nul1, has_nul1
-+	csel	len, xzr, len, cc
-+	clz	tmp1, has_nul1
-+	add	len, len, tmp1, lsr 3
-+	ret
-+
-+	/* Look for a NUL byte at offset 16..31 in the string.  */
-+L(bytes16_31):
-+	ldp	data1, data2, [srcin, 16]
-+#ifdef __AARCH64EB__
-+	rev	data1, data1
-+	rev	data2, data2
-+#endif
-+	sub	tmp1, data1, zeroones
-+	orr	tmp2, data1, REP8_7f
-+	sub	tmp3, data2, zeroones
-+	orr	tmp4, data2, REP8_7f
-+	bics	has_nul1, tmp1, tmp2
-+	bic	has_nul2, tmp3, tmp4
-+	ccmp	has_nul2, 0, 0, eq
-+	b.eq	L(loop_entry)
-+
-+	/* Find the exact offset of the first NUL byte at offset 16..31 from
-+	   the string start.  Enter with C = has_nul1 == 0.  */
-+	csel	has_nul1, has_nul1, has_nul2, cc
-+	mov	len, 24
-+	rev	has_nul1, has_nul1
-+	mov	tmp3, 16
-+	clz	tmp1, has_nul1
-+	csel	len, tmp3, len, cc
-+	add	len, len, tmp1, lsr 3
-+	ret
-+
-+	nop
-+L(loop_entry):
-+	bic	src, srcin, 31
-+
-+	.p2align 5
-+L(loop):
-+	ldp	dataq1, dataq2, [src, 32]!
-+	uminp	maskv.16b, datav1.16b, datav2.16b
-+	uminp	maskv.16b, maskv.16b, maskv.16b
-+	cmeq	maskv.8b, maskv.8b, 0
-+	fmov	synd, maskd
-+	cbz	synd, L(loop)
-+
-+	/* Low 32 bits of synd are non-zero if a NUL was found in datav1.  */
-+	cmeq	maskv.16b, datav1.16b, 0
-+	sub	len, src, srcin
-+	cbnz	syndw, 1f
-+	cmeq	maskv.16b, datav2.16b, 0
-+	add	len, len, 16
-+1:
-+	/* Generate a bitmask and compute correct byte offset.  */
-+	shrn	maskv.8b, maskv.8h, 4
-+	fmov	synd, maskd
-+#ifndef __AARCH64EB__
-+	rbit	synd, synd
-+#endif
-+	clz	tmp, synd
-+	add	len, len, tmp, lsr 2
-+	ret
-+
-+L(page_cross):
-+	bic	src, srcin, 31
-+	mov	tmpw, 0x0c03
-+	movk	tmpw, 0xc030, lsl 16
-+	ld1	{datav1.16b, datav2.16b}, [src]
-+	dup	maskv.4s, tmpw
-+	cmeq	datav1.16b, datav1.16b, 0
-+	cmeq	datav2.16b, datav2.16b, 0
-+	and	datav1.16b, datav1.16b, maskv.16b
-+	and	datav2.16b, datav2.16b, maskv.16b
-+	addp	maskv.16b, datav1.16b, datav2.16b
-+	addp	maskv.16b, maskv.16b, maskv.16b
-+	fmov	synd, maskd
-+	lsl	shift, srcin, 1
-+	lsr	synd, synd, shift
-+	cbz	synd, L(loop)
-+
-+	rbit	synd, synd
-+	clz	len, synd
-+	lsr	len, len, 1
-+	ret
-+
-+FUNCTION_END(strlen)
 diff --git a/src/system/libroot/posix/string/arch/arm64/strncmp.S b/src/system/libroot/posix/string/arch/arm64/strncmp.S
 new file mode 100644
 index 00000000..0f1f08c5
@@ -1793,121 +1435,6 @@ index 00000000..0f1f08c5
 +	ret
 +FUNCTION_END(strncmp)
 +
-diff --git a/src/system/libroot/posix/string/arch/arm64/strnlen.S b/src/system/libroot/posix/string/arch/arm64/strnlen.S
-new file mode 100644
-index 00000000..455ef401
---- /dev/null
-+++ b/src/system/libroot/posix/string/arch/arm64/strnlen.S
-@@ -0,0 +1,109 @@
-+/*
-+ * strnlen - calculate the length of a string with limit.
-+ *
-+ * Copyright (c) 2020-2022, Arm Limited.
-+ * SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
-+ *
-+ * Ported-from: Arm Optimized Routines v26.07 (4be260a5117480382690c6d8c300bc784e927d76),
-+ *   string/aarch64/strnlen.S
-+ * Ported-from-license: MIT (upstream: MIT OR Apache-2.0 WITH LLVM-exception)
-+ * Changes: Haiku entry points (asm_defs.h) instead of asmdefs.h.
-+ */
-+
-+/* Assumptions:
-+ *
-+ * ARMv8-a, AArch64, Advanced SIMD.
-+ * MTE compatible.
-+ */
-+
-+#include <asm_defs.h>
-+
-+/* Local labels, as in the upstream asmdefs.h. */
-+#define L(l) .L ## l
-+
-+#define srcin		x0
-+#define cntin		x1
-+#define result		x0
-+
-+#define src		x2
-+#define synd		x3
-+#define	shift		x4
-+#define tmp		x4
-+#define cntrem		x5
-+
-+#define qdata		q0
-+#define vdata		v0
-+#define vhas_chr	v1
-+#define vend		v2
-+#define dend		d2
-+
-+/*
-+   Core algorithm:
-+   Process the string in 16-byte aligned chunks. Compute a 64-bit mask with
-+   four bits per byte using the shrn instruction. A count trailing zeros then
-+   identifies the first zero byte.  */
-+
-+	.p2align 6
-+FUNCTION(strnlen):
-+	bic	src, srcin, 15
-+	cbz	cntin, L(nomatch)
-+	ld1	{vdata.16b}, [src]
-+	cmeq	vhas_chr.16b, vdata.16b, 0
-+	lsl	shift, srcin, 2
-+	shrn	vend.8b, vhas_chr.8h, 4		/* 128->64 */
-+	fmov	synd, dend
-+	lsr	synd, synd, shift
-+	cbz	synd, L(start_loop)
-+L(finish):
-+	rbit	synd, synd
-+	clz	synd, synd
-+	lsr	result, synd, 2
-+	cmp	cntin, result
-+	csel	result, cntin, result, ls
-+	ret
-+
-+L(nomatch):
-+	mov	result, cntin
-+	ret
-+
-+L(start_loop):
-+	sub	tmp, src, srcin
-+	add	tmp, tmp, 17
-+	subs	cntrem, cntin, tmp
-+	b.lo	L(nomatch)
-+
-+	/* Make sure that it won't overread by a 16-byte chunk */
-+	tbz	cntrem, 4, L(loop32_2)
-+	sub	src, src, 16
-+	.p2align 5
-+L(loop32):
-+	ldr	qdata, [src, 32]!
-+	cmeq	vhas_chr.16b, vdata.16b, 0
-+	umaxp	vend.16b, vhas_chr.16b, vhas_chr.16b		/* 128->64 */
-+	fmov	synd, dend
-+	cbnz	synd, L(end)
-+L(loop32_2):
-+	ldr	qdata, [src, 16]
-+	subs	cntrem, cntrem, 32
-+	cmeq	vhas_chr.16b, vdata.16b, 0
-+	b.lo	L(end_2)
-+	umaxp	vend.16b, vhas_chr.16b, vhas_chr.16b		/* 128->64 */
-+	fmov	synd, dend
-+	cbz	synd, L(loop32)
-+L(end_2):
-+	add	src, src, 16
-+L(end):
-+	shrn	vend.8b, vhas_chr.8h, 4		/* 128->64 */
-+	sub	result, src, srcin
-+	fmov	synd, dend
-+#ifndef __AARCH64EB__
-+	rbit	synd, synd
-+#endif
-+	clz	synd, synd
-+	add	result, result, synd, lsr 2
-+	cmp	cntin, result
-+	csel	result, cntin, result, ls
-+	ret
-+
-+FUNCTION_END(strnlen)
-+
 diff --git a/src/system/libroot/posix/string/arch/arm64/strrchr.S b/src/system/libroot/posix/string/arch/arm64/strrchr.S
 new file mode 100644
 index 00000000..933ee187
@@ -2072,16 +1599,21 @@ index 00000000..933ee187
 +FUNCTION_END(strrchr)
 +
 diff --git a/src/system/runtime_loader/Jamfile b/src/system/runtime_loader/Jamfile
-index 3ece1304..a63b1d22 100644
+index 19b66f6f..a63b1d22 100644
 --- a/src/system/runtime_loader/Jamfile
 +++ b/src/system/runtime_loader/Jamfile
-@@ -29,11 +29,24 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+@@ -29,19 +29,24 @@ for architectureObject in [ MultiArchSubDirSetup ] {
  			USING_LIBGCC=1
  		;
  
--		# arm64 gets memmove from libruntime_loader_arm64.a instead.
--		local memmoveObject
--			= <src!system!libroot!posix!musl!string!$(architecture)>memmove.o ;
+-		# arm64 gets memchr, memmove, strlen and strnlen from
+-		# libruntime_loader_arm64.a instead.
+-		local muslString
+-			= <src!system!libroot!posix!musl!string!$(architecture)> ;
+-		local memchrObject = $(muslString)memchr.o ;
+-		local memmoveObject = $(muslString)memmove.o ;
+-		local strlenObject = $(muslString)strlen.o ;
+-		local strnlenObject = $(muslString)strnlen.o ;
 +		# arm64 gets these from libruntime_loader_arm64.a instead (libroot's
 +		# posix_string_arch_arm64.o), and libroot does not build them there.
 +		local archStringObjects
@@ -2099,16 +1631,19 @@ index 3ece1304..a63b1d22 100644
 +			<src!system!libroot!posix!string!$(architecture)>strrchr.o
 +			;
  		if $(TARGET_ARCH) = arm64 {
+-			memchrObject = ;
 -			memmoveObject = ;
+-			strlenObject = ;
+-			strnlenObject = ;
 +			archStringObjects = ;
  		}
  
  		AddResources [ MultiArchDefaultGristFiles runtime_loader ]
-@@ -59,29 +72,18 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+@@ -67,29 +72,18 @@ for architectureObject in [ MultiArchSubDirSetup ] {
  			<src!system!libroot!posix!locale!$(architecture)>ctype_loc_global.o
  			<src!system!libroot!posix!locale!$(architecture)>LocaleData.o
  
--			<src!system!libroot!posix!musl!string!$(architecture)>memchr.o
+-			$(memchrObject)
 -			$(memmoveObject)
 -			<src!system!libroot!posix!musl!string!$(architecture)>stpcpy.o
 +			$(archStringObjects)
@@ -2119,8 +1654,8 @@ index 3ece1304..a63b1d22 100644
  			<src!system!libroot!posix!musl!string!$(architecture)>strcspn.o
  			<src!system!libroot!posix!musl!string!$(architecture)>strlcat.o
  			<src!system!libroot!posix!musl!string!$(architecture)>strlcpy.o
--			<src!system!libroot!posix!musl!string!$(architecture)>strlen.o
--			<src!system!libroot!posix!musl!string!$(architecture)>strnlen.o
+-			$(strlenObject)
+-			$(strnlenObject)
  			<src!system!libroot!posix!musl!string!$(architecture)>strpbrk.o
  			<src!system!libroot!posix!musl!string!$(architecture)>strspn.o
  			<src!system!libroot!posix!musl!string!$(architecture)>strstr.o

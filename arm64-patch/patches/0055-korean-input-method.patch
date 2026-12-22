@@ -19,10 +19,10 @@ noto_sans_cjk_kr, its other requirement, is already on the image (0014).
 Verified against RenkuOS/Source ba4356ca with patches 0001-0054 applied.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 0eab2747..d67e6211 100644
+index 625f97a3..001fc5a6 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -291,6 +291,17 @@ rule DefineDefaultBuildProfiles
+@@ -325,6 +325,17 @@ rule DefineDefaultBuildProfiles
  					;
  			}
  
@@ -41,10 +41,10 @@ index 0eab2747..d67e6211 100644
  			# by build-renku-arm64-iso.sh), which ships it on the image
  			# instead of leaving it for 0041's post-install job to fetch.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index cfe37d48..e2d771c5 100644
+index 8112a714..deacd5cf 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -494,6 +494,13 @@ SEARCH on $(networkSettingsFiles)
+@@ -499,6 +499,13 @@ SEARCH on $(networkSettingsFiles)
  	= [ FDirName $(HAIKU_TOP) data settings network ] ;
  AddFilesToHaikuImage system settings network : $(networkSettingsFiles) ;
  
@@ -59,7 +59,7 @@ index cfe37d48..e2d771c5 100644
  local repository ;
  for repository in $(HAIKU_REPOSITORIES) {
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index 57f444f5..426060c3 100644
+index 6c0b3555..e08312d8 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
 @@ -356,6 +356,9 @@ RemotePackageRepository HaikuPorts

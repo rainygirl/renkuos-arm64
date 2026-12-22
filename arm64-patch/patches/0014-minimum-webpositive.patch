@@ -18,10 +18,10 @@ Earlier versions of this patch shipped a prebuilt webpositive and
 haikuwebkit 1.10.0-3 from ../packages/ instead.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index c5a7c15df4d..39625875777 100644
+index fbf70b73..ac1dd2cd 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -239,6 +239,25 @@ rule DefineDefaultBuildProfiles
+@@ -273,6 +273,25 @@ rule DefineDefaultBuildProfiles
  					wget
  					;
  			}
@@ -48,7 +48,7 @@ index c5a7c15df4d..39625875777 100644
  
  		case "test-*" : {
 diff --git a/build/jam/repositories/RenkuPorts/arm64 b/build/jam/repositories/RenkuPorts/arm64
-index 9fc8ee9675b..7b92cbf599d 100644
+index 9fc8ee96..7b92cbf5 100644
 --- a/build/jam/repositories/RenkuPorts/arm64
 +++ b/build/jam/repositories/RenkuPorts/arm64
 @@ -13,6 +13,9 @@ RemotePackageRepository RenkuPorts
@@ -62,7 +62,7 @@ index 9fc8ee9675b..7b92cbf599d 100644
  	libgpg_error-1.61-2
  	llvm12_libs-12.0.1-8
 diff --git a/build/jam/repositories/RenkuPorts/arm64.sha256 b/build/jam/repositories/RenkuPorts/arm64.sha256
-index cb210af809c..e9f5d858661 100644
+index cb210af8..e9f5d858 100644
 --- a/build/jam/repositories/RenkuPorts/arm64.sha256
 +++ b/build/jam/repositories/RenkuPorts/arm64.sha256
 @@ -5,6 +5,7 @@ b71fe8a8873985a06688419b23fe61479256490c1017c2c962d62ac8a7fa89d7  glu-9.0.0-8-ar

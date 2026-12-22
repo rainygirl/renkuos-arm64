@@ -47,12 +47,12 @@ Copyright 2026 air/OS:
   Its unit test and air/OS CI hook are not taken.
 ---
 diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
-index 570974f6..121b9b79 100644
+index 17d756d7..a203d5bd 100644
 --- a/build/jam/ArchitectureRules
 +++ b/build/jam/ArchitectureRules
-@@ -152,6 +152,23 @@ rule ArchitectureSetup architecture
- 	# TODO: Temporary work-around. Should be defined in the compiler specs
- 	HAIKU_LINKFLAGS_$(architecture) += -Xlinker --no-undefined ;
+@@ -169,6 +169,23 @@ rule ArchitectureSetup architecture
+ 		HAIKU_LINKFLAGS_$(architecture) += -Xlinker --hash-style=both ;
+ 	}
  
 +	if $(HAIKU_CC_IS_LEGACY_GCC_$(architecture)) != 1 {
 +		# Hardening. Every object says its stack is not executable (GCC for
@@ -74,7 +74,7 @@ index 570974f6..121b9b79 100644
  	# private shared kernel/libroot headers
  	HAIKU_PRIVATE_SYSTEM_HEADERS_$(architecture)
  		= [ PrivateHeaders $(DOT) system system/arch/$(cpu) ] ;
-@@ -380,6 +397,10 @@ rule KernelArchitectureSetup architecture
+@@ -397,6 +414,10 @@ rule KernelArchitectureSetup architecture
  	if $(HAIKU_CC_IS_CLANG_$(architecture)) = 1 {
  		HAIKU_KERNEL_PIC_LINKFLAGS += -z noseparate-code -z norelro --no-rosegment ;
  		HAIKU_KERNEL_ADDON_LINKFLAGS += -z noseparate-code -z norelro -Wl,--no-rosegment ;
@@ -1292,7 +1292,7 @@ index 00000000..b4bdffc3
 +	return realpath(path, resolved);
 +}
 diff --git a/src/system/libroot/stubbed/libroot_stubs.c b/src/system/libroot/stubbed/libroot_stubs.c
-index e1811dcd..8207dc8f 100644
+index a8a4c63d..734f94e1 100644
 --- a/src/system/libroot/stubbed/libroot_stubs.c
 +++ b/src/system/libroot/stubbed/libroot_stubs.c
 @@ -595,6 +595,7 @@ void __ccoshl() {}
@@ -1380,7 +1380,7 @@ index e1811dcd..8207dc8f 100644
  void __vswprintf() {}
  void __vswscanf() {}
 diff --git a/src/system/libroot/stubbed/libroot_stubs_legacy.c b/src/system/libroot/stubbed/libroot_stubs_legacy.c
-index 05d6eabb..bcbc6216 100644
+index 9abebf12..46a26201 100644
 --- a/src/system/libroot/stubbed/libroot_stubs_legacy.c
 +++ b/src/system/libroot/stubbed/libroot_stubs_legacy.c
 @@ -447,6 +447,7 @@ void __cexp() {}
@@ -1623,10 +1623,10 @@ index bf50803d..0238fc42 100644
  void		register_image(image_t* image, int fd, const char* path);
  status_t	update_image_ids();
 diff --git a/src/system/runtime_loader/runtime_loader.cpp b/src/system/runtime_loader/runtime_loader.cpp
-index fe0e9727..fccdb814 100644
+index 363cb60f..3a31f74d 100644
 --- a/src/system/runtime_loader/runtime_loader.cpp
 +++ b/src/system/runtime_loader/runtime_loader.cpp
-@@ -181,14 +181,15 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+@@ -193,14 +193,15 @@ try_open_executable(const char *dir, int dirLength, const char *name,
  	if (dirLength > 0) {
  		char *buffer = path;
  		size_t subDirLen = 0;
@@ -1644,7 +1644,7 @@ index fe0e9727..fccdb814 100644
  			if (status != B_OK)
  				return status;
  		} else if (abiSpecificSubDir != NULL) {
-@@ -208,7 +209,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+@@ -220,7 +221,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
  			}
  		}
  
@@ -1653,7 +1653,7 @@ index fe0e9727..fccdb814 100644
  			return B_NAME_TOO_LONG;
  
  		memcpy(buffer, dir, dirLength);
-@@ -222,7 +223,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+@@ -234,7 +235,7 @@ try_open_executable(const char *dir, int dirLength, const char *name,
  		if (nameLength >= pathLength)
  			return B_NAME_TOO_LONG;
  
@@ -1662,7 +1662,7 @@ index fe0e9727..fccdb814 100644
  	}
  
  	TRACE(("runtime_loader: try_open_container(): %s\n", path));
-@@ -235,21 +236,21 @@ try_open_executable(const char *dir, int dirLength, const char *name,
+@@ -247,21 +248,21 @@ try_open_executable(const char *dir, int dirLength, const char *name,
  
  	if (S_ISLNK(stat.st_mode)) {
  		char buffer[PATH_MAX];

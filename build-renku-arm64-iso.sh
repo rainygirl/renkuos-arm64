@@ -81,7 +81,7 @@ IMAGE_NAME="ubuntu:22.04"
 WORK_IN_CONTAINER="/root/renku-arm64-work"
 ISO_IN_CONTAINER="/root/renku-arm64.iso"
 HAIKU_TREE_GIT_URL="${HAIKU_TREE_GIT_URL:-https://github.com/RenkuOS/Source.git}"
-HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7}"
+HAIKU_TREE_GIT_REF="${HAIKU_TREE_GIT_REF:-4e920a21cfb255dd71b69c149d82dd7fad4fe7db}"
 # The buildtools commit RenkuOS/Source's own CI pins (.github/toolchain.pin)
 # for that tree.
 BUILDTOOLS_GIT_REF="${BUILDTOOLS_GIT_REF:-33d46bf5c300bd34cd07c596431e4545c754ac03}"

@@ -13,12 +13,12 @@ from there, and the timer canceled.
 Receiving 256 MiB from the Mac (8 runs each): 92 -> 105 MB/s.
 
 diff --git a/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp b/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
-index 553d9c29..81c91206 100644
+index 8175c1fe..4e188c35 100644
 --- a/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
 +++ b/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
-@@ -1185,9 +1185,13 @@ TCPEndpoint::DelayedAcknowledge()
- 
- 	bigtime_t delay = TCP_DELAYED_ACKNOWLEDGE_TIMEOUT;
+@@ -1258,9 +1258,13 @@ TCPEndpoint::DelayedAcknowledge()
+ 		delay = TCP_LOCAL_DELAYED_ACKNOWLEDGE_TIMEOUT;
+ 	}
  	if ((fReceiveNext - fLastAcknowledgeSent) >= (fReceiveMaxSegmentSize * 2)) {
 -		// Trigger an immediate timeout rather than invoking Send directly,
 -		// allowing multiple invocations to be coalesced.

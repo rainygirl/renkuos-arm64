@@ -70,22 +70,22 @@ This adds both halves, written for this port:
   both ways.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 4f369414..715ed307 100644
+index 4209705f..e1a998a2 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -478,6 +478,7 @@ SYSTEM_ADD_ONS_FILE_SYSTEMS =
- 	ramfs
+@@ -485,6 +485,7 @@ SYSTEM_ADD_ONS_FILE_SYSTEMS =
  	reiserfs
+ 	squashfs
  	udf
 +	9p
  	write_overlay
  ;
  
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 4c78b890..f33d7256 100644
+index d6f11f33..8ef1d60e 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -201,6 +201,7 @@ AddNewDriversToPackage hyperv :
+@@ -217,6 +217,7 @@ AddNewDriversToPackage hyperv :
  # vm_agent (clipboard and file sharing with the virtual machine's host)
  AddNewDriversToPackage misc :
  	virtio_console
@@ -93,6 +93,45 @@ index 4c78b890..f33d7256 100644
  	;
  
  # legacy drivers
+diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
+index 4121c7b4..9301b503 100755
+--- a/data/system/boot/renku-mac-folder
++++ b/data/system/boot/renku-mac-folder
+@@ -9,6 +9,11 @@
+ # mount fails at once and nothing is left behind. Under UTM (or another
+ # SPICE client) vm_agent offers the folder the host shares on
+ # 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
++#
++# A folder shared over virtio-9p instead (RENKU_MAC_FOLDER_9P=1, or
++# RENKU_9P_FOLDER, arm64-patch 0119) is mounted with the 9p file
++# system, by its device's tag: "renku_mac[:<name>]" as /Mac, any other tag
++# as /<tag>.
+ 
+ mountPoint=/Mac
+ # tries: 3 for the launcher's folder (offered from the start, or not at
+@@ -31,7 +36,21 @@ trap 'rmdir "$lock" 2>/dev/null' EXIT
+ mounted() {
+ 	[ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ]
+ }
+-# (mounted meanwhile by the run waited for)
++# virtio-9p devices first: no network, and nothing to wait for
++for device in /dev/misc/virtio_9p/*; do
++	[ -e "$device" ] || continue
++	tag="$(head -n 1 "$device" 2>/dev/null)"
++	case "$tag" in
++		renku_mac|renku_mac:*) dir="$mountPoint" ;;
++		""|*/*|.|..|.*) continue ;;
++		*) dir="/${tag%%:*}" ;;
++	esac
++	[ -d "$dir" ] && [ "$(stat -c '%d' "$dir" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && continue
++	mkdir -p "$dir" || continue
++	mount -t 9p -p "$tag" "$dir" 2>/tmp/renku-mac-folder.err \
++		|| { echo "renku-mac-folder: $tag: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log; rmdir "$dir" 2>/dev/null; }
++done
++# (mounted meanwhile by the run waited for, or over virtio-9p)
+ mounted && exit 0
+ try=0
+ while [ "$try" -lt "$tries" ]; do
 diff --git a/headers/private/virtio/virtio_9p.h b/headers/private/virtio/virtio_9p.h
 new file mode 100644
 index 00000000..82dcd384
@@ -3242,10 +3281,10 @@ index 00000000..c2660be5
 +	NULL,
 +};
 diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
-index 1dc06a38..b706a4c0 100644
+index 1c259714..d0dbe022 100644
 --- a/src/add-ons/kernel/file_systems/Jamfile
 +++ b/src/add-ons/kernel/file_systems/Jamfile
-@@ -21,6 +21,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
+@@ -22,6 +22,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems smbfs ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems udf ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems ufs2 ;
  SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
@@ -3297,42 +3336,3 @@ index 87d9893e..49a71ba1 100644
  			}
  		} else {
  			// This driver does not support types, but still wants to its
-diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
-index 4121c7b..bda7073 100755
---- a/data/system/boot/renku-mac-folder
-+++ b/data/system/boot/renku-mac-folder
-@@ -9,6 +9,11 @@
- # mount fails at once and nothing is left behind. Under UTM (or another
- # SPICE client) vm_agent offers the folder the host shares on
- # 127.0.0.1:2284 instead, and runs this once it does (arm64-patch 0086).
-+#
-+# A folder shared over virtio-9p instead (RENKU_MAC_FOLDER_9P=1, or
-+# RENKU_9P_FOLDER, arm64-patch 0119) is mounted with the 9p file
-+# system, by its device's tag: "renku_mac[:<name>]" as /Mac, any other tag
-+# as /<tag>.
- 
- mountPoint=/Mac
- # tries: 3 for the launcher's folder (offered from the start, or not at
-@@ -31,7 +36,21 @@ trap 'rmdir "$lock" 2>/dev/null' EXIT
- mounted() {
- 	[ -d "$mountPoint" ] && [ "$(stat -c '%d' "$mountPoint" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ]
- }
--# (mounted meanwhile by the run waited for)
-+# virtio-9p devices first: no network, and nothing to wait for
-+for device in /dev/misc/virtio_9p/*; do
-+	[ -e "$device" ] || continue
-+	tag="$(head -n 1 "$device" 2>/dev/null)"
-+	case "$tag" in
-+		renku_mac|renku_mac:*) dir="$mountPoint" ;;
-+		""|*/*|.|..|.*) continue ;;
-+		*) dir="/${tag%%:*}" ;;
-+	esac
-+	[ -d "$dir" ] && [ "$(stat -c '%d' "$dir" 2>/dev/null)" != "$(stat -c '%d' / 2>/dev/null)" ] && continue
-+	mkdir -p "$dir" || continue
-+	mount -t 9p -p "$tag" "$dir" 2>/tmp/renku-mac-folder.err \
-+		|| { echo "renku-mac-folder: $tag: $(cat /tmp/renku-mac-folder.err)" >> /var/log/renku-mac-folder.log; rmdir "$dir" 2>/dev/null; }
-+done
-+# (mounted meanwhile by the run waited for, or over virtio-9p)
- mounted && exit 0
- try=0
- while [ "$try" -lt "$tries" ]; do

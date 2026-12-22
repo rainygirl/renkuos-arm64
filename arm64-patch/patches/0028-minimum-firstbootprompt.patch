@@ -18,7 +18,7 @@ SYSTEM_APPS; no other change needed, the launch condition was already
 there.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 71bd66a3eb9..057c638bbeb 100644
+index b019d78c..41177b52 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
 @@ -28,6 +28,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures

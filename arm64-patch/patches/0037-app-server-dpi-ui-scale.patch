@@ -23,10 +23,10 @@ opens, not only after a later pkgman install. Applies cleanly as-is to
 this port's pinned commit.
 
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 0c2bbe5d0c3..9358076bee8 100644
+index 8f5209ef..18719560 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -21,11 +21,14 @@
+@@ -21,12 +21,14 @@
  
  #include "Desktop.h"
  
@@ -36,12 +36,12 @@ index 0c2bbe5d0c3..9358076bee8 100644
  #include <strings.h>
  #include <syslog.h>
  
+ #include <vector>
 +#include <algorithm>
-+
+ 
  #include <Debug.h>
  #include <debugger.h>
- #include <DirectWindow.h>
-@@ -502,6 +505,49 @@ Desktop::RegisterListener(DesktopListener* listener)
+@@ -504,6 +506,49 @@ Desktop::RegisterListener(DesktopListener* listener)
  
  /*!	This method is allowed to throw exceptions.
  */
@@ -91,7 +91,7 @@ index 0c2bbe5d0c3..9358076bee8 100644
  status_t
  Desktop::Init()
  {
-@@ -598,15 +644,8 @@ Desktop::Init()
+@@ -600,15 +645,8 @@ Desktop::Init()
  		float fontSize = fSettings->DefaultPlainFont().Size();
  		gScreenManager->Lock();
  		Screen* screen = gScreenManager->ScreenAt(0);
@@ -110,10 +110,10 @@ index 0c2bbe5d0c3..9358076bee8 100644
  
  		// modify settings without saving them
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index cc2651b2c97..3be51c36264 100644
+index c276da29..3b8c49f9 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -296,6 +296,7 @@ private:
+@@ -299,6 +299,7 @@ private:
  
  			void				_FlushPendingColors();
  

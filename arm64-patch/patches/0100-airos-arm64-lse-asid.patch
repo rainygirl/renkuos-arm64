@@ -36,10 +36,10 @@ left were invalidated.
   are not in this tree.
 ---
 diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
-index 121b9b79..9e4a9af4 100644
+index a203d5bd..2f955b56 100644
 --- a/build/jam/ArchitectureRules
 +++ b/build/jam/ArchitectureRules
-@@ -609,7 +609,8 @@ rule KernelArchitectureSetup architecture
+@@ -628,7 +628,8 @@ rule KernelArchitectureSetup architecture
  
  	# kernel add-on glue code
  	HAIKU_KERNEL_ADDON_BEGIN_GLUE_CODE = <$(architecture)>crtbeginS.o
@@ -97,7 +97,7 @@ index 00000000..7b8c5f82
 +
 +#endif
 diff --git a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
-index 47afad9d..8edb58bb 100644
+index e33c8842..8c91179e 100644
 --- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
 +++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
 @@ -174,50 +174,56 @@ VMSAv8TranslationMap::SwitchUserMap(VMSAv8TranslationMap *from, VMSAv8Translatio

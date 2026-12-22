@@ -78,10 +78,10 @@ as package_daemon would. Not before: adding it while package_daemon does
 makes package_daemon's own groupadd fail, and with it the whole first boot
 transaction.
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 39625875777..a27e4be199c 100644
+index ac1dd2cd..1bac86e3 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -258,6 +258,16 @@ rule DefineDefaultBuildProfiles
+@@ -292,6 +292,16 @@ rule DefineDefaultBuildProfiles
  					sqlite
  					;
  			}
@@ -99,10 +99,10 @@ index 39625875777..a27e4be199c 100644
  
  		case "test-*" : {
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index da5dadd8dca..4d71655042a 100644
+index a397d250..fb14c27f 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -309,7 +309,7 @@ AddSymlinkToPackage bin : trash : untrash ;
+@@ -325,7 +325,7 @@ AddSymlinkToPackage bin : trash : untrash ;
  AddSymlinkToPackage bin : less : more ;
  
  # scripts and data files
@@ -111,7 +111,7 @@ index da5dadd8dca..4d71655042a 100644
  SEARCH on $(bootScripts) = [ FDirName $(HAIKU_TOP) data system boot ] ;
  AddFilesToPackage boot : $(bootScripts) ;
  
-@@ -321,6 +321,10 @@ local userLaunchScripts = <data!launch>user ;
+@@ -337,6 +337,10 @@ local userLaunchScripts = <data!launch>user ;
  SEARCH on $(userLaunchScripts) = [ FDirName $(HAIKU_TOP) data launch ] ;
  AddFilesToPackage data user_launch : $(userLaunchScripts) ;
  
@@ -124,7 +124,7 @@ index da5dadd8dca..4d71655042a 100644
  firstLoginFiles = $(firstLoginFiles:G=first-login) ;
 diff --git a/data/launch/sshd b/data/launch/sshd
 new file mode 100644
-index 00000000000..ebb30a89a0d
+index 00000000..ebb30a89
 --- /dev/null
 +++ b/data/launch/sshd
 @@ -0,0 +1,4 @@
@@ -134,7 +134,7 @@ index 00000000000..ebb30a89a0d
 +}
 diff --git a/data/system/boot/SshdKeygen b/data/system/boot/SshdKeygen
 new file mode 100755
-index 00000000000..ddef98dd3b0
+index 00000000..ddef98dd
 --- /dev/null
 +++ b/data/system/boot/SshdKeygen
 @@ -0,0 +1,30 @@

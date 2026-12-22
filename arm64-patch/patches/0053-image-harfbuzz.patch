@@ -18,10 +18,10 @@ loaded in app_server (listimage) once both are installed.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0052 applied.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 68dfe4cb..0eab2747 100644
+index 15aa6bf0..625f97a3 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
-@@ -259,6 +259,19 @@ rule DefineDefaultBuildProfiles
+@@ -293,6 +293,19 @@ rule DefineDefaultBuildProfiles
  					;
  			}
  

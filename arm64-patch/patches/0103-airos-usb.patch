@@ -28,7 +28,7 @@ the driver has already given up on.
   Bay Trail recovery thread's callbacks are left as they were.
 ---
 diff --git a/src/add-ons/kernel/bus_managers/usb/Hub.cpp b/src/add-ons/kernel/bus_managers/usb/Hub.cpp
-index a34a8e5c..ebf595d9 100644
+index a7254216..c30be159 100644
 --- a/src/add-ons/kernel/bus_managers/usb/Hub.cpp
 +++ b/src/add-ons/kernel/bus_managers/usb/Hub.cpp
 @@ -14,6 +14,8 @@
@@ -39,19 +39,17 @@ index a34a8e5c..ebf595d9 100644
 +
  
  // The bounded per-port retry/power-cycle backoff below is enabled on x86,
- // 32- and 64-bit. It was written for the early-boot behaviour of old
-@@ -76,7 +78,9 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
- 	bool isRootHub, void *controllerCookie)
+ // 32- and 64-bit, and on 32-bit ARM. It was written for the early-boot
+@@ -90,6 +92,8 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
  	:	Device(parent, hubAddress, hubPort, desc, deviceAddress, speed,
  			isRootHub, controllerCookie),
--		fInterruptPipe(NULL)
-+		fInterruptPipe(NULL),
+ 		fInterruptPipe(NULL),
 +		fDebounceInitialPorts(isRootHub && speed >= USB_SPEED_SUPERSPEED),
-+		fPowerOnTime(0)
++		fPowerOnTime(0),
+ 		fStatusFailures(0),
+ 		fAnswerPasses(0)
  {
- 	TRACE("creating hub\n");
- 
-@@ -178,13 +182,32 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
+@@ -203,13 +207,32 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
  	if (object != NULL)
  		object->ReleaseReference();
  
@@ -88,7 +86,7 @@ index a34a8e5c..ebf595d9 100644
  			USB_REQUEST_SET_FEATURE, PORT_POWER, i + 1, 0, NULL, 0, NULL);
  
  		if (status < B_OK)
-@@ -193,15 +216,6 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
+@@ -218,15 +241,6 @@ Hub::Hub(Object *parent, int8 hubAddress, uint8 hubPort,
  
  	// Wait for power to stabilize
  	snooze(fHubDescriptor.power_on_to_power_good * 2000);
@@ -104,7 +102,7 @@ index a34a8e5c..ebf595d9 100644
  }
  
  
-@@ -357,6 +371,19 @@ Hub::PowerCyclePort(uint8 index)
+@@ -429,6 +443,19 @@ Hub::PowerCyclePort(uint8 index)
  void
  Hub::Explore(change_item **changeList)
  {
@@ -121,10 +119,10 @@ index a34a8e5c..ebf595d9 100644
 +	if (initial)
 +		_DebounceInitialPorts(stable);
 +
+ 	int32 failedReads = 0;
  	for (int32 i = 0; i < fHubDescriptor.num_ports; i++) {
  		if (kBoundedPortRetries && fIgnoredUntil[i] != 0) {
- 			// Read the status even while ignoring the port. Skipping it
-@@ -434,10 +461,15 @@ Hub::Explore(change_item **changeList)
+@@ -511,10 +538,15 @@ Hub::Explore(change_item **changeList)
  		if (freshConnection
  				|| ((fPortStatus[i].status & PORT_STATUS_CONNECTION)
  					&& fChildren[i] == NULL)) {
@@ -144,7 +142,7 @@ index a34a8e5c..ebf595d9 100644
  
  			if (fPortStatus[i].status & PORT_STATUS_CONNECTION) {
  				// new device attached!
-@@ -446,7 +478,8 @@ Hub::Explore(change_item **changeList)
+@@ -523,7 +555,8 @@ Hub::Explore(change_item **changeList)
  				int32 retry = 2;
  				while (retry--) {
  					// wait for stable device power
@@ -154,7 +152,7 @@ index a34a8e5c..ebf595d9 100644
  					if (result != B_OK) {
  						TRACE_ERROR("debouncing port %" B_PRId32
  							" failed: %s\n", i, strerror(result));
-@@ -575,8 +608,8 @@ Hub::Explore(change_item **changeList)
+@@ -652,8 +685,8 @@ Hub::Explore(change_item **changeList)
  				}
  			} else {
  				// Device removed...
@@ -164,7 +162,7 @@ index a34a8e5c..ebf595d9 100644
  					TRACE("removing device %p\n", fChildren[i]);
  					fChildren[i]->Changed(changeList, false);
  					fChildren[i] = NULL;
-@@ -786,6 +819,48 @@ Hub::BuildDeviceName(char *string, uint32 *index, size_t bufferSize,
+@@ -888,6 +921,48 @@ Hub::BuildDeviceName(char *string, uint32 *index, size_t bufferSize,
  }
  
  
@@ -214,10 +212,10 @@ index a34a8e5c..ebf595d9 100644
  Hub::_DebouncePort(uint8 index)
  {
 diff --git a/src/add-ons/kernel/bus_managers/usb/usb_private.h b/src/add-ons/kernel/bus_managers/usb/usb_private.h
-index eac898b9..e116cff6 100644
+index 4886ae0a..045eef6d 100644
 --- a/src/add-ons/kernel/bus_managers/usb/usb_private.h
 +++ b/src/add-ons/kernel/bus_managers/usb/usb_private.h
-@@ -689,10 +689,14 @@ virtual	status_t						BuildDeviceName(char *string,
+@@ -691,10 +691,14 @@ virtual	status_t						BuildDeviceName(char *string,
  											Device *device);
  
  private:
@@ -233,10 +231,10 @@ index eac898b9..e116cff6 100644
  		usb_port_status					fInterruptStatus[USB_MAX_PORT_COUNT];
  		usb_port_status					fPortStatus[USB_MAX_PORT_COUNT];
 diff --git a/src/add-ons/kernel/busses/usb/xhci.cpp b/src/add-ons/kernel/busses/usb/xhci.cpp
-index a3ee0002..0bd28fb7 100644
+index 50f746ac..ab59e00f 100644
 --- a/src/add-ons/kernel/busses/usb/xhci.cpp
 +++ b/src/add-ons/kernel/busses/usb/xhci.cpp
-@@ -689,6 +689,7 @@ XHCI::XHCI(pci_info *info, 	pci_device_module_info* pci, pci_device* device, Sta
+@@ -690,6 +690,7 @@ XHCI::XHCI(pci_info *info, 	pci_device_module_info* pci, pci_device* device, Sta
  		fSlotCount(0),
  		fScratchpadCount(0),
  		fContextSizeShift(0),
@@ -244,7 +242,7 @@ index a3ee0002..0bd28fb7 100644
  		fFinishTransfersSem(-1),
  		fFinishThread(-1),
  		fEventSem(-1),
-@@ -708,6 +709,7 @@ XHCI::XHCI(pci_info *info, 	pci_device_module_info* pci, pci_device* device, Sta
+@@ -709,6 +710,7 @@ XHCI::XHCI(pci_info *info, 	pci_device_module_info* pci, pci_device* device, Sta
  {
  	B_INITIALIZE_SPINLOCK(&fSpinlock);
  	mutex_init(&fFinishedLock, "XHCI finished transfers");
@@ -252,7 +250,7 @@ index a3ee0002..0bd28fb7 100644
  	mutex_init(&fEventLock, "XHCI event handler");
  	mutex_init(&fRecoveryLock, "XHCI endpoint recovery");
  	mutex_init(&fRecoveryCommandLock, "XHCI endpoint recovery commands");
-@@ -1641,6 +1643,21 @@ XHCI::CancelQueuedTransfers(Pipe *pipe, bool force)
+@@ -1646,6 +1648,21 @@ XHCI::CancelQueuedTransfers(Pipe *pipe, bool force)
  		td->transfer = NULL;
  	}
  
@@ -274,7 +272,7 @@ index a3ee0002..0bd28fb7 100644
  	// It is possible that while waiting for the stop-endpoint command to
  	// complete, one of the queued transfers posts a completion event, so in
  	// order to avoid a deadlock, we must unlock the endpoint.
-@@ -1703,6 +1720,26 @@ XHCI::CancelQueuedTransfers(Pipe *pipe, bool force)
+@@ -1711,6 +1728,26 @@ XHCI::CancelQueuedTransfers(Pipe *pipe, bool force)
  	}
  
  	xhci_td* td;
@@ -301,7 +299,7 @@ index a3ee0002..0bd28fb7 100644
  	while ((td = tdList.RemoveHead()) != NULL)
  		FreeDescriptor(td);
  
-@@ -3374,17 +3411,18 @@ XHCI::HandleTransferComplete(xhci_trb* trb)
+@@ -3432,17 +3469,18 @@ XHCI::HandleTransferComplete(xhci_trb* trb)
  					|| eventCompletionCode == COMP_SHORT_PACKET);
  			}
  			_UnlinkDescriptorForPipe(td, endpoint);
@@ -322,7 +320,7 @@ index a3ee0002..0bd28fb7 100644
  
  			release_sem_etc(fFinishTransfersSem, 1, B_DO_NOT_RESCHEDULE);
  			TRACE("HandleTransferComplete td %p done\n", td);
-@@ -4216,6 +4254,8 @@ XHCI::FinishTransfers()
+@@ -4284,6 +4322,8 @@ XHCI::FinishTransfers()
  		TRACE("finishing transfers\n");
  		while (!fFinishedList.IsEmpty()) {
  			xhci_td* td = fFinishedList.RemoveHead();
@@ -331,7 +329,7 @@ index a3ee0002..0bd28fb7 100644
  			mutex_unlock(&fFinishedLock);
  
  			TRACE("finishing transfer td %p\n", td);
-@@ -4305,6 +4345,8 @@ XHCI::FinishTransfers()
+@@ -4373,6 +4413,8 @@ XHCI::FinishTransfers()
  			}
  
  			mutex_lock(&fFinishedLock);
@@ -341,7 +339,7 @@ index a3ee0002..0bd28fb7 100644
  		mutex_unlock(&fFinishedLock);
  	}
 diff --git a/src/add-ons/kernel/busses/usb/xhci.h b/src/add-ons/kernel/busses/usb/xhci.h
-index 42995101..4f21a4d1 100644
+index a43d2f5b..69495e44 100644
 --- a/src/add-ons/kernel/busses/usb/xhci.h
 +++ b/src/add-ons/kernel/busses/usb/xhci.h
 @@ -12,6 +12,7 @@
@@ -352,7 +350,7 @@ index 42995101..4f21a4d1 100644
  #include <util/AutoLock.h>
  #include <util/DoublyLinkedList.h>
  
-@@ -334,6 +335,8 @@ private:
+@@ -339,6 +340,8 @@ private:
  			// Transfers
  			mutex				fFinishedLock;
  			DoublyLinkedList<xhci_td> fFinishedList;

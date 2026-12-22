@@ -68,7 +68,7 @@ index e7e516ae..b549ffbe 100644
  ConditionVariable::Wait(uint32 flags, bigtime_t timeout)
  {
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index 1a2a1e83..a14bd4c7 100644
+index 16dbb3e4..db9d7876 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
 @@ -126,6 +126,18 @@ static mutex sPageDeficitLock = MUTEX_INITIALIZER("page deficit");
@@ -90,7 +90,7 @@ index 1a2a1e83..a14bd4c7 100644
  #ifdef TRACK_PAGE_USAGE_STATS
  static page_num_t sPageUsageArrays[512];
  static page_num_t* sPageUsage = sPageUsageArrays;
-@@ -3057,6 +3069,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3238,6 +3250,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  	vm_page_reservation reservation;
  	vm_page_reserve_pages(&reservation, length, priority);
  
@@ -98,7 +98,7 @@ index 1a2a1e83..a14bd4c7 100644
  	WriteLocker freeClearQueueLocker(sFreePageQueuesLock);
  
  	// First we try to get a run with free pages only. If that fails, we also
-@@ -3066,7 +3079,18 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3247,7 +3260,18 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  	int32 freePages = sUnreservedFreePages;
  	bool useCached = (freePages <= 0) || ((page_num_t)freePages < (length * 2));
  
@@ -117,7 +117,7 @@ index 1a2a1e83..a14bd4c7 100644
  		if (alignmentMask != 0 || boundaryMask != 0) {
  			page_num_t offsetStart = start + sPhysicalPageOffset;
  
-@@ -3116,6 +3140,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3297,6 +3321,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  		}
  
  		if (foundRun) {
@@ -125,7 +125,7 @@ index 1a2a1e83..a14bd4c7 100644
  			i = allocate_page_run(start, length, flags, freeClearQueueLocker);
  			if (i == length) {
  				reservation.count = 0;
-@@ -3123,10 +3148,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3304,10 +3329,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  			}
  
  			// apparently a cached page couldn't be allocated -- skip it and
@@ -142,10 +142,10 @@ index 1a2a1e83..a14bd4c7 100644
  	}
  }
 diff --git a/src/system/kernel/vm/vm_page_writer.cpp b/src/system/kernel/vm/vm_page_writer.cpp
-index bc8cff2d..b6412e92 100644
+index 8d2e1f3b..0be86312 100644
 --- a/src/system/kernel/vm/vm_page_writer.cpp
 +++ b/src/system/kernel/vm/vm_page_writer.cpp
-@@ -476,6 +476,10 @@ PageWriterRun::Go()
+@@ -479,6 +479,10 @@ PageWriterRun::Go()
  	// wait until all pages have been written
  	waitEntry.Wait();
  

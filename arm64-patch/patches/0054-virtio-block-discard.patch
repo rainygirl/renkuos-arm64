@@ -99,7 +99,7 @@ index dde8e6b8..91df59f4 100644
  struct virtio_blk_outhdr {
  	/* VIRTIO_BLK_T* */
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index ad15b556..6d9e3c08 100644
+index c0db50dd..aba83da8 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 @@ -69,6 +69,10 @@ typedef struct {
@@ -130,7 +130,7 @@ index ad15b556..6d9e3c08 100644
  	}
  	return NULL;
  }
-@@ -192,9 +199,10 @@ do_io(void* cookie, IOOperation* operation)
+@@ -193,9 +200,10 @@ do_io(void* cookie, IOOperation* operation)
  {
  	virtio_block_driver_info* info = (virtio_block_driver_info*)cookie;
  
@@ -143,8 +143,8 @@ index ad15b556..6d9e3c08 100644
 +	MutexLocker locker(&info->lock);
  
  	BStackOrHeapArray<physical_entry, 16> entries(operation->VecCount() + 2);
- 
-@@ -253,6 +261,111 @@ do_io(void* cookie, IOOperation* operation)
+ 	if (!entries.IsValid()) {
+@@ -258,6 +266,111 @@ do_io(void* cookie, IOOperation* operation)
  }
  
  
@@ -256,17 +256,17 @@ index ad15b556..6d9e3c08 100644
  //	#pragma mark - device module API
  
  
-@@ -272,6 +385,7 @@ virtio_block_init_device(void* _info, void** _cookie)
+@@ -283,6 +396,7 @@ virtio_block_init_device(void* _info, void** _cookie)
  			| VIRTIO_BLK_F_SEG_MAX | VIRTIO_BLK_F_GEOMETRY
  			| VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE
  			| VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_TOPOLOGY
 +			| VIRTIO_BLK_F_DISCARD
  			| VIRTIO_FEATURE_RING_INDIRECT_DESC,
  		&info->features, &get_feature_name);
- 
-@@ -283,6 +397,18 @@ virtio_block_init_device(void* _info, void** _cookie)
- 
- 	virtio_block_set_capacity(info);
+ 	if (status != B_OK)
+@@ -294,6 +408,18 @@ virtio_block_init_device(void* _info, void** _cookie)
+ 	if (status != B_OK)
+ 		return status;
  
 +	if ((info->features & VIRTIO_BLK_F_DISCARD) != 0) {
 +		struct virtio_blk_discard_config discard;
@@ -280,10 +280,10 @@ index ad15b556..6d9e3c08 100644
 +			info->features &= ~(uint64)VIRTIO_BLK_F_DISCARD;
 +	}
 +
- 	TRACE("virtio_block: capacity: %" B_PRIu64 ", block_size %" B_PRIu32 "\n",
- 		info->capacity, info->block_size);
- 
-@@ -431,6 +557,11 @@ virtio_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+ 	// Allocate the queue before initializing the DMA restrictions so the
+ 	// segment limit can be capped to the actual ring size.
+ 	status = info->virtio->alloc_queues(info->virtio_device, 1,
+@@ -470,6 +596,11 @@ virtio_block_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  			return user_memcpy(buffer, &iconData, sizeof(device_icon));
  		}
  

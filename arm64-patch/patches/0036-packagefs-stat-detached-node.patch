@@ -27,7 +27,7 @@ nodes, and that /etc/passwd, the file behind the boot hang 0036 was
 written for, is on BFS (settings), not packagefs.
 ---
 diff --git a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
-index b8ab3442..2fced07a 100644
+index 255f817b..fb0cfa40 100644
 --- a/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
 +++ b/src/add-ons/kernel/file_systems/packagefs/kernel_interface.cpp
 @@ -41,18 +41,35 @@ static const uint32 kOptimalIOSize = 64 * 1024;

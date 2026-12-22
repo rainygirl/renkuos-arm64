@@ -25,7 +25,7 @@ is 0036 now: RenkuOS/Source#1675.)
   (#261): the index was declared int32 with 8-byte keys.
 ---
 diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
-index d94667ed..c877c310 100644
+index d0b5aad4..89bac8d3 100644
 --- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 +++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 @@ -221,7 +221,7 @@ virtio_net_rx_enqueue_buf(virtio_net_driver_info* info, BufInfo* buf)
@@ -83,21 +83,30 @@ index d94667ed..c877c310 100644
  			&buf->hdrEntry, 1);
  		if (status != B_OK)
  			goto err6;
-@@ -695,9 +701,10 @@ virtio_net_receive(void* cookie, net_buffer** _buffer)
+@@ -695,17 +701,17 @@ virtio_net_receive(void* cookie, net_buffer** _buffer)
  				break;
  			}
  
--			if (usedLength > sizeof(virtio_net_hdr))
--				buf->rxUsedLength = usedLength - sizeof(virtio_net_hdr);
--			else
-+			if (usedLength > buf->hdrEntry.size
-+					&& usedLength - buf->hdrEntry.size <= buf->entry.size) {
-+				buf->rxUsedLength = usedLength - buf->hdrEntry.size;
-+			} else
- 				buf->rxUsedLength = 0;
+-			const size_t maxRxUsedLength = sizeof(virtio_net_hdr)
+-				+ BUFFER_SIZE - sizeof(virtio_net_rx_hdr);
+-			if (usedLength <= sizeof(virtio_net_hdr)
+-					|| usedLength > maxRxUsedLength) {
++			// the header as negotiated: 12 bytes with VIRTIO_F_VERSION_1
++			const size_t headerSize = buf->hdrEntry.size;
++			if (usedLength <= headerSize
++					|| usedLength - headerSize > buf->entry.size) {
+ 				ERROR("rx length %" B_PRIu32 " outside valid range\n",
+ 					usedLength);
+ 				virtio_net_rx_enqueue_buf(info, buf);
+ 				continue;
+ 			}
+ 
+-			buf->rxUsedLength = usedLength - sizeof(virtio_net_hdr);
++			buf->rxUsedLength = usedLength - headerSize;
  			info->rxFullList.Add(buf);
  		}
-@@ -810,11 +817,10 @@ virtio_net_send(void* cookie, net_buffer* buffer)
+ 		TRACE("virtio_net_read: finished waiting\n");
+@@ -817,11 +823,10 @@ virtio_net_send(void* cookie, net_buffer* buffer)
  		mutex_unlock(&info->txLock);
  		return B_BAD_DATA;
  	}

@@ -22,16 +22,16 @@ So a driver that asks for the feature must take every completed request
 when it is interrupted, until queue_dequeue() finds none: virtio_net and
 virtio_block do, and ask for it.
 
-Needs 0126: before it, no feature the driver accepted ever reached a
-modern (virtio 1.0) device, this one included, and the device went on
-notifying as before -- an earlier measurement of this patch alone was
-of that.
+Needs virtio_pci to write the features the driver accepted where a
+modern (virtio 1.0) device reads them, as upstream 795d52a6 does (here
+0126 did, before the pin moved past it): otherwise the device never
+hears of this one and goes on notifying as before.
 
 Under hvf, sending from the guest through QEMU's user network (curl
-uploading 256 MiB to the Mac), with 0126: 43 -> 67 MB/s.
+uploading 256 MiB to the Mac): 43 -> 67 MB/s.
 
 diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
-index 7c4fa112..507e5dbb 100644
+index 5823afb7..1eaf7ecc 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
 +++ b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
 @@ -141,6 +141,7 @@ public:
@@ -53,7 +53,7 @@ index 7c4fa112..507e5dbb 100644
  			size_t 				fAreaSize;
  			area_id				fArea;
 diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
-index 2631edf6..e44c6553 100644
+index 9b1f8f5f..aefd4a3c 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
 +++ b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
 @@ -153,6 +153,7 @@ VirtioQueue::VirtioQueue(VirtioDevice* device, uint16 queueNumber,
@@ -64,7 +64,7 @@ index 2631edf6..e44c6553 100644
  	fStatus(B_OK),
  	fIndirectMaxSize(0),
  	fCallback(NULL),
-@@ -283,11 +284,26 @@ VirtioQueue::Dequeue(void** _cookie, uint32* _usedLength)
+@@ -285,11 +286,26 @@ VirtioQueue::Dequeue(void** _cookie, uint32* _usedLength)
  	TRACE("Dequeue() fRingUsedIndex: %u\n", fRingUsedIndex);
  	InterruptsSpinLocker locker(fLock);
  
@@ -93,7 +93,7 @@ index 2631edf6..e44c6553 100644
  	TRACE("Dequeue() usedIndex: %u\n", usedIndex);
  	struct vring_used_elem *element = &fRing.used->ring[usedIndex];
  	uint16 descriptorIndex = element->id;
-@@ -353,9 +369,11 @@ VirtioQueue::QueueRequest(const physical_entry* vector, size_t readVectorCount,
+@@ -355,9 +371,11 @@ VirtioQueue::QueueRequest(const physical_entry* vector, size_t readVectorCount,
  	fRingFree -= count;
  
  	UpdateAvailable(insertIndex);
@@ -106,7 +106,7 @@ index 2631edf6..e44c6553 100644
  
  	return B_OK;
  }
-@@ -387,14 +405,38 @@ VirtioQueue::QueueRequestIndirect(const physical_entry* vector,
+@@ -389,14 +407,38 @@ VirtioQueue::QueueRequestIndirect(const physical_entry* vector,
  	fRingFree--;
  
  	UpdateAvailable(insertIndex);
@@ -147,10 +147,10 @@ index 2631edf6..e44c6553 100644
  VirtioQueue::UpdateAvailable(uint16 index)
  {
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index 0e83d4a3..f3667b30 100644
+index 2a80b661..79ac713e 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-@@ -469,7 +469,8 @@ virtio_block_init_device(void* _info, void** _cookie)
+@@ -476,7 +476,8 @@ virtio_block_init_device(void* _info, void** _cookie)
  			| VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE
  			| VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_TOPOLOGY
  			| VIRTIO_BLK_F_DISCARD
@@ -158,10 +158,10 @@ index 0e83d4a3..f3667b30 100644
 +			| VIRTIO_FEATURE_RING_INDIRECT_DESC
 +			| VIRTIO_FEATURE_RING_EVENT_IDX,
  		&info->features, &get_feature_name);
- 
- 	status_t status = info->virtio->read_device_config(
+ 	if (status != B_OK)
+ 		return status;
 diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
-index c877c310..b83630ea 100644
+index 89bac8d3..aa0f5b61 100644
 --- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 +++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 @@ -322,6 +322,7 @@ virtio_net_init_device(void* _info, void** _cookie)

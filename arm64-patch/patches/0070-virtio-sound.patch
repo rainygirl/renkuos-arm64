@@ -35,12 +35,12 @@ The launcher attaches it with RENKU_AUDIO_DEVICE=virtio
 (virtio-sound-pci, disable-legacy=on, a second stream where it would have
 given HDA a line-in); HDA stays the default.
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index e9b351de..1b624288 100644
+index 3c2eafb9..7608a4b4 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -190,7 +190,7 @@ AddNewDriversToPackage display :
- 	;
+@@ -206,7 +206,7 @@ AddNewDriversToPackage display :
  AddNewDriversToPackage audio hmulti :
+ 	amd_acp@x86,x86_64
  	intel_lpe@x86,x86_64
 -#	virtio_sound
 +	virtio_sound
