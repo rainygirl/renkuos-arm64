@@ -1,0 +1,169 @@
+From: RENKU arm64
+Subject: [PATCH] arm64: LSE atomics in user land too
+
+GCC turns every atomic operation into a call of a libgcc helper that
+picks the LSE instructions (ARMv8.1: CAS, SWP, LDADD, ...) or
+load/store-exclusive loops by a flag of its own, hidden in each image,
+which only libgcc's Linux build sets (from the auxiliary vector). The
+kernel and its add-ons get it set since 0100; user land never did, so
+every program used the exclusive loops on CPUs that have LSE.
+
+The kernel now tells user land in a commpage entry
+(COMMPAGE_ENTRY_ARM64_LSE_ATOMICS). init_term_dyn.c, which is linked
+into every executable and library (Haiku's own and those built with its
+GCC), exports the address of its image's flag as __haiku_lse_atomics;
+the runtime loader sets it once the image is relocated, before any of
+its code runs, and its own as well. Images built before keep the loops.
+
+An atomic add, uncontended: 3.8 -> 1.8 ns; 4 threads on one counter:
+8.8 -> 6.8 ns.
+
+diff --git a/headers/private/system/arch/arm64/arch_commpage_defs.h b/headers/private/system/arch/arm64/arch_commpage_defs.h
+index 5f9c2969..b4ed3c81 100644
+--- a/headers/private/system/arch/arm64/arch_commpage_defs.h
++++ b/headers/private/system/arch/arm64/arch_commpage_defs.h
+@@ -12,5 +12,7 @@
+ 
+ #define COMMPAGE_ENTRY_ARM64_THREAD_EXIT (COMMPAGE_ENTRY_FIRST_ARCH_SPECIFIC + 0)
+ #define COMMPAGE_ENTRY_ARM64_SIGNAL_HANDLER (COMMPAGE_ENTRY_FIRST_ARCH_SPECIFIC + 1)
++	// a uint32: 1 if user land is to use the LSE atomic instructions
++#define COMMPAGE_ENTRY_ARM64_LSE_ATOMICS (COMMPAGE_ENTRY_FIRST_ARCH_SPECIFIC + 2)
+ 
+ #endif	/* _SYSTEM_ARCH_ARM64_COMMPAGE_DEFS_H */
+diff --git a/src/system/glue/init_term_dyn.c b/src/system/glue/init_term_dyn.c
+index fccfa7ed..0e0bf3c9 100644
+--- a/src/system/glue/init_term_dyn.c
++++ b/src/system/glue/init_term_dyn.c
+@@ -4,3 +4,20 @@
+  */
+ 
+ #include "haiku_version_glue.c"
++
++
++#if defined(__aarch64__)
++
++/*!	arm64: GCC turns every atomic operation into a call of a libgcc helper
++	that picks the LSE instructions (ARMv8.1) or load/store-exclusive loops
++	by a flag of its own, hidden in each image, which only libgcc's Linux
++	build ever sets. Linked into every executable and library, this exports
++	its address, and the runtime loader sets it once the image is relocated,
++	before any of its code runs, where the CPU has the instructions (as the
++	kernel does for its add-ons: kernel_add_on_glue.c).
++*/
++extern _Bool __aarch64_have_lse_atomics __attribute__((visibility("hidden")));
++
++_Bool* const __haiku_lse_atomics = &__aarch64_have_lse_atomics;
++
++#endif
+diff --git a/src/system/kernel/arch/arm64/arch_commpage.cpp b/src/system/kernel/arch/arm64/arch_commpage.cpp
+index ac90b403..1c46d929 100644
+--- a/src/system/kernel/arch/arm64/arch_commpage.cpp
++++ b/src/system/kernel/arch/arm64/arch_commpage.cpp
+@@ -16,6 +16,7 @@
+ 
+ 
+ extern "C" void _thread_exit_syscall();
++bool arm64_have_lse_atomics();
+ 
+ 
+ extern "C" void __attribute__((noreturn))
+@@ -87,5 +88,11 @@ arch_commpage_init_post_cpus(void)
+ 	register_commpage_function("arch_user_signal_handler", COMMPAGE_ENTRY_ARM64_SIGNAL_HANDLER,
+ 		"commpage_signal_handler", (addr_t)&arch_user_signal_handler);
+ 
++	// for the runtime loader: whether images are to use the LSE atomic
++	// instructions, as the kernel does (arch_cpu.cpp)
++	const uint32 lseAtomics = arm64_have_lse_atomics() ? 1 : 0;
++	fill_commpage_entry(COMMPAGE_ENTRY_ARM64_LSE_ATOMICS, &lseAtomics,
++		sizeof(lseAtomics));
++
+ 	return B_OK;
+ }
+diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
+index 4b6b3f1d..858d2640 100644
+--- a/src/system/kernel/arch/arm64/arch_cpu.cpp
++++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
+@@ -118,8 +118,9 @@ read_ctr_el0()
+ 	and load/store-exclusive loops (LDAXR/STLXR) otherwise. Every image has
+ 	its own copy of the flag, hidden; libgcc's Linux build sets it from the
+ 	CPU's features, Haiku's never does: the kernel sets it here, its
+-	add-ons get it set when they are loaded (elf.cpp). (air/OS sets it for
+-	user land in init_term_dyn.c too; that is not carried here.)
++	add-ons get it set when they are loaded (elf.cpp), and user land's
++	images by the runtime loader (the commpage tells it, arch_commpage.cpp;
++	init_term_dyn.c).
+ */
+ extern "C" bool __aarch64_have_lse_atomics
+ 	__attribute__((visibility("hidden")));
+diff --git a/src/system/runtime_loader/elf.cpp b/src/system/runtime_loader/elf.cpp
+index 488750b1..b59ed7ce 100644
+--- a/src/system/runtime_loader/elf.cpp
++++ b/src/system/runtime_loader/elf.cpp
+@@ -280,6 +280,58 @@ load_dependencies(image_t* image, bool preload = false)
+ }
+ 
+ 
++#if defined(__aarch64__)
++extern "C" bool __aarch64_have_lse_atomics
++	__attribute__((visibility("hidden")));
++#endif
++
++
++/*!	arm64: whether the CPU has the LSE atomic instructions, as the kernel
++	has put it in the commpage. Also has the runtime loader use them.
++*/
++static bool
++lse_atomics()
++{
++#if defined(__aarch64__)
++	static int32 sLSEAtomics = -1;
++	if (sLSEAtomics < 0) {
++		addr_t* table = (addr_t*)__gCommPageAddress;
++		addr_t offset = table != NULL
++			? table[COMMPAGE_ENTRY_ARM64_LSE_ATOMICS] : 0;
++		sLSEAtomics = offset != 0
++			&& *(uint32*)((addr_t)__gCommPageAddress + offset) != 0;
++		if (sLSEAtomics)
++			__aarch64_have_lse_atomics = true;
++	}
++	return sLSEAtomics != 0;
++#else
++	return false;
++#endif
++}
++
++
++/*!	arm64: sets the image's copy of libgcc's flag for the LSE atomic
++	instructions, where the CPU has them (init_term_dyn.c). Images built
++	before that glue had it keep the load/store-exclusive loops.
++*/
++static void
++set_image_atomics(image_t* image)
++{
++	if (!lse_atomics())
++		return;
++
++	elf_sym* symbol = find_symbol(image,
++		SymbolLookupInfo("__haiku_lse_atomics", B_SYMBOL_TYPE_DATA));
++	if (symbol == NULL || symbol->st_shndx == SHN_UNDEF
++		|| symbol->Type() != STT_OBJECT || symbol->st_size < sizeof(void*))
++		return;
++
++	bool* flag = *(bool**)(symbol->st_value + image->regions[0].delta);
++	if (flag != NULL)
++		*flag = true;
++}
++
++
+ static status_t
+ relocate_image(image_t *rootImage, image_t *image)
+ {
+@@ -291,6 +343,8 @@ relocate_image(image_t *rootImage, image_t *image)
+ 		return status;
+ 	}
+ 
++	set_image_atomics(image);
++
+ 	_kern_image_relocated(image->id);
+ 	image_event(image, IMAGE_EVENT_RELOCATED);
+ 	return B_OK;

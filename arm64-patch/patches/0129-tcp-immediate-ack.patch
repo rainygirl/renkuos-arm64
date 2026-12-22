@@ -1,0 +1,35 @@
+From: RENKU arm64
+Subject: [PATCH] tcp: send the acknowledgement for two full segments right away
+
+DelayedAcknowledge() asked for an immediate acknowledgement, once two
+full-size segments had arrived unacknowledged, by setting the delayed
+acknowledgement timer to 0: "allowing multiple invocations to be
+coalesced". Nothing was coalesced there -- the endpoint's lock is held,
+and the segments arriving meanwhile wait for it -- but the stack's timer
+thread had to wake up and take that lock to send every second
+acknowledgement, while a busy receive path waited for it. Now it is sent
+from there, and the timer canceled.
+
+Receiving 256 MiB from the Mac (8 runs each): 92 -> 105 MB/s.
+
+diff --git a/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp b/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
+index 553d9c29..81c91206 100644
+--- a/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
++++ b/src/add-ons/kernel/network/protocols/tcp/TCPEndpoint.cpp
+@@ -1185,9 +1185,13 @@ TCPEndpoint::DelayedAcknowledge()
+ 
+ 	bigtime_t delay = TCP_DELAYED_ACKNOWLEDGE_TIMEOUT;
+ 	if ((fReceiveNext - fLastAcknowledgeSent) >= (fReceiveMaxSegmentSize * 2)) {
+-		// Trigger an immediate timeout rather than invoking Send directly,
+-		// allowing multiple invocations to be coalesced.
+-		delay = 0;
++		// Send it now. Going through the timer with a timeout of 0 coalesced
++		// nothing here -- this endpoint's lock is held, and the segments
++		// that arrive meanwhile wait for it -- but it had the stack's timer
++		// thread wake up and take the lock to send every second
++		// acknowledgement, which a busy receive path waited for.
++		gStackModule->cancel_timer(&fDelayedAcknowledgeTimer);
++		return _SendAcknowledge();
+ 	} else if (gStackModule->is_timer_active(&fDelayedAcknowledgeTimer)) {
+ 		return B_OK;
+ 	}

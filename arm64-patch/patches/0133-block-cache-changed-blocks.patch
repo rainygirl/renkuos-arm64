@@ -1,0 +1,228 @@
+From: RENKU arm64
+Subject: [PATCH] block_cache: a sub transaction looks only at the blocks that changed
+
+BFS joins many operations into one cache transaction, a sub transaction
+each. cache_start_sub_transaction() looked at every block of the
+transaction to move the ending sub transaction's changes up to the
+parent -- although only the blocks that changed in it need anything: the
+others keep parent_data == current_data (or NULL, discarded). So every
+operation took longer the longer the transaction got: creating empty
+files, 23% of the time went there.
+
+A transaction now lists the blocks that changed since its last sub
+transaction started: every block get_writable_cached_block() hands out
+for it (joining it, or with a copy for the parent, or not) and every one
+block_cache_discard() marks. cache_start_sub_transaction() looks at
+those only. Wherever blocks change in other ways or leave the
+transaction -- ending, aborting or detaching it, aborting a sub
+transaction -- the list is dropped, and the next start looks at all of
+them as before; so does the first.
+
+2000 empty files made, synced and deleted, 10 times: 1.69 -> 1.45 s.
+Files with data and attributes written, the guest restarted: the same
+contents, and checkfs finds the home volume clean.
+
+diff --git a/src/system/kernel/cache/block_cache.cpp b/src/system/kernel/cache/block_cache.cpp
+index dbab2f51..a9942d42 100644
+--- a/src/system/kernel/cache/block_cache.cpp
++++ b/src/system/kernel/cache/block_cache.cpp
+@@ -104,6 +104,10 @@ struct cached_block {
+ 	cache_transaction* transaction;
+ 		// This is the current active transaction, if any, the block is
+ 		// currently in (meaning was changed as a part of it).
++	cached_block*	changed_next;
++		// Next in the list of the blocks of that transaction that changed
++		// since its last sub transaction started, if the block is in it
++		// (the list ends with kChangedBlocksEnd), or NULL.
+ 	cache_transaction* previous_transaction;
+ 		// This is set to the last transaction that was ended containing this
+ 		// block. In this case, the block has not yet written back yet, and
+@@ -282,11 +286,19 @@ struct cache_transaction {
+ 	ListenerList	listeners;
+ 	bool			open;
+ 	bool			has_sub_transaction;
++	bool			changed_blocks_valid;
++		// whether changed_blocks lists all blocks that changed since the
++		// last sub transaction started (cache_start_sub_transaction())
++	cached_block*	changed_blocks;
+ 	bigtime_t		last_used;
+ 	int32			busy_writing_count;
+ };
+ 
+ 
++// the end of a transaction's list of changed blocks
++static cached_block* const kChangedBlocksEnd = (cached_block*)1;
++
++
+ class BlockWriter {
+ public:
+ 								BlockWriter(block_cache* cache,
+@@ -1057,6 +1069,8 @@ cache_transaction::cache_transaction()
+ 	first_block = NULL;
+ 	open = true;
+ 	has_sub_transaction = false;
++	changed_blocks_valid = false;
++	changed_blocks = kChangedBlocksEnd;
+ 	last_used = system_time();
+ 	busy_writing_count = 0;
+ }
+@@ -1073,6 +1087,39 @@ delete_transaction(block_cache* cache, cache_transaction* transaction)
+ }
+ 
+ 
++/*!	Notes that \a block, part of \a transaction, changed in the current sub
++	transaction: cache_start_sub_transaction() then has to look at it.
++*/
++static void
++note_changed_block(cache_transaction* transaction, cached_block* block)
++{
++	if (!transaction->changed_blocks_valid || block->changed_next != NULL)
++		return;
++
++	block->changed_next = transaction->changed_blocks;
++	transaction->changed_blocks = block;
++}
++
++
++/*!	Empties the transaction's list of changed blocks, and has the next
++	cache_start_sub_transaction() look at all of its blocks. Called wherever
++	a transaction's blocks change in other ways, or leave it.
++*/
++static void
++forget_changed_blocks(cache_transaction* transaction)
++{
++	cached_block* block = transaction->changed_blocks;
++	while (block != kChangedBlocksEnd) {
++		cached_block* next = block->changed_next;
++		block->changed_next = NULL;
++		block = next;
++	}
++
++	transaction->changed_blocks = kChangedBlocksEnd;
++	transaction->changed_blocks_valid = false;
++}
++
++
+ static cache_transaction*
+ lookup_transaction(block_cache* cache, int32 id)
+ {
+@@ -1776,6 +1823,7 @@ block_cache::NewBlock(off_t blockNumber)
+ 	block->last_accessed = 0;
+ 	block->transaction_next = NULL;
+ 	block->transaction = block->previous_transaction = NULL;
++	block->changed_next = NULL;
+ 	block->original_data = NULL;
+ 	block->parent_data = NULL;
+ 	block->busy_reading = false;
+@@ -2332,8 +2380,10 @@ get_writable_cached_block(block_cache* cache, off_t blockNumber,
+ 		transaction->first_block = block;
+ 		transaction->num_blocks++;
+ 	}
+-	if (transaction != NULL)
++	if (transaction != NULL) {
+ 		transaction->last_used = system_time();
++		note_changed_block(transaction, block);
++	}
+ 
+ 	bool wasUnchanged = block->original_data == NULL
+ 		|| block->previous_transaction != NULL;
+@@ -3184,6 +3234,8 @@ cache_end_transaction(void* _cache, int32 id,
+ 
+ 	T(Action("end", cache, transaction));
+ 
++	forget_changed_blocks(transaction);
++
+ 	// iterate through all blocks and free the unchanged original contents
+ 
+ 	cached_block* next;
+@@ -3238,6 +3290,8 @@ cache_abort_transaction(void* _cache, int32 id)
+ 	T(Abort(cache, transaction));
+ 	notify_transaction_listeners(cache, transaction, TRANSACTION_ABORTED);
+ 
++	forget_changed_blocks(transaction);
++
+ 	// iterate through all blocks and restore their original contents
+ 
+ 	cached_block* block = transaction->first_block;
+@@ -3290,6 +3344,8 @@ cache_detach_sub_transaction(void* _cache, int32 id,
+ 	if (!transaction->has_sub_transaction)
+ 		return B_BAD_VALUE;
+ 
++	forget_changed_blocks(transaction);
++
+ 	// iterate through all blocks and free the unchanged original contents
+ 
+ 	status_t status = write_blocks_in_previous_transaction(cache, transaction);
+@@ -3396,6 +3452,8 @@ cache_abort_sub_transaction(void* _cache, int32 id)
+ 	T(Abort(cache, transaction));
+ 	notify_transaction_listeners(cache, transaction, TRANSACTION_ABORTED);
+ 
++	forget_changed_blocks(transaction);
++
+ 	// revert all changes back to the version of the parent
+ 
+ 	cached_block* block = transaction->first_block;
+@@ -3479,13 +3537,14 @@ cache_start_sub_transaction(void* _cache, int32 id)
+ 
+ 	notify_transaction_listeners(cache, transaction, TRANSACTION_ENDED);
+ 
+-	// move all changed blocks up to the parent
+-
+-	cached_block* block = transaction->first_block;
+-	cached_block* next;
+-	for (; block != NULL; block = next) {
+-		next = block->transaction_next;
++	// move all changed blocks up to the parent: the blocks that changed in
++	// the sub transaction that ends now, if they are known -- a block that
++	// did not keeps its parent_data (current_data, or NULL if discarded).
++	// Looking at all of them each time made a long transaction (BFS joins
++	// many operations, a sub transaction each, into one) slower with
++	// every operation.
+ 
++	auto moveUp = [cache, transaction](cached_block* block) {
+ 		if (block->parent_data != NULL) {
+ 			// There already is an older sub transaction - we acknowledge
+ 			// its changes and move its blocks up to the parent
+@@ -3504,13 +3563,32 @@ cache_start_sub_transaction(void* _cache, int32 id)
+ 				cache->Free(block->original_data);
+ 				block->original_data = NULL;
+ 			}
+-			continue;
++			return;
+ 		}
+ 
+ 		// we "allocate" the parent data lazily, that means, we don't copy
+ 		// the data (and allocate memory for it) until we need to
+ 		block->parent_data = block->current_data;
++	};
++
++	if (transaction->changed_blocks_valid) {
++		cached_block* block = transaction->changed_blocks;
++		while (block != kChangedBlocksEnd) {
++			cached_block* next = block->changed_next;
++			block->changed_next = NULL;
++			ASSERT(block->transaction == transaction);
++			moveUp(block);
++			block = next;
++		}
++		transaction->changed_blocks = kChangedBlocksEnd;
++	} else {
++		forget_changed_blocks(transaction);
++		for (cached_block* block = transaction->first_block; block != NULL;
++				block = block->transaction_next) {
++			moveUp(block);
++		}
+ 	}
++	transaction->changed_blocks_valid = true;
+ 
+ 	// all subsequent changes will go into the sub transaction
+ 	transaction->has_sub_transaction = true;
+@@ -3857,6 +3935,8 @@ block_cache_discard(void* _cache, off_t blockNumber, size_t numBlocks)
+ 
+ 			// mark it as discarded (in the current transaction only, if any)
+ 			block->discard = true;
++			if (block->transaction != NULL)
++				note_changed_block(block->transaction, block);
+ 		}
+ 	}
+ }

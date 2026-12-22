@@ -699,10 +699,22 @@ own I/O thread in QEMU (it was a USB stick: reading the disk in large blocks is 
 faster, in 4 KiB blocks twice, five times with four readers), with up to 64
 requests at a time (`0121`);
 `RENKU_BOOT_BUS=usb` puts it back on USB. Devices interrupt through MSIs,
-spread over the processors (`0122`), the network sends twice as fast
-(`0125`), and app_server scales pictures with NEON (`0123`).
+spread over the processors (`0122`), and app_server scales pictures with
+NEON (`0123`). Virtio devices now hear which features the driver took
+(`0126`, an upstream bug), so the disk and the network interrupt and are
+notified only when needed (`0125`): sending from RenkuOS 43 -> 67 MB/s.
+An idle processor polls briefly before it sleeps when its wake-ups come
+soon (`0128`), and TCP acknowledges without a detour through a timer
+thread (`0129`): downloading from the Mac 58 -> about 180 MB/s, for about
+1% more of a Mac core while RenkuOS sits idle. Programs use the ARMv8.1
+atomic instructions as the kernel does (`0130`, an atomic add twice as
+fast), libroot Arm's optimized string functions (`0132`, two to four times
+as fast), app_server NEON for alpha and solid fills (`0131`, 3.2x and
++25%), and making and deleting small files is 14% faster (`0133`).
+`profile` works on arm64 (`0127`), which is how those were found.
 `tests/perf-bench.sh` measures all of it against a running RenkuOS, and CI
-keeps the numbers in its trend (`renku_drawbench`, `0124`, for drawing).
+keeps the numbers in its trend (`renku_drawbench`, `0124`, for drawing;
+`idle_cpu_pct`, what QEMU takes while RenkuOS is idle).
 
 ## Quitting and resuming
 

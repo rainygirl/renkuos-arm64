@@ -1,0 +1,36 @@
+From: RENKU arm64
+Subject: [PATCH] virtio_pci: write the driver's features where the device reads them
+
+For a modern (virtio 1.0) device, write_guest_features() wrote the
+features the driver accepted into device_feature_select/device_feature:
+the device's own, read-only registers. The driver's are
+driver_feature_select/driver_feature. So the device never learned of any
+feature the driver accepted -- QEMU saw 0 for every Haiku device, not
+even VIRTIO_F_VERSION_1 -- and went on as if none had been. That nothing
+broke is down to QEMU being lenient about it; a feature that changes the
+protocol between the two, like VIRTIO_RING_F_EVENT_IDX (0125), only
+half-works: the driver follows it, the device does not, and a disk that
+asked for it hung at boot waiting for an interrupt the device had no
+reason to suppress.
+
+Legacy devices are unchanged (one register, written as before).
+
+diff --git a/src/add-ons/kernel/busses/virtio/virtio_pci/virtio_pci.cpp b/src/add-ons/kernel/busses/virtio/virtio_pci/virtio_pci.cpp
+index a3b38a61..e3df779a 100644
+--- a/src/add-ons/kernel/busses/virtio/virtio_pci/virtio_pci.cpp
++++ b/src/add-ons/kernel/busses/virtio/virtio_pci/virtio_pci.cpp
+@@ -317,10 +317,12 @@ write_guest_features(void* cookie, uint64 features)
+ 	CALLED();
+ 	virtio_pci_sim_info* bus = (virtio_pci_sim_info*)cookie;
+ 	if (bus->virtio1) {
++		// the driver's own registers: device_feature is read-only, and a
++		// device never learns of features written there
+ 		volatile uint32 *select = (uint32*)(bus->commonCfgAddr
+-			+ offsetof(struct virtio_pci_common_cfg, device_feature_select));
++			+ offsetof(struct virtio_pci_common_cfg, driver_feature_select));
+ 		volatile uint32 *feature = (uint32*)(bus->commonCfgAddr
+-			+ offsetof(struct virtio_pci_common_cfg, device_feature));
++			+ offsetof(struct virtio_pci_common_cfg, driver_feature));
+ 		*select = 0;
+ 		*feature = features & 0xffffffff;
+ 		*select = 1;

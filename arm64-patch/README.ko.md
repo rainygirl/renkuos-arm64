@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0120
+### 오디오 너머: 0005-0133
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -181,7 +181,15 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0122-gicv2m-msi` | arm64에는 MSI가 없어서 모든 PCI 장치가 레거시 PCI 인터럽트 넷을 나눠 썼습니다. hvf의 QEMU는 GICv3 ITS를 주지 않지만 GICv2m MSI 프레임은 주고, ACPI MADT에 적혀 있습니다. `arch_int_init_gicv2m()`이 그것을 찾아 `MSIInterface`로 등록합니다: 장치가 프레임에 n을 쓰면 SPI n이 울립니다. virtio 장치는 큐마다 MSI-X 벡터를, HDA는 MSI를 씁니다. `arch_int_assign_to_cpu()`가 SPI를 고른 CPU로 보내서(GICv3 `GICD_IROUTER`) 장치 인터럽트가 여러 CPU에 나뉩니다. 런처는 이제 맥의 성능 코어 수만큼 vCPU를 띄웁니다(최대 8, `RENKU_SMP`로 지정; 예전처럼 4, 2, 1로 물러섬). |
 | `0123-app-server-neon-bilinear` | 비트맵 쌍선형 확대·축소에 SIMD가 x86(MMX/SSE)에만 있었습니다. arm64에서는 `ColorTypeRgb`와 `ColorTypeRgba`가 픽셀의 네 채널을 NEON으로 한꺼번에 계산합니다. 계산 순서가 같아서 결과 픽셀도 같습니다(`renku_drawbench --check`). 불투명 비트맵 확대 초당 7088 -> 8300, 알파 비트맵 확대 4903 -> 7110. 여전히 `BilinearDefault`를 거쳐서 여러 코어에서 나눠 그립니다. |
 | `0124-renku-drawbench` | `renku_drawbench`: app_server가 얼마나 빨리 그리는지(채우기, 알파, 글자, 선, 비트맵, 확대 비트맵, 그 기하 평균) 잽니다. 뷰를 받는 비트맵에 그리므로 화면 없이 SSH로도 됩니다. `--check`는 대신 테스트마다 그린 결과의 체크섬을 찍습니다. `tests/perf-bench.sh`가 합계를 `draw_ops`로 남깁니다. |
-| `0125-virtio-event-idx` | virtio 버스가 요청하는 드라이버에 `VIRTIO_RING_F_EVENT_IDX`를 해 줍니다. 장치가 원할 때만 알리고(알림마다 하이퍼바이저로 빠져나감), 장치가 끝낸 것을 드라이버가 다 가져간 뒤에만 인터럽트가 옵니다. `virtio_net`이 요청합니다: QEMU 사용자 네트워크로 게스트에서 내보내기 43 -> 84 MB/s. `virtio_block`은 요청하지 않습니다(이 기능을 켜고 부팅이 한 번 멈췄고 원인은 아직 모름). |
+| `0125-virtio-event-idx` | virtio 버스가 요청하는 드라이버에 `VIRTIO_RING_F_EVENT_IDX`를 해 줍니다. 장치가 원할 때만 알리고(알림마다 하이퍼바이저로 빠져나감), 장치가 끝낸 것을 드라이버가 다 가져간 뒤에만 인터럽트가 옵니다. `virtio_net`과 `virtio_block`이 요청합니다. `0126`이 있어야 합니다(없으면 장치가 이 기능을 알지 못함): QEMU 사용자 네트워크로 게스트에서 내보내기 43 -> 67 MB/s. |
+| `0126-virtio-pci-driver-features` | `virtio_pci`가 modern(virtio 1.0) 장치에 드라이버가 받아들인 기능을 `driver_feature_select`/`driver_feature`가 아니라 장치 자신의 읽기 전용 레지스터(`device_feature_select`/`device_feature`)에 썼습니다. 그래서 어떤 장치도 그것을 알지 못했습니다. QEMU는 모든 장치의 기능을 0으로 보았고, `VIRTIO_F_VERSION_1`조차 없었습니다. QEMU가 너그러워 티가 나지 않았지만, 양쪽이 다 따라야 하는 기능은 반만 됐습니다. `0125`와 함께 `virtio_block` 디스크는 장치가 막을 이유가 없던 인터럽트를 기다리며 부팅 중에 멈췄습니다(QEMU가 보는 링 상태, QMP `x-query-virtio-queue-status`로 찾음). |
+| `0127-arm64-profiler-stack-trace` | arm64에서 `arch_get_stack_trace()`와 `arch_debug_get_interrupt_pc()`가 아무것도 돌려주지 않아, `profile`은 프로그램의 모든 틱을 commpage에 넣고 커널 함수는 하나도 찾지 못했습니다. 이제 현재 프레임에서 시작해 스레드의 iframe들을 따라 프레임 레코드를 거슬러 올라갑니다(커널 스택은 다음 iframe까지, 사용자 스택은 `user_memcpy()`로). `0128`~`0133`이 고친 것은 `profile -a -k -f`로 찾았습니다. |
+| `0128-arm64-idle-poll` | hvf에서 WFI 중인 CPU는 잠든 호스트 스레드이고, 인터럽트로 깨우는 데 수십 마이크로초가 걸립니다. CPU 사이를 오가는 작업(네트워크 스트림)은 단계마다 그만큼 기다립니다. 이제 `arch_cpu_idle()`이 WFI 전에 잠시 `ISR_EL1`을 폴링하고, 그 시간은 리눅스의 guest halt polling처럼 CPU마다 맞춥니다(50~200 us, 오래 자는 CPU는 폴링하지 않음). 맥에서 받기 약 70 -> 113 MB/s. 게스트가 쉴 때 QEMU가 쓰는 CPU 1.3% -> 2.6%(코어 하나 기준). |
+| `0129-tcp-immediate-ack` | 꽉 찬 세그먼트 둘이 오면 보내야 하는 ACK가 스택의 타이머 스레드(0으로 맞춘 타이머)를 거쳤고, 그 스레드가 깨어나 엔드포인트의 락을 잡아야 했습니다. 이제 바로 보냅니다. 받기 92 -> 105 MB/s. |
+| `0130-arm64-userland-lse-atomics` | 사용자 공간은 모든 원자 연산에 load/store-exclusive 루프를 썼습니다. libgcc가 LSE 명령으로 바꾸는 스위치는 이미지마다 숨겨진 플래그이고, 리눅스 빌드만 그것을 켜기 때문입니다(커널과 그 애드온은 `0100`부터 켬). 커널이 commpage에 알려 주고, 모든 이미지가 `init_term_dyn.c`에서 플래그 주소를 내보내고, 런타임 로더가 이미지를 재배치한 뒤 켭니다. 원자적 덧셈 3.8 -> 1.8 ns, 스레드 4개가 한 카운터에 8.8 -> 6.8 ns. |
+| `0131-app-server-neon-fills` | `blend_line32()`(알파 채우기)는 스택 버퍼를 거쳐 픽셀을 하나씩 처리했고, 초기화하지 않은 그 알파 바이트를 대상에 썼습니다. arm64에서는 NEON으로 4픽셀씩 같은 색 계산을 하고 알파는 그대로 둡니다. `gfxset32()`(단색 채우기)는 32바이트씩 씁니다. `renku_drawbench`: `fill_alpha` 3.2배, `fill` +25%, `--check` 체크섬은 같음. |
+| `0132-libroot-arm64-string-routines` | memchr, memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp, strcpy, strlen, strncmp, strnlen, strrchr를 musl과 Haiku의 C 대신 Arm Optimized Routines v26.07(MIT, `memcpy.S`와 같음)로 libroot에 넣습니다. 커널과 부트 로더는 그대로입니다. 길이 200까지 모든 정렬, 매핑되지 않은 페이지 바로 앞에서 끝나는 문자열로 C 버전과 비교했습니다. strlen 2.4배, strcmp 4.2배, strchr 3.2배, strcpy 3.4배, memcmp 1.9배, memchr 4배. |
+| `0133-block-cache-changed-blocks` | BFS의 모든 작업은 긴 캐시 트랜잭션의 서브 트랜잭션이고, `cache_start_sub_transaction()`은 매번 그 트랜잭션의 블록을 전부 봤습니다. 손볼 것은 끝나는 서브 트랜잭션에서 바뀐 블록뿐인데도 그랬고, 빈 파일 만들기 시간의 23%가 거기에 들었습니다. 이제 트랜잭션이 그 블록들(`get_writable_cached_block()`이 내준 것, 버려진 것)의 목록을 두고, 다른 일(끝내기, 중단, 분리, 첫 시작) 뒤에는 전부 보던 방식으로 돌아갑니다. 파일 2000개 만들고 지우기 -14%. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -214,6 +222,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
 | *(0031 폐기)* | `0031-arm64-fix-icache-line-size-shift`: upstream이 `arch_cpu_sync_icache()`를 다시 작성. |
 | *(0032 폐기)* | `0032-launchdaemon-restart-throttle`: upstream에 같은 변경. |
+| `0126-virtio-pci-driver-features` | `write_guest_features()`가 modern 장치가 받아들인 기능을 `driver_feature`가 아니라 장치의 읽기 전용 레지스터 `device_feature`에 씀: 어떤 virtio 1.0 장치도 드라이버가 받아들인 기능을 알지 못함 -- `virtio_pci`, 모든 VM 호스트. |
 
 **같은 종류의 진짜, 포트 고유가 아닌 버그로 보이지만 업스트림을 염두에
 두고 따로 검토한 적은 없는 것 — 보내기 전에 한 번 더 볼 가치가 있음:**
@@ -237,7 +246,14 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | `0121-virtio-block-requests-in-flight` | 버그는 아님: `virtio_block`이 여러 요청을 동시에 장치에 보냄 -- 모든 VM 호스트. |
 | `0122-gicv2m-msi` | 버그는 아님: GICv2m 프레임을 통한 MSI와 SPI의 CPU 지정 -- QEMU의 arm64(hvf, 또는 GICv2 호스트의 KVM). |
 | `0123-app-server-neon-bilinear` | 버그는 아님: app_server 쌍선형 확대·축소의 NEON 버전 -- arm64. |
-| `0125-virtio-event-idx` | 버그는 아님: virtio 버스의 `VIRTIO_RING_F_EVENT_IDX`, `virtio_net`용 -- 모든 VM 호스트. |
+| `0125-virtio-event-idx` | 버그는 아님: virtio 버스의 `VIRTIO_RING_F_EVENT_IDX`, `virtio_net`과 `virtio_block`용(`0126` 필요) -- 모든 VM 호스트. |
+| `0127-arm64-profiler-stack-trace` | `arch_get_stack_trace()`/`arch_debug_get_interrupt_pc()`가 구현되지 않아 프로파일러가 아무것도 보지 못함 -- arm64. |
+| `0128-arm64-idle-poll` | 버그는 아님: WFI 전의 적응형 폴링 -- arm64 가상 머신. |
+| `0129-tcp-immediate-ack` | 버그는 아님: 꽉 찬 세그먼트 둘의 ACK를 타이머 스레드 없이 바로 보냄 -- 모든 아키텍처. |
+| `0130-arm64-userland-lse-atomics` | 버그는 아님: 사용자 공간 원자 연산에 LSE 명령 -- arm64. |
+| `0131-app-server-neon-fills` | `blend_line32()`가 초기화하지 않은 알파 바이트를 씀(모든 아키텍처), 그리고 그것과 `gfxset32()`의 NEON 버전 -- arm64. |
+| `0132-libroot-arm64-string-routines` | 버그는 아님: libroot에 Arm Optimized Routines의 문자열 함수 -- arm64. |
+| `0133-block-cache-changed-blocks` | 버그는 아님: 서브 트랜잭션 시간이 트랜잭션 크기가 아니라 바뀐 것에 비례 -- 블록 캐시, 모든 아키텍처. |
 
 위 표의 나머지는 전부 이 포트만의 것입니다: arm64용으로 줄인
 `@minimum-anyboot` 이미지라서만 의미가 있는 빌드 프로파일 작업과

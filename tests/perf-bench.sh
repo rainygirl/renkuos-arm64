@@ -22,6 +22,10 @@
 #   draw_ops              renku_drawbench's operations a second, when the
 #                         image has it
 #   cpus                  the guest's processors
+#   idle_cpu_pct          the host CPU QEMU takes while the guest sits idle
+#                         at its desktop, over 20 s, in percent of a core:
+#                         what an idle RenkuOS costs the Mac (needs the
+#                         launcher's process, $LAUNCHER, or $QEMU_PID)
 #
 # Raw device reads go past RenkuOS's file cache, not the host's: what they
 # measure is the way from the guest to QEMU and back, not the host's disk.
@@ -95,6 +99,46 @@ if guest 'test -x /bin/renku_drawbench' 2>/dev/null; then
 	drawn="$(guest 'renku_drawbench' 2>/dev/null)"
 	printf '%s\n' "$drawn" | grep -v '^total' | sed 's/^/perf: drawbench: /'
 	note draw_ops "$(printf '%s\n' "$drawn" | sed -n 's/^total \([0-9][0-9]*\).*/\1/p')"
+fi
+
+# The host CPU QEMU takes while the guest is idle: its CPU time over 20 s
+qemu_cpu_seconds() {	# $1 = a process, or one that started QEMU
+	python3 -I - "$1" <<'PY'
+import os, subprocess, sys
+root = int(sys.argv[1])
+ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="],
+	capture_output=True, text=True).stdout.split("\n")
+children, names = {}, {}
+for line in ps:
+	fields = line.split(None, 2)
+	if len(fields) == 3:
+		children.setdefault(int(fields[1]), []).append(int(fields[0]))
+		names[int(fields[0])] = fields[2]
+todo = [root]
+while todo:
+	pid = todo.pop()
+	if "qemu-system" in names.get(pid, ""):
+		break
+	todo += children.get(pid, [])
+else:
+	sys.exit(1)
+try:	# Linux: user and system time in clock ticks
+	fields = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+	print((int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"))
+except OSError:	# macOS: [hh:]mm:ss.cc
+	t = subprocess.run(["ps", "-o", "time=", "-p", str(pid)],
+		capture_output=True, text=True).stdout.strip()
+	seconds = 0.0
+	for part in t.split(":"):
+		seconds = seconds * 60 + float(part)
+	print(seconds)
+PY
+}
+QEMU_ROOT="${QEMU_PID:-${LAUNCHER:-}}"
+if [ -n "$QEMU_ROOT" ] && before="$(qemu_cpu_seconds "$QEMU_ROOT")"; then
+	sleep 20
+	after="$(qemu_cpu_seconds "$QEMU_ROOT")" \
+		&& note idle_cpu_pct "$(python3 -I -c "print(round(($after - $before) * 100 / 20))")"
 fi
 
 python3 -I - "$OUT" "${RESULTS[@]+"${RESULTS[@]}"}" <<'PY'

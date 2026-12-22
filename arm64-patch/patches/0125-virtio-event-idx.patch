@@ -1,5 +1,5 @@
 From: RENKU arm64
-Subject: [PATCH] virtio: VIRTIO_RING_F_EVENT_IDX, for virtio_net
+Subject: [PATCH] virtio: VIRTIO_RING_F_EVENT_IDX, for virtio_net and virtio_block
 
 The virtio bus knew the feature's name and offered it in its own filter,
 but did nothing for it, and no driver asked for it: every request made
@@ -19,18 +19,17 @@ more, since a request completed before the device saw it raised no
 interrupt.
 
 So a driver that asks for the feature must take every completed request
-when it is interrupted, until queue_dequeue() finds none: virtio_net does
-(its receive and send loops dequeue until empty) and asks for it.
-virtio_block does as well, but its boot hung once with the feature, not
-yet understood, and it does not ask for it here.
+when it is interrupted, until queue_dequeue() finds none: virtio_net and
+virtio_block do, and ask for it.
+
+Needs 0126: before it, no feature the driver accepted ever reached a
+modern (virtio 1.0) device, this one included, and the device went on
+notifying as before -- an earlier measurement of this patch alone was
+of that.
 
 Under hvf, sending from the guest through QEMU's user network (curl
-uploading 256 MiB to the Mac): 43 -> 84 MB/s. Receiving is unchanged
-(about 56 MB/s: the limit is elsewhere).
+uploading 256 MiB to the Mac), with 0126: 43 -> 67 MB/s.
 
- M src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
- M src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
- M src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
 index 7c4fa112..507e5dbb 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
@@ -147,6 +146,20 @@ index 2631edf6..e44c6553 100644
  void
  VirtioQueue::UpdateAvailable(uint16 index)
  {
+diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+index 0e83d4a3..f3667b30 100644
+--- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
++++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
+@@ -469,7 +469,8 @@ virtio_block_init_device(void* _info, void** _cookie)
+ 			| VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE
+ 			| VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_TOPOLOGY
+ 			| VIRTIO_BLK_F_DISCARD
+-			| VIRTIO_FEATURE_RING_INDIRECT_DESC,
++			| VIRTIO_FEATURE_RING_INDIRECT_DESC
++			| VIRTIO_FEATURE_RING_EVENT_IDX,
+ 		&info->features, &get_feature_name);
+ 
+ 	status_t status = info->virtio->read_device_config(
 diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 index c877c310..b83630ea 100644
 --- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp

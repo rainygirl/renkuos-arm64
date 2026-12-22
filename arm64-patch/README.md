@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0120
+### Beyond audio: 0005-0133
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -186,7 +186,15 @@ in the image rather than worked around in it:
 | `0122-gicv2m-msi` | arm64 had no MSIs: every PCI device shared the four legacy PCI interrupts. QEMU gives a guest no GICv3 ITS under hvf, but a GICv2m MSI frame, which ACPI's MADT lists: `arch_int_init_gicv2m()` finds it and registers an `MSIInterface`, a device raising SPI n by writing n to the frame. The virtio devices take an MSI-X vector per queue, HDA an MSI. `arch_int_assign_to_cpu()` routes an SPI to the CPU chosen (GICv3 `GICD_IROUTER`), so device interrupts are spread over the CPUs. The launcher now starts as many vCPUs as the Mac has performance cores (at most 8, `RENKU_SMP` to choose; falling back to 4, 2 and 1 as before). |
 | `0123-app-server-neon-bilinear` | Bilinear scaling of bitmaps had SIMD only on x86 (MMX/SSE). On arm64 `ColorTypeRgb` and `ColorTypeRgba` interpolate a pixel's four channels at once with NEON, the same arithmetic, so the same pixels (`renku_drawbench --check`): scaled opaque bitmaps 7088 -> 8300 a second, scaled bitmaps with alpha 4903 -> 7110. Still through `BilinearDefault`, so on several cores at once. |
 | `0124-renku-drawbench` | `renku_drawbench`: how fast app_server draws (fills, alpha, text, lines, bitmaps, scaled bitmaps, and their geometric mean), into a bitmap that accepts views, so with no screen, over SSH; `--check` prints a checksum of what each test drew instead. `tests/perf-bench.sh` records its total as `draw_ops`. |
-| `0125-virtio-event-idx` | The virtio bus now does `VIRTIO_RING_F_EVENT_IDX` for a driver that asks for it: the device is notified only when it wants to be (each notification an exit to the hypervisor), and interrupts only once the driver has taken all it completed. `virtio_net` asks for it: sending from the guest through QEMU's user network 43 -> 84 MB/s. `virtio_block` does not (its boot hung once with it, not yet understood). |
+| `0125-virtio-event-idx` | The virtio bus now does `VIRTIO_RING_F_EVENT_IDX` for a driver that asks for it: the device is notified only when it wants to be (each notification an exit to the hypervisor), and interrupts only once the driver has taken all it completed. `virtio_net` and `virtio_block` ask for it. Needs `0126`, without which the device never heard of it: sending from the guest through QEMU's user network 43 -> 67 MB/s. |
+| `0126-virtio-pci-driver-features` | For a modern (virtio 1.0) device, `virtio_pci` wrote the features the driver accepted into the device's own read-only registers (`device_feature_select`/`device_feature`) instead of `driver_feature_select`/`driver_feature`: no device ever learned of one -- QEMU saw 0 for every device, not even `VIRTIO_F_VERSION_1`. QEMU is lenient about that, but a feature both sides have to follow only half-worked: with `0125`, a `virtio_block` disk hung at boot waiting for an interrupt the device had no reason to suppress (found from QEMU's view of the ring, QMP `x-query-virtio-queue-status`). |
+| `0127-arm64-profiler-stack-trace` | `arch_get_stack_trace()` and `arch_debug_get_interrupt_pc()` returned nothing on arm64, so `profile` put every tick of a program in the commpage and found no kernel function. They now walk the frame records, from the current frame and through the thread's iframes (kernel stack up to the next iframe, user stacks with `user_memcpy()`). `profile -a -k -f` found what `0128`-`0133` fix. |
+| `0128-arm64-idle-poll` | Under hvf a CPU in WFI is a host thread asleep, and waking it for an interrupt takes tens of microseconds, at every step of work that moves between CPUs (a network stream). `arch_cpu_idle()` now polls `ISR_EL1` for a while before WFI, adapting per CPU like Linux's guest halt polling (50-200 us, none for a CPU that sleeps long). Receiving from the Mac about 70 -> 113 MB/s; QEMU while the guest is idle 1.3% -> 2.6% of a core. |
+| `0129-tcp-immediate-ack` | The acknowledgement owed once two full segments arrive went through the stack's timer thread (a timer set to 0), which had to wake up and take the endpoint's lock; it is now sent right away. Receiving 92 -> 105 MB/s. |
+| `0130-arm64-userland-lse-atomics` | User land used load/store-exclusive loops for every atomic operation: libgcc's switch to the LSE instructions is a flag hidden in each image that only its Linux build sets (the kernel and its add-ons have had it since `0100`). The kernel puts it in the commpage, every image exports its flag's address from `init_term_dyn.c`, and the runtime loader sets it after relocating the image. An atomic add 3.8 -> 1.8 ns, 4 threads on one counter 8.8 -> 6.8 ns. |
+| `0131-app-server-neon-fills` | `blend_line32()` (alpha fills) did a pixel at a time through a stack buffer and wrote its uninitialized alpha bytes into the destination; on arm64 it does 4 pixels at a time with NEON, the same color arithmetic, and keeps the alpha. `gfxset32()` (solid fills) stores 32 bytes at a time. `renku_drawbench`: `fill_alpha` x3.2, `fill` +25%, same `--check` checksums. |
+| `0132-libroot-arm64-string-routines` | memchr, memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp, strcpy, strlen, strncmp, strnlen and strrchr from Arm Optimized Routines v26.07 (MIT, like `memcpy.S`) in libroot instead of musl's and Haiku's C; the kernel and the boot loader keep theirs. Checked against plain C at every alignment and length to 200, strings ending at an unmapped page. strlen x2.4, strcmp x4.2, strchr x3.2, strcpy x3.4, memcmp x1.9, memchr x4. |
+| `0133-block-cache-changed-blocks` | Every BFS operation is a sub transaction of a long cache transaction, and `cache_start_sub_transaction()` looked at all of that transaction's blocks each time, though only those changed in the ending sub transaction need anything: 23% of creating an empty file. A transaction now lists those (what `get_writable_cached_block()` handed out, what was discarded) and falls back to all blocks after anything else (end, abort, detach, the first start). 2000 files made and deleted: -14%. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -218,7 +226,7 @@ once one is merged:
 
 | Patch | Where the bug actually is |
 | --- | --- |
-| *(none now)* | |
+| `0126-virtio-pci-driver-features` | `write_guest_features()` writing a modern device's accepted features into `device_feature`, its read-only register, instead of `driver_feature`: no virtio 1.0 device learns of any feature the driver accepts -- `virtio_pci`, any VM host. |
 
 **Look like the same kind of genuine, non-port-specific bug, but have not
 been reviewed with upstreaming specifically in mind -- worth a second
@@ -239,7 +247,14 @@ look before deciding:**
 | `0121-virtio-block-requests-in-flight` | Not a bug: `virtio_block` keeping many requests on the device -- any VM host. |
 | `0122-gicv2m-msi` | Not a bug: MSIs through a GICv2m frame, and SPIs routed to a CPU -- arm64 on QEMU (hvf, or KVM on a GICv2 host). |
 | `0123-app-server-neon-bilinear` | Not a bug: app_server's bilinear scaling with NEON -- arm64. |
-| `0125-virtio-event-idx` | Not a bug: `VIRTIO_RING_F_EVENT_IDX` in the virtio bus, for `virtio_net` -- any VM host. |
+| `0125-virtio-event-idx` | Not a bug: `VIRTIO_RING_F_EVENT_IDX` in the virtio bus, for `virtio_net` and `virtio_block` (needs `0126`) -- any VM host. |
+| `0127-arm64-profiler-stack-trace` | `arch_get_stack_trace()`/`arch_debug_get_interrupt_pc()` unimplemented, so the profiler sees nothing -- arm64. |
+| `0128-arm64-idle-poll` | Not a bug: adaptive polling before WFI -- arm64 virtual machines. |
+| `0129-tcp-immediate-ack` | Not a bug: the acknowledgement for two full segments sent at once rather than through the timer thread -- any architecture. |
+| `0130-arm64-userland-lse-atomics` | Not a bug: user land's atomics with the LSE instructions -- arm64. |
+| `0131-app-server-neon-fills` | `blend_line32()` writing uninitialized alpha bytes (any architecture), and NEON for it and `gfxset32()` -- arm64. |
+| `0132-libroot-arm64-string-routines` | Not a bug: Arm Optimized Routines' string functions in libroot -- arm64. |
+| `0133-block-cache-changed-blocks` | Not a bug: sub transactions in time with what changed, not the transaction's size -- the block cache, any architecture. |
 
 Everything else in the table above is this port's own: arm64 build-profile
 work, packaging, and config that only matters because this is a stripped

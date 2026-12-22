@@ -35,6 +35,7 @@ LIMITS = {
     "files_ms": ("2000 files made and deleted", "ms", 1.5, 100),
     "net_down_mbs": ("download from the host", "MB/s", 0.6, 0),
     "draw_ops": ("drawing", "ops/s", 0.7, 0),
+    "idle_cpu_pct": ("host CPU, guest idle", "% of a core", 1.5, 5),
 }
 HISTORY = 7
 NEEDED = 3

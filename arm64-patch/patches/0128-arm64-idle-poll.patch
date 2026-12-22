@@ -1,0 +1,143 @@
+From: RENKU arm64
+Subject: [PATCH] arm64: poll before WFI where wake-ups come soon
+
+In a virtual machine a CPU in WFI is a host thread asleep, and an
+interrupt for it -- the reschedule IPI that hands it a thread, a device
+interrupt -- first has to wake that thread up, which takes tens of
+microseconds under hvf; a CPU that polls takes it right away. Work that
+moves between CPUs in short steps (a network stream: the device
+interrupt, the stack's receive thread, the reader) otherwise waits for a
+CPU to wake up at every step.
+
+arch_cpu_idle() (now in arch_cpu.cpp) polls ISR_EL1 for a pending
+interrupt, with interrupts masked, before it executes WFI. How long
+adapts per CPU, like Linux's guest halt polling: a CPU that slept and was
+woken within 200 us doubles its poll (from 50 us, up to 200 us), one that
+slept longer halves it, below 50 us to none. An idle CPU, woken by timers
+now and then, so goes straight to WFI.
+
+Under hvf, 8 vCPUs, receiving 256 MiB from the Mac through QEMU's user
+network: about 70 -> 113 MB/s. QEMU's own CPU while the guest sits idle
+at its desktop: 1.3% -> 2.6% of a core (a fixed 100 us poll: 130 MB/s
+but 5.5%; never WFI: 95 MB/s).
+
+diff --git a/headers/private/kernel/arch/arm64/arch_cpu.h b/headers/private/kernel/arch/arm64/arch_cpu.h
+index fb14648b..4c3d55e4 100644
+--- a/headers/private/kernel/arch/arm64/arch_cpu.h
++++ b/headers/private/kernel/arch/arm64/arch_cpu.h
+@@ -188,10 +188,7 @@ static inline void arch_cpu_pause(void)
+ }
+ 
+ 
+-static inline void arch_cpu_idle(void)
+-{
+-	arm64_wfi();
+-}
++void arch_cpu_idle(void);
+ 
+ 
+ extern addr_t arm64_get_fp(void);
+diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
+index a54ffdd8..4b6b3f1d 100644
+--- a/src/system/kernel/arch/arm64/arch_cpu.cpp
++++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
+@@ -11,11 +11,90 @@
+ #include <boot/kernel_args.h>
+ #include <commpage.h>
+ #include <elf.h>
++#include <smp.h>
+ 
+ 
+ extern "C" void _exception_vectors(void);
+ 
+ 
++// #pragma mark - idle
++
++
++// Bounds of a CPU's idle poll, in microseconds.
++static const uint64 kIdlePollStart = 50;
++static const uint64 kIdlePollMax = 200;
++
++struct idle_poll {
++	uint64	ticks;	// the poll, in counter ticks; 0: none
++} CACHE_LINE_ALIGN;
++
++static idle_poll sIdlePoll[SMP_MAX_CPUS];
++static uint64 sCounterTicksPerMicrosecond;
++
++// ISR_EL1: an IRQ, an FIQ pending
++#define ISR_I	(1 << 7)
++#define ISR_F	(1 << 6)
++
++
++/*!	Waits for an interrupt (WFI) -- after polling for one for a while, when
++	this CPU's recent wake-ups came soon enough for that to pay.
++
++	In a virtual machine a CPU in WFI is a host thread asleep. An interrupt
++	for it -- the reschedule IPI that hands it a thread, a device interrupt
++	-- first has to wake that thread up, which takes tens of microseconds;
++	a CPU that polls takes it right away. Work that moves between CPUs in
++	short steps (a network stream: the device interrupt, the stack's
++	receive thread, the reader) otherwise waits for a CPU to wake up at
++	every step.
++
++	The poll adapts like Linux's guest halt polling: a CPU that slept and
++	was woken up within kIdlePollMax doubles its poll, up to that bound
++	(starting at kIdlePollStart); one that slept longer halves it, and stops
++	polling below kIdlePollStart. A CPU idle for long -- the usual idle CPU, woken by timers now and then --
++	so goes straight to WFI and costs the host nothing.
++
++	Polls with interrupts disabled: ISR_EL1 tells of a pending interrupt,
++	which is taken as soon as they are enabled again. WFI wakes up for a
++	pending interrupt whether or not it is masked.
++*/
++void
++arch_cpu_idle(void)
++{
++	cpu_status state = disable_interrupts();
++
++	idle_poll& poll = sIdlePoll[smp_get_current_cpu()];
++	const uint64 start = READ_SPECIALREG(cntvct_el0);
++	bool pending = false;
++	while (READ_SPECIALREG(cntvct_el0) - start < poll.ticks) {
++		if ((READ_SPECIALREG(ISR_EL1) & (ISR_I | ISR_F)) != 0) {
++			pending = true;
++			break;
++		}
++		arm64_yield();
++	}
++
++	if (!pending) {
++		arm64_wfi();
++
++		const uint64 slept = READ_SPECIALREG(cntvct_el0) - start;
++		const uint64 maxTicks = kIdlePollMax * sCounterTicksPerMicrosecond;
++		if (slept <= maxTicks) {
++			if (poll.ticks < maxTicks) {
++				poll.ticks = poll.ticks == 0
++					? kIdlePollStart * sCounterTicksPerMicrosecond
++					: min_c(poll.ticks * 2, maxTicks);
++			}
++		} else {
++			poll.ticks /= 2;
++			if (poll.ticks < kIdlePollStart * sCounterTicksPerMicrosecond)
++				poll.ticks = 0;
++		}
++	}
++
++	restore_interrupts(state);
++}
++
++
+ static uint32 sPsciConduit = 0;
+ 
+ 
+@@ -143,6 +222,8 @@ status_t
+ arch_cpu_init(kernel_args *args)
+ {
+ 	sPsciConduit = args->arch_args.psci_conduit;
++	sCounterTicksPerMicrosecond
++		= max_c(READ_SPECIALREG(cntfrq_el0) / 1000000, 1);
+ 	dprintf("arm64: CTR_EL0 %#" B_PRIx64 "\n", read_ctr_el0());
+ 	dprintf("arm64: atomic operations: %s\n", __aarch64_have_lse_atomics
+ 		? "LSE instructions" : "load/store-exclusive loops");

@@ -1,0 +1,181 @@
+From: RENKU arm64
+Subject: [PATCH] arm64: stack traces of the current thread, for the profiler
+
+arch_get_stack_trace() and arch_debug_get_interrupt_pc() returned
+nothing on arm64, so `profile` saw no addresses: every tick of a program
+went to the commpage, and `profile -k` found no kernel function at all.
+
+arch_get_stack_trace() now walks the frame records (the kernel is built
+with frame pointers; so is most of user land) from the current frame,
+then through the thread's iframe stack, innermost first: the address an
+iframe interrupted, then the frames of the code it interrupted -- on the
+kernel stack up to the next iframe, or a user stack read with
+user_memcpy(). skipIframes leaves out the profiler's own frames, from
+the timer interrupt. arch_debug_get_interrupt_pc() gives the innermost
+iframe's ELR, and whether it was an SVC.
+
+With it `profile -a -k -f` showed what the next patches fix.
+
+diff --git a/src/system/kernel/arch/arm64/arch_debug.cpp b/src/system/kernel/arch/arm64/arch_debug.cpp
+index 1c41e08d..50e8286d 100644
+--- a/src/system/kernel/arch/arm64/arch_debug.cpp
++++ b/src/system/kernel/arch/arm64/arch_debug.cpp
+@@ -17,6 +17,8 @@
+ #include <vm/VMAddressSpace.h>
+ #include <vm/VMArea.h>
+ 
++#include <limits.h>
++
+ #include "VMSAv8TranslationMap.h"
+ 
+ #define NUM_PREVIOUS_LOCATIONS 32
+@@ -366,18 +368,147 @@ arch_debug_stack_trace(void)
+ }
+ 
+ 
++static bool
++is_kernel_stack_address(Thread* thread, addr_t address)
++{
++	if (thread == NULL || thread->kernel_stack_top == 0)
++		return IS_KERNEL_ADDRESS(address);
++
++	return address >= thread->kernel_stack_base
++		&& address < thread->kernel_stack_top;
++}
++
++
++static bool
++is_user_iframe(const iframe* frame)
++{
++	return (frame->spsr & PSR_M_MASK) == PSR_M_EL0t;
++}
++
++
++/*!	Outside the kernel debugger: the frame record at \a fp, the caller's
++	frame pointer and the return address, from the kernel stack or, with
++	user_memcpy(), from a user one.
++*/
++static status_t
++get_next_frame_no_debugger(Thread* thread, addr_t fp, bool onKernelStack,
++	addr_t* _next, addr_t* _ip)
++{
++	addr_t frame[2];
++	if (onKernelStack) {
++		if (!is_kernel_stack_address(thread, fp)
++			|| !is_kernel_stack_address(thread, fp + sizeof(frame) - 1))
++			return B_BAD_ADDRESS;
++		memcpy(frame, (void*)fp, sizeof(frame));
++	} else if (!IS_USER_ADDRESS(fp)
++		|| user_memcpy(frame, (void*)fp, sizeof(frame)) != B_OK) {
++		return B_BAD_ADDRESS;
++	}
++
++	*_next = frame[0];
++	*_ip = frame[1];
++	return B_OK;
++}
++
++
++/*!	The return addresses of the current thread, innermost first: the
++	frames of the code running now, then for each interrupt or exception
++	frame (the thread's iframe stack, innermost first) the address it
++	interrupted and the frames of that code. A frame pointer chain only
++	counts while it stays below the next iframe on the kernel stack.
++
++	\a skipIframes: the frames up to that many iframes are left out (the
++	profiler's own, called from the timer interrupt); the address the last
++	of them interrupted is the first one returned.
++*/
+ int32
+ arch_get_stack_trace(addr_t* returnAddresses, int32 maxCount,
+ 	int32 skipIframes, int32 skipFrames, uint32 flags)
+ {
+-	return 0;
++	Thread* thread = thread_get_current_thread();
++	if (thread == NULL || maxCount <= 0)
++		return 0;
++
++	const bool wantKernel = (flags & STACK_TRACE_KERNEL) != 0;
++	const bool wantUser = (flags & STACK_TRACE_USER) != 0;
++	if (skipIframes > 0)
++		skipFrames = INT_MAX;
++
++	iframe_stack& stack = thread->arch_info.iframes;
++	int32 count = 0;
++
++	auto add = [&](addr_t ip) {
++		if (skipFrames > 0)
++			skipFrames--;
++		else if (count < maxCount)
++			returnAddresses[count++] = ip;
++	};
++
++	// the frames of the code running now, up to the innermost iframe
++	int32 index = stack.index - 1;
++	addr_t limit = index >= 0 ? (addr_t)stack.frames[index]
++		: thread->kernel_stack_top;
++	addr_t fp = (addr_t)__builtin_frame_address(0);
++	while (wantKernel && count < maxCount && fp != 0 && fp < limit) {
++		addr_t next, ip;
++		if (get_next_frame_no_debugger(thread, fp, true, &next, &ip) != B_OK
++			|| ip == 0 || next <= fp)
++			break;
++		add(ip);
++		fp = next;
++	}
++
++	for (; index >= 0 && count < maxCount; index--) {
++		iframe* frame = stack.frames[index];
++		if (skipIframes > 0 && --skipIframes == 0)
++			skipFrames = 0;
++
++		const bool user = is_user_iframe(frame);
++		if (user ? !wantUser : !wantKernel)
++			continue;
++
++		add(frame->elr);
++
++		// the code it interrupted: on the kernel stack up to the next
++		// iframe, or a user stack
++		limit = index > 0 ? (addr_t)stack.frames[index - 1]
++			: thread->kernel_stack_top;
++		fp = frame->fp;
++		while (count < maxCount && fp != 0 && (user || fp < limit)) {
++			addr_t next, ip;
++			if (get_next_frame_no_debugger(thread, fp, !user, &next, &ip)
++					!= B_OK
++				|| ip == 0 || next <= fp)
++				break;
++			add(ip);
++			fp = next;
++		}
++	}
++
++	return count;
+ }
+ 
+ 
++/*!	The program counter where the innermost interrupt or exception of the
++	thread being debugged (respectively this one) happened; \a _isSyscall:
++	whether that was a system call (SVC).
++*/
+ void*
+ arch_debug_get_interrupt_pc(bool* _isSyscall)
+ {
+-	return NULL;
++	Thread* thread = debug_get_debugged_thread();
++	if (thread == NULL)
++		return NULL;
++
++	iframe_stack& stack = thread->arch_info.iframes;
++	if (stack.index <= 0)
++		return NULL;
++
++	iframe* frame = stack.frames[stack.index - 1];
++	if (_isSyscall != NULL)
++		*_isSyscall = ESR_ELx_EXCEPTION(frame->esr) == EXCP_SVC64;
++
++	return (void*)frame->elr;
+ }
+ 
+ 
