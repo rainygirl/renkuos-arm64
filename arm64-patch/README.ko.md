@@ -281,9 +281,22 @@ cp packages/*.hpkg /path/to/generated.arm64/download/
 ## 확인
 
 빌드 스크립트는 이제 RenkuOS/Source의 커밋
+[`4e920a21cfb255dd71b69c149d82dd7fad4fe7db`](https://github.com/RenkuOS/Source/commit/4e920a21cfb255dd71b69c149d82dd7fad4fe7db)
+(2026-12-21)을 고정합니다. `ba4356ca6d`보다 1177개 커밋 앞서고, buildtools
+커밋은 그대로입니다. upstream이 0024와 0056(우리 PR #1672, #1673), 0110,
+0126을 흡수해서 폐기했고, 0054, 0087, 0091, 0092, 0093, 0095, 0103, 0109,
+0121, 0132는 upstream이 그 옆에 바꾼 것과 손으로 합쳤습니다(각 설명 참고).
+upstream의 IPv6 자동 설정 때문에 IPv6가 없는 Mac에서 듀얼 스택 서버에 닿지
+못하던 것을 `0134`가 고칩니다. 두 이미지 모두 빌드되고, 라이브 이미지는 이
+Mac의 QEMU 11.1(`hvf`)에서 desktop-e2e를 통과했습니다. `--open` 하나만
+실패했는데, 출력이 한 줄이기를 기대하는 검사에 런처가 이 Mac에 virgl이 있는
+QEMU가 없다는 안내를 한 줄 더 냈기 때문입니다(호스트 문제로, 어떤 이미지로도
+같음).
+
+그 전에는 빌드 스크립트가 RenkuOS/Source의 커밋
 [`ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7`](https://github.com/RenkuOS/Source/commit/ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7)
 (2026-12-10)과, RenkuOS/Source CI가 고정하는 haiku/buildtools 커밋
-(`33d46bf5c3`)을 고정합니다. 이전 고정 커밋보다 1841개 커밋 앞섭니다.
+(`33d46bf5c3`)을 고정했습니다. 그 이전 고정 커밋보다 1841개 커밋 앞섰습니다.
 그 사이 upstream이 이 패치셋의 상당 부분을 흡수해서 0004, 0005, 0009,
 0010, 0017, 0019, 0021, 0023, 0025, 0026, 0031, 0032는 폐기했고,
 0006, 0027, 0040은 upstream에 없는 부분만 남겼습니다. upstream은 arm64

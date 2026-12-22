@@ -283,6 +283,19 @@ cp packages/*.hpkg /path/to/generated.arm64/download/
 ## Verified
 
 The build script now pins RenkuOS/Source commit
+[`4e920a21cfb255dd71b69c149d82dd7fad4fe7db`](https://github.com/RenkuOS/Source/commit/4e920a21cfb255dd71b69c149d82dd7fad4fe7db)
+(2026-12-21), 1177 commits past `ba4356ca6d`, with the same buildtools
+commit. Upstream has taken over 0024 and 0056 (our PRs #1672 and
+#1673), 0110 and 0126, which are retired; 0054, 0087, 0091, 0092, 0093,
+0095, 0103, 0109, 0121 and 0132 were merged by hand with what upstream
+changed next to them (see their notes). Upstream's IPv6 autoconfiguration
+made a dual-stack server unreachable from a Mac without IPv6, which
+`0134` fixes. Both images build; the live one passed desktop-e2e under
+QEMU 11.1 (`hvf`) on this Mac but for `--open`, whose check expects one
+line of output and got the launcher's note that this Mac has no QEMU with
+virgl as well (a host matter: the same with any image).
+
+Before that, the build script pinned RenkuOS/Source commit
 [`ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7`](https://github.com/RenkuOS/Source/commit/ba4356ca6dd0fb38fdee2cae164bd33be7b67ac7)
 (2026-12-10), 1841 commits past the previous pin, and the haiku/buildtools
 commit RenkuOS/Source's CI pins (`33d46bf5c3`). Upstream had taken over a
