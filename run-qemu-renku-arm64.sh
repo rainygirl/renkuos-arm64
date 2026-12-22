@@ -2069,6 +2069,13 @@ boot_watchdog() {
 				|| [ -d "$RUN_DIR/suspending" ]; then
 			return 1
 		fi
+		# Booted: renku_mac, one of the desktop's jobs, answered the bridge
+		# (below). The serial console can stay quiet from there on without
+		# a register_domain line in it, and a desktop CI was already testing
+		# over ssh was killed for it, its home disk left dirty.
+		if [ -f "$RUN_DIR/desktop-up" ]; then
+			return 1
+		fi
 		if [ -f "$SERIAL" ]; then
 			cur_size="$(wc -c <"$SERIAL" 2>/dev/null || echo 0)"
 			if [ "$cur_size" = "$last_size" ]; then
@@ -2731,6 +2738,8 @@ while (kill 0, $owner_pid) {
 			my $r = $http->get("$base${macdir}desktop");
 			if ($r->{success} && $r->{content} =~ /^\Q$token\E$/m) {
 				$desktop_seen = 1;
+				# boot_watchdog's sign that the guest booted
+				if ($ENV{RENKU_RUN_DIR} && open(my $up, '>', "$ENV{RENKU_RUN_DIR}/desktop-up")) { close $up }
 				print "desktop:  RenkuOS's desktop is up (", time - $started, " s after the launcher started it)\n";
 				if ($first_run && $notify) {
 					my $where = $host_kind eq 'linux' ? 'this computer' : 'this Mac';
@@ -2862,6 +2871,7 @@ BRIDGE
 	RENKU_MAC_APPS_TOOL="$DIR/tools/mac-apps.pl" RENKU_SHORTCUT_COMMAND="$(shortcut_command)" \
 	RENKU_CRASH_DIR="${RENKU_REPORT_DIR:-$DIR/reports}/crashes" \
 	RENKU_HOST_KIND="$([ "$OS" = Darwin ] && echo mac || echo linux)" RENKU_FIRST_RUN="$FIRST_RUN" \
+	RENKU_RUN_DIR="$RUN_DIR" \
 		perl "$RUN_DIR/mac-bridge.pl" "$SHARE_BASE/$SHARE_KEY/RenkuOS/" "$$" &
 	BRIDGE_PID=$!
 fi

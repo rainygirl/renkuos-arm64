@@ -244,6 +244,7 @@ jobs:
             ${{ runner.temp }}/e2e/*-cpus.txt
             ${{ runner.temp }}/e2e/reports/
             ${{ runner.temp }}/vm-agent/*.log
+            ${{ runner.temp }}/vm-agent/serial.log.*
           if-no-files-found: ignore
 
   # QEMU's window on a Mac -- the dylib, seamless, a drop, closing the window
@@ -288,6 +289,7 @@ jobs:
           name: window-e2e-logs
           path: |
             ${{ runner.temp }}/window/*.log
+            ${{ runner.temp }}/window/serial.log.*
             ${{ runner.temp }}/window/*.ppm
             ${{ runner.temp }}/window/reports/
           if-no-files-found: ignore
