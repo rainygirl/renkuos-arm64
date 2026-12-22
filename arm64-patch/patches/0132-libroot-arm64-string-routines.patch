@@ -7,8 +7,9 @@ time. Adds memchr, memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp,
 strcpy, strlen, strncmp, strnlen and strrchr from the same release
 (v26.07, 4be260a5117480382690c6d8c300bc784e927d76, MIT), with Haiku's
 entry points as memcpy.S has them; libroot leaves out the C versions on
-arm64. Only libroot: the kernel and the boot loader keep theirs (these
-use the NEON registers).
+arm64, and so does the runtime loader, which takes them from libroot's
+arch object as it already did memmove. The kernel and the boot loader
+keep theirs (these use the NEON registers).
 
 Checked against plain C versions for every alignment and length up to
 200, with strings that end right before an unmapped page (25,728 cases).
@@ -2070,3 +2071,67 @@ index 00000000..933ee187
 +
 +FUNCTION_END(strrchr)
 +
+diff --git a/src/system/runtime_loader/Jamfile b/src/system/runtime_loader/Jamfile
+index 3ece1304..a63b1d22 100644
+--- a/src/system/runtime_loader/Jamfile
++++ b/src/system/runtime_loader/Jamfile
+@@ -29,11 +29,24 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+ 			USING_LIBGCC=1
+ 		;
+ 
+-		# arm64 gets memmove from libruntime_loader_arm64.a instead.
+-		local memmoveObject
+-			= <src!system!libroot!posix!musl!string!$(architecture)>memmove.o ;
++		# arm64 gets these from libruntime_loader_arm64.a instead (libroot's
++		# posix_string_arch_arm64.o), and libroot does not build them there.
++		local archStringObjects
++			= <src!system!libroot!posix!musl!string!$(architecture)>memchr.o
++			<src!system!libroot!posix!musl!string!$(architecture)>memmove.o
++			<src!system!libroot!posix!musl!string!$(architecture)>stpcpy.o
++			<src!system!libroot!posix!musl!string!$(architecture)>strchr.o
++			<src!system!libroot!posix!musl!string!$(architecture)>strchrnul.o
++			<src!system!libroot!posix!musl!string!$(architecture)>strcpy.o
++			<src!system!libroot!posix!musl!string!$(architecture)>strlen.o
++			<src!system!libroot!posix!musl!string!$(architecture)>strnlen.o
++			<src!system!libroot!posix!string!$(architecture)>memcmp.o
++			<src!system!libroot!posix!string!$(architecture)>strcmp.o
++			<src!system!libroot!posix!string!$(architecture)>strncmp.o
++			<src!system!libroot!posix!string!$(architecture)>strrchr.o
++			;
+ 		if $(TARGET_ARCH) = arm64 {
+-			memmoveObject = ;
++			archStringObjects = ;
+ 		}
+ 
+ 		AddResources [ MultiArchDefaultGristFiles runtime_loader ]
+@@ -59,29 +72,18 @@ for architectureObject in [ MultiArchSubDirSetup ] {
+ 			<src!system!libroot!posix!locale!$(architecture)>ctype_loc_global.o
+ 			<src!system!libroot!posix!locale!$(architecture)>LocaleData.o
+ 
+-			<src!system!libroot!posix!musl!string!$(architecture)>memchr.o
+-			$(memmoveObject)
+-			<src!system!libroot!posix!musl!string!$(architecture)>stpcpy.o
++			$(archStringObjects)
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strcat.o
+-			<src!system!libroot!posix!musl!string!$(architecture)>strchr.o
+-			<src!system!libroot!posix!musl!string!$(architecture)>strchrnul.o
+-			<src!system!libroot!posix!musl!string!$(architecture)>strcpy.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strcspn.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strlcat.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strlcpy.o
+-			<src!system!libroot!posix!musl!string!$(architecture)>strlen.o
+-			<src!system!libroot!posix!musl!string!$(architecture)>strnlen.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strpbrk.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strspn.o
+ 			<src!system!libroot!posix!musl!string!$(architecture)>strstr.o
+ 
+-			<src!system!libroot!posix!string!$(architecture)>memcmp.o
+ 			<src!system!libroot!posix!string!$(architecture)>strcasecmp.o
+-			<src!system!libroot!posix!string!$(architecture)>strcmp.o
+ 			<src!system!libroot!posix!string!$(architecture)>strdup.o
+ 			<src!system!libroot!posix!string!$(architecture)>strerror.o
+-			<src!system!libroot!posix!string!$(architecture)>strncmp.o
+-			<src!system!libroot!posix!string!$(architecture)>strrchr.o
+ 		;
+ 
+ 		SEARCH on [ FGristFiles kernel_cpp.cpp ]
