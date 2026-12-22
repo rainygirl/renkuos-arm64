@@ -701,7 +701,7 @@ requests at a time (`0121`);
 `RENKU_BOOT_BUS=usb` puts it back on USB. Devices interrupt through MSIs,
 spread over the processors (`0122`), and app_server scales pictures with
 NEON (`0123`). Virtio devices now hear which features the driver took
-(`0126`, an upstream bug), so the disk and the network interrupt and are
+(`0126`, fixed upstream too, after the commit this image builds), so the disk and the network interrupt and are
 notified only when needed (`0125`): sending from RenkuOS 43 -> 67 MB/s.
 An idle processor polls briefly before it sleeps when its wake-ups come
 soon (`0128`), and TCP acknowledges without a detour through a timer
