@@ -191,7 +191,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0131-app-server-neon-fills` | `blend_line32()`(알파 채우기)는 스택 버퍼를 거쳐 픽셀을 하나씩 처리했고, 초기화하지 않은 그 알파 바이트를 대상에 썼습니다. arm64에서는 NEON으로 4픽셀씩 같은 색 계산을 하고 알파는 그대로 둡니다. `gfxset32()`(단색 채우기)는 32바이트씩 씁니다. `renku_drawbench`: `fill_alpha` 3.2배, `fill` +25%, `--check` 체크섬은 같음. |
 | `0132-libroot-arm64-string-routines` | memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp, strcpy, strncmp, strrchr를 musl과 Haiku의 C 대신 Arm Optimized Routines v26.07(MIT, `memcpy.S`와 같음)로 libroot에 넣습니다. memchr, strlen, strnlen은 upstream이 같은 릴리스에서 가져갔습니다(`aed7558028`). 커널과 부트 로더는 그대로입니다. 길이 200까지 모든 정렬, 매핑되지 않은 페이지 바로 앞에서 끝나는 문자열로 C 버전과 비교했습니다. strlen 2.4배, strcmp 4.2배, strchr 3.2배, strcpy 3.4배, memcmp 1.9배, memchr 4배. |
 | `0133-block-cache-changed-blocks` | BFS의 모든 작업은 긴 캐시 트랜잭션의 서브 트랜잭션이고, `cache_start_sub_transaction()`은 매번 그 트랜잭션의 블록을 전부 봤습니다. 손볼 것은 끝나는 서브 트랜잭션에서 바뀐 블록뿐인데도 그랬고, 빈 파일 만들기 시간의 23%가 거기에 들었습니다. 이제 트랜잭션이 그 블록들(`get_writable_cached_block()`이 내준 것, 버려진 것)의 목록을 두고, 다른 일(끝내기, 중단, 분리, 첫 시작) 뒤에는 전부 보던 방식으로 돌아갑니다. 파일 2000개 만들고 지우기 -14%. |
-| `0134-ipv4-before-unrouted-ipv6` | upstream net_server가 SLAAC를 하면서(`1b68f9f066`) 게스트가 QEMU 사용자 네트워크가 알리는 사이트 로컬 프리픽스(`fec0::/64`)를 받고, `getaddrinfo()`가 AAAA 레코드도 돌려주며, `BNetworkAddress`는 일부러 첫 IPv6 주소를 골랐습니다. IPv6가 없는 Mac에서는 듀얼 스택 호스트로의 연결이 어디에도 닿지 않았습니다(Cloudflare 뒤의 RENKU Apps를 pkgman이 갱신하지 못하고 60초 뒤 "Operation would block", 다음 주소를 시도하는 curl은 됨). netresolv의 RFC 6724 정렬은 Haiku에서 정책 테이블이 없어 아무것도 하지 않았는데, 이제 테이블이 필요 없는 규칙을 적용해 사이트 로컬 출발 주소로만 닿는 IPv6 목적지를 IPv4 뒤로 보내고, `BNetworkAddress`는 그 순서의 첫 주소를 씁니다. IPv6가 라우팅되는 곳에서는 순서가 전과 같습니다. |
+| `0134-ipv4-before-unrouted-ipv6` | upstream net_server가 SLAAC를 하면서(`1b68f9f066`) 게스트가 QEMU 사용자 네트워크가 알리는 사이트 로컬 프리픽스(`fec0::/64`)를 받고, `getaddrinfo()`가 AAAA 레코드도 돌려주며, `BNetworkAddress`는 일부러 첫 IPv6 주소를 골랐습니다. IPv6가 없는 Mac에서는 듀얼 스택 호스트로의 연결이 어디에도 닿지 않았습니다(Cloudflare 뒤의 RENKU Apps를 pkgman이 갱신하지 못하고 60초 뒤 "Operation would block", 다음 주소를 시도하는 curl은 됨). netresolv의 RFC 6724 정렬은 정책 테이블을 BSD sysctl에서 가져오는데 Haiku에는 그것이 없어 아무것도 하지 않았습니다. 이제 RFC 6724의 기본 테이블로 정렬해, 사이트 로컬(`fec0::/10`)이나 유니크 로컬(`fc00::/7`) 출발 주소에서 닿는 전역 IPv6 목적지를 IPv4 뒤로 보내고, `BNetworkAddress`는 그 순서의 첫 주소를 씁니다. 전역 IPv6 주소와 경로가 있으면 IPv6가 그대로 먼저입니다. |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -219,7 +219,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 
 | 패치 | 버그가 실제로 있는 곳 |
 | --- | --- |
-| `0134-ipv4-before-unrouted-ipv6` | 정책 테이블이 없으면 아무것도 정렬하지 않는 netresolv의 `reorder()`와, getaddrinfo()의 순서와 상관없이 IPv6를 먼저 고르는 `BNetworkAddress::SetTo(host, ...)`: upstream의 SLAAC와 함께, IPv6 주소가 사이트 로컬뿐인 호스트가 듀얼 스택 서버의 IPv6 주소로 연결해 어디에도 닿지 못함 -- libnetwork와 libbnetapi, 모든 아키텍처, 프리픽스를 알리지만 IPv6를 라우팅하지 않는 모든 네트워크. |
+| `0134-ipv4-before-unrouted-ipv6` | BSD sysctl의 정책 테이블이 없으면 아무것도 정렬하지 않는 netresolv의 `reorder()`와, getaddrinfo()의 순서와 상관없이 IPv6를 먼저 고르는 `BNetworkAddress::SetTo(host, ...)`: upstream의 SLAAC와 함께, IPv6 주소가 사이트 로컬이나 유니크 로컬뿐인 호스트가 듀얼 스택 서버의 IPv6 주소로 연결해 어디에도 닿지 못함 -- libnetwork와 libbnetapi, 모든 아키텍처, 프리픽스를 알리지만 IPv6를 라우팅하지 않는 모든 네트워크. |
 | *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
 | *(0031 폐기)* | `0031-arm64-fix-icache-line-size-shift`: upstream이 `arch_cpu_sync_icache()`를 다시 작성. |
 | *(0032 폐기)* | `0032-launchdaemon-restart-throttle`: upstream에 같은 변경. |

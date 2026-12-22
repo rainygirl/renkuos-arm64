@@ -1,5 +1,5 @@
 From: RENKU arm64
-Subject: [PATCH] libnetwork, libbnetapi: IPv4 before an IPv6 destination only a site-local source reaches
+Subject: [PATCH] libnetwork, libbnetapi: IPv4 before an IPv6 destination the host cannot reach over IPv6
 
 Since net_server configures IPv6 itself (upstream 1b68f9f066, SLAAC),
 the guest takes the site-local prefix QEMU's user network advertises
@@ -9,21 +9,23 @@ too. BNetworkAddress then took the first IPv6 address on purpose
 went nowhere: pkgman's refresh of a dual-stack repository
 (pkgman.rainygirl.com, behind Cloudflare) failed with "Operation would
 block" after its 60 s timeout, while curl, trying the next address,
-worked.
+worked. A LAN that hands out only unique-local addresses (fc00::/7) and
+has no IPv6 uplink is the same case.
 
-- getaddrinfo(): netresolv sorts the answers by RFC 3484/6724
-  (reorder()), but on Haiku it found no policy table (there is no
-  sysctl for it) and left them unsorted, AAAA first. It now sorts with
-  the rules that need no table: 1 (a destination with no source comes
-  last), 2 (matching scope), 3, 8 and 9. An IPv6 destination in global
-  scope that only a site-local source reaches comes after an IPv4 one,
-  as RFC 6724's own table has it; where IPv6 is routed (a global
-  source), the order stays as it was.
+- getaddrinfo(): netresolv sorts the answers by RFC 6724 (reorder()),
+  but its policy table comes from a BSD sysctl Haiku does not have, so
+  it left them unsorted, AAAA first. On Haiku the table is now RFC 6724's
+  default one (section 2.1), and rules 5 (matching label) and 6
+  (precedence) apply with it, besides 1, 2, 3, 8 and 9. A global IPv6
+  destination reached from a site-local (fec0::/10) or unique-local
+  (fc00::/7) source now comes after IPv4; where the host has a global
+  IPv6 address and a route, IPv6 stays first.
 - BNetworkAddress::SetTo(host, ...) takes getaddrinfo()'s first address
   rather than the first IPv6 one.
 
-Not covered: a host with only a unique-local IPv6 address (fd00::/8),
-which needs rule 5's labels, that is the policy table.
+Checked in the guest, pkgman.rainygirl.com (2 A, 2 AAAA): with fec0::
+or fd00:: as the only IPv6 source (and a default route), IPv4 first;
+with 2001:db8:: and a default route, IPv6 first.
 
 diff --git a/src/kits/network/libnetapi/NetworkAddress.cpp b/src/kits/network/libnetapi/NetworkAddress.cpp
 index c3195482..6ef05d5c 100644
@@ -78,27 +80,125 @@ index c3195482..6ef05d5c 100644
  	fStatus = status;
  	return status;
 diff --git a/src/system/libnetwork/netresolv/net/getaddrinfo.c b/src/system/libnetwork/netresolv/net/getaddrinfo.c
-index b1ad6821..ae4973cb 100644
+index b1ad6821..06e94426 100644
 --- a/src/system/libnetwork/netresolv/net/getaddrinfo.c
 +++ b/src/system/libnetwork/netresolv/net/getaddrinfo.c
-@@ -757,9 +757,20 @@ reorder(struct addrinfo *sentinel, struct servent_data *svd)
- 	/* retrieve address selection policy from the kernel */
- 	TAILQ_INIT(&policyhead);
- 	if (!get_addrselectpolicy(&policyhead)) {
-+#ifdef __HAIKU__
-+		/*
-+		 * Haiku has no policy table, but the rules that need none still
-+		 * apply (1, 2, 3, 8 and 9): an IPv6 destination that only a
-+		 * site-local or link-local source reaches comes after an IPv4
-+		 * one in global scope, as it does with RFC 6724's table. Unsorted,
-+		 * the resolver's order put AAAA first, and a connection to it
-+		 * from a network without IPv6 routing went nowhere.
-+		 */
-+#else
- 		/* no policy is installed into kernel, we don't sort. */
- 		free(aio);
- 		return n;
-+#endif
- 	}
+@@ -121,9 +121,23 @@ static const char in6_loopback[] = {
+ };
+ #endif
  
- 	for (i = 0, ai = sentinel->ai_next; i < n; ai = ai->ai_next, i++) {
++#if defined(INET6) && defined(__HAIKU__)
++/*
++ * Haiku has no kernel address selection policy (no IPV6CTL_ADDRCTLPOLICY
++ * sysctl): the same fields as the BSDs' struct in6_addrpolicy, filled
++ * from RFC 6724's default table below.
++ */
++struct in6_addrpolicy {
++	struct sockaddr_in6 addr;
++	struct sockaddr_in6 addrmask;
++	int preced;
++	int label;
++};
++#endif
++
+ struct policyqueue {
+ 	TAILQ_ENTRY(policyqueue) pc_entry;
+-#if defined(INET6) && !defined(__HAIKU__)
++#ifdef INET6
+ 	struct in6_addrpolicy pc_policy;
+ #endif
+ };
+@@ -786,10 +800,65 @@ reorder(struct addrinfo *sentinel, struct servent_data *svd)
+ 	return n;
+ }
+ 
++#if defined(INET6) && defined(__HAIKU__)
++/*
++ * RFC 6724, section 2.1: the default policy table, as a BSD kernel has it
++ * when nothing else is installed. Sorted with it, an IPv6 destination
++ * comes first only from a source whose label matches its own: a host
++ * with no more than a site-local (fec0::/10) or unique-local (fc00::/7)
++ * IPv6 address -- QEMU's user network, a LAN without an IPv6 uplink --
++ * reaches a global IPv6 address second, after IPv4, instead of
++ * connecting to nowhere first.
++ */
++static const struct {
++	uint8_t prefix[16];
++	int prefixlen;
++	int preced;
++	int label;
++} default_addrpolicy[] = {
++	{ { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 128, 50, 0 },
++	{ { 0 }, 0, 40, 1 },
++	{ { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff }, 96, 35, 4 },
++	{ { 0x20, 0x02 }, 16, 30, 2 },
++	{ { 0x20, 0x01, 0, 0 }, 32, 5, 5 },
++	{ { 0xfc }, 7, 3, 13 },
++	{ { 0 }, 96, 1, 3 },
++	{ { 0xfe, 0xc0 }, 10, 1, 11 },
++	{ { 0x3f, 0xfe }, 16, 1, 12 },
++};
++#endif
++
+ static int
+ get_addrselectpolicy(struct policyhead *head)
+ {
+-#if defined(INET6) && !defined(__HAIKU__)
++#if defined(INET6) && defined(__HAIKU__)
++	size_t i;
++
++	for (i = 0; i < __arraycount(default_addrpolicy); i++) {
++		struct policyqueue *new;
++		struct in6_addrpolicy *pol;
++		int bits, b;
++
++		if ((new = malloc(sizeof(*new))) == NULL) {
++			free_addrselectpolicy(head); /* make the list empty */
++			break;
++		}
++		memset(new, 0, sizeof(*new));
++		pol = &new->pc_policy;
++		pol->addr.sin6_family = pol->addrmask.sin6_family = AF_INET6;
++		pol->addr.sin6_len = pol->addrmask.sin6_len = sizeof(pol->addr);
++		memcpy(&pol->addr.sin6_addr, default_addrpolicy[i].prefix, 16);
++		bits = default_addrpolicy[i].prefixlen;
++		for (b = 0; b < 16 && bits > 0; b++, bits -= 8) {
++			pol->addrmask.sin6_addr.s6_addr[b] = bits >= 8
++			    ? 0xff : (uint8_t)(0xff << (8 - bits));
++		}
++		pol->preced = default_addrpolicy[i].preced;
++		pol->label = default_addrpolicy[i].label;
++		TAILQ_INSERT_TAIL(head, new, pc_entry);
++	}
++	return 1;
++#elif defined(INET6)
+ 	static const int mib[] = { 
+ 	    CTL_NET, PF_INET6, IPPROTO_IPV6, IPV6CTL_ADDRCTLPOLICY };
+ 	static const u_int miblen = (u_int)__arraycount(mib);
+@@ -842,7 +911,7 @@ free_addrselectpolicy(struct policyhead *head)
+ static struct policyqueue *
+ match_addrselectpolicy(struct sockaddr *addr, struct policyhead *head)
+ {
+-#if defined(INET6) && !defined(__HAIKU__)
++#ifdef INET6
+ 	struct policyqueue *ent, *bestent = NULL;
+ 	struct in6_addrpolicy *pol;
+ 	int curmatchlen, bestmatchlen = -1;
+@@ -1074,7 +1143,7 @@ comp_dst(const void *arg1, const void *arg2)
+ 	/* XXX: not implemented yet */
+ 
+ 	/* Rule 5: Prefer matching label. */
+-#if defined(INET6) && !defined(__HAIKU__)
++#ifdef INET6
+ 	if (dst1->aio_srcpolicy && dst1->aio_dstpolicy &&
+ 	    dst1->aio_srcpolicy->pc_policy.label ==
+ 	    dst1->aio_dstpolicy->pc_policy.label &&
+@@ -1094,7 +1163,7 @@ comp_dst(const void *arg1, const void *arg2)
+ #endif
+ 
+ 	/* Rule 6: Prefer higher precedence. */
+-#if defined(INET6) && !defined(__HAIKU__)
++#ifdef INET6
+ 	if (dst1->aio_dstpolicy &&
+ 	    (dst2->aio_dstpolicy == NULL ||
+ 	     dst1->aio_dstpolicy->pc_policy.preced >
