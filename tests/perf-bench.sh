@@ -90,10 +90,11 @@ kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 rm -rf "$WWW"
 note net_down_mbs "$( [ -n "$speed" ] && echo $(( ${speed%%.*} / 1000000 )) )"
 
-# Drawing, through app_server (arm64-patch 0125's renku_drawbench)
+# Drawing, through app_server (arm64-patch 0124's renku_drawbench)
 if guest 'test -x /bin/renku_drawbench' 2>/dev/null; then
-	note draw_ops "$(guest 'renku_drawbench' 2>/dev/null | sed -n 's/^total \([0-9][0-9]*\).*/\1/p')"
-	guest 'renku_drawbench' 2>/dev/null | sed 's/^/perf: drawbench: /'
+	drawn="$(guest 'renku_drawbench' 2>/dev/null)"
+	printf '%s\n' "$drawn" | grep -v '^total' | sed 's/^/perf: drawbench: /'
+	note draw_ops "$(printf '%s\n' "$drawn" | sed -n 's/^total \([0-9][0-9]*\).*/\1/p')"
 fi
 
 python3 -I - "$OUT" "${RESULTS[@]+"${RESULTS[@]}"}" <<'PY'

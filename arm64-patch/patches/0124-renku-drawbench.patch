@@ -1,0 +1,275 @@
+From: RENKU arm64
+Subject: [PATCH] renku_drawbench: how fast app_server draws
+
+A small command for tests/perf-bench.sh: it draws into a bitmap that
+accepts views -- app_server's Painter renders it as it does a window,
+with no screen or window needed, so it runs over SSH in CI -- and prints
+operations a second for fills, alpha fills, text, lines, bitmaps and
+bilinear-scaled bitmaps, and their geometric mean. With --check, a
+checksum of what each test drew instead, to compare two app_servers'
+output (0123 was checked so).
+
+	renku_drawbench [seconds per test]
+	renku_drawbench --check
+
+diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
+index c1bf6375..cfe04199 100644
+--- a/build/jam/images/definitions/minimum
++++ b/build/jam/images/definitions/minimum
+@@ -95,6 +95,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+ 	vm_cliptool
+ 	renku_grow_boot
+ 	renku_resize
++	renku_drawbench
+ 	renku_apps
+ 	renku_webdavd
+ 	resattr
+diff --git a/src/bin/Jamfile b/src/bin/Jamfile
+index 9b7aeef9..4cbba04e 100644
+--- a/src/bin/Jamfile
++++ b/src/bin/Jamfile
+@@ -22,6 +22,7 @@ AddResources mimeset : mimeset.rdef ;
+ AddResources mountvolume : mountvolume.rdef ;
+ AddResources renku_apps : renku_apps.rdef ;
+ AddResources renku_resize : renku_resize.rdef ;
++AddResources renku_drawbench : renku_drawbench.rdef ;
+ AddResources renku_drop : renku_drop.rdef ;
+ AddResources renku_mac : renku_mac.rdef ;
+ AddResources notify : notify.rdef ;
+@@ -187,6 +188,11 @@ StdBinCommands
+ 	renku_resize.cpp
+ 	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
+ 
++# how fast app_server draws (tests/perf-bench.sh)
++StdBinCommands
++	renku_drawbench.cpp
++	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
++
+ # moves files dropped from the Mac into the folder window they were dropped
+ # on (app_server's window order: private interface, as above)
+ StdBinCommands
+diff --git a/src/bin/renku_drawbench.cpp b/src/bin/renku_drawbench.cpp
+new file mode 100644
+index 00000000..00908395
+--- /dev/null
++++ b/src/bin/renku_drawbench.cpp
+@@ -0,0 +1,212 @@
++/*
++ * Copyright 2026, RenkuOS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++// renku_drawbench: how fast app_server draws. Each test draws into a bitmap
++// that accepts views, which app_server's Painter renders just as it does a
++// window, with no screen and no window needed (CI runs it over SSH). Prints
++// operations a second for each test, and "total" as their geometric mean.
++//
++//   renku_drawbench [seconds per test, 0.5 by default]
++//   renku_drawbench --check
++//	prints a checksum of what each test draws, for comparing two
++//	app_servers' output
++
++
++#include <Application.h>
++#include <Bitmap.h>
++#include <Font.h>
++#include <OS.h>
++#include <View.h>
++
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++
++static const BRect kCanvas(0, 0, 1023, 767);
++
++
++static BBitmap*
++make_source(color_space space, bool alpha)
++{
++	BBitmap* bitmap = new BBitmap(BRect(0, 0, 255, 255), space);
++	uint8* bits = (uint8*)bitmap->Bits();
++	int32 bpr = bitmap->BytesPerRow();
++	for (int32 y = 0; y < 256; y++) {
++		uint8* row = bits + y * bpr;
++		for (int32 x = 0; x < 256; x++) {
++			row[x * 4 + 0] = x;
++			row[x * 4 + 1] = y;
++			row[x * 4 + 2] = (x ^ y);
++			row[x * 4 + 3] = alpha ? (uint8)((x + y) / 2) : 255;
++		}
++	}
++	return bitmap;
++}
++
++
++typedef void (*draw_func)(BView* view, int32 i, void* data);
++
++
++static double
++run(const char* name, BView* view, draw_func draw, void* data, double seconds)
++{
++	view->LockLooper();
++	int32 count = 0;
++	bigtime_t start = system_time();
++	bigtime_t end = start + (bigtime_t)(seconds * 1000000);
++	bigtime_t now = start;
++	while (now < end) {
++		for (int32 i = 0; i < 32; i++)
++			draw(view, count + i, data);
++		count += 32;
++		view->Sync();
++		now = system_time();
++	}
++	view->UnlockLooper();
++	double rate = count * 1000000.0 / (now - start);
++	printf("%-12s %10.0f ops/s\n", name, rate);
++	return rate;
++}
++
++
++static void
++fill(BView* view, int32 i, void*)
++{
++	view->SetHighColor(i * 37, i * 91, i * 13);
++	float x = (i * 97) % 960, y = (i * 61) % 704;
++	view->FillRect(BRect(x, y, x + 63, y + 63));
++}
++
++
++static void
++fill_alpha(BView* view, int32 i, void*)
++{
++	view->SetHighColor(i * 37, i * 91, i * 13, 128);
++	float x = (i * 97) % 960, y = (i * 61) % 704;
++	view->FillRect(BRect(x, y, x + 63, y + 63));
++}
++
++
++static void
++text(BView* view, int32 i, void*)
++{
++	view->SetHighColor(0, 0, 0);
++	view->DrawString("The quick brown fox jumps over the lazy dog",
++		BPoint((i * 13) % 600, 20 + (i * 17) % 740));
++}
++
++
++static void
++lines(BView* view, int32 i, void*)
++{
++	view->SetHighColor(i * 7, 0, 255 - i);
++	view->StrokeLine(BPoint((i * 31) % 1024, (i * 17) % 768),
++		BPoint((i * 53) % 1024, (i * 89) % 768));
++}
++
++
++static void
++scale(BView* view, int32 i, void* data)
++{
++	BBitmap* bitmap = (BBitmap*)data;
++	float x = (i * 97) % 600, y = (i * 61) % 360;
++	view->DrawBitmap(bitmap, bitmap->Bounds(), BRect(x, y, x + 399, y + 399),
++		B_FILTER_BITMAP_BILINEAR);
++}
++
++
++static void
++copy(BView* view, int32 i, void* data)
++{
++	BBitmap* bitmap = (BBitmap*)data;
++	view->DrawBitmap(bitmap, BPoint((i * 97) % 760, (i * 61) % 500));
++}
++
++
++// what 64 drawings of a test leave on a white canvas, as an FNV-1a hash
++// of the color channels
++static uint32
++checksum(BView* view, BBitmap* canvas, drawing_mode mode, draw_func draw,
++	void* data)
++{
++	view->LockLooper();
++	view->SetDrawingMode(B_OP_COPY);
++	view->SetHighColor(255, 255, 255);
++	view->FillRect(view->Bounds());
++	view->SetDrawingMode(mode);
++	for (int32 i = 0; i < 64; i++)
++		draw(view, i, data);
++	view->Sync();
++	view->UnlockLooper();
++
++	uint32 hash = 2166136261u;
++	const uint8* bits = (const uint8*)canvas->Bits();
++	// (B_RGB32's fourth byte is left undefined: not counted)
++	for (size_t i = 0; i < canvas->BitsLength(); i++) {
++		if (i % 4 != 3)
++			hash = (hash ^ bits[i]) * 16777619u;
++	}
++	return hash;
++}
++
++
++int
++main(int argc, char** argv)
++{
++	const bool check = argc > 1 && strcmp(argv[1], "--check") == 0;
++	double seconds = argc > 1 && !check ? atof(argv[1]) : 0.5;
++	if (seconds <= 0)
++		seconds = 0.5;
++
++	BApplication app("application/x-vnd.Renku-drawbench");
++
++	BBitmap canvas(kCanvas, B_BITMAP_ACCEPTS_VIEWS, B_RGB32);
++	BView* view = new BView(kCanvas, "bench", B_FOLLOW_NONE, B_WILL_DRAW);
++	canvas.AddChild(view);
++
++	BBitmap* opaque = make_source(B_RGB32, false);
++	BBitmap* withAlpha = make_source(B_RGBA32, true);
++
++	struct Test {
++		const char*	name;
++		draw_func	draw;
++		void*		data;
++		drawing_mode mode;
++	} tests[] = {
++		{ "fill", fill, NULL, B_OP_COPY },
++		{ "fill_alpha", fill_alpha, NULL, B_OP_ALPHA },
++		{ "text", text, NULL, B_OP_OVER },
++		{ "lines", lines, NULL, B_OP_COPY },
++		{ "bitmap", copy, opaque, B_OP_COPY },
++		{ "scale", scale, opaque, B_OP_COPY },
++		{ "scale_alpha", scale, withAlpha, B_OP_ALPHA },
++	};
++	const int32 count = sizeof(tests) / sizeof(tests[0]);
++
++	// the geometric mean, as the mean of the logarithms
++	double logSum = 0;
++	for (int32 i = 0; i < count; i++) {
++		view->LockLooper();
++		view->SetDrawingMode(tests[i].mode);
++		view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
++		view->UnlockLooper();
++		if (check) {
++			printf("%-12s %08" B_PRIx32 "\n", tests[i].name, checksum(view,
++				&canvas, tests[i].mode, tests[i].draw, tests[i].data));
++			continue;
++		}
++		logSum += log(run(tests[i].name, view, tests[i].draw, tests[i].data,
++			seconds));
++	}
++	if (!check)
++		printf("total %.0f ops/s (geometric mean)\n", exp(logSum / count));
++
++	delete opaque;
++	delete withAlpha;
++	return 0;
++}
+diff --git a/src/bin/renku_drawbench.rdef b/src/bin/renku_drawbench.rdef
+new file mode 100644
+index 00000000..2a173cf2
+--- /dev/null
++++ b/src/bin/renku_drawbench.rdef
+@@ -0,0 +1 @@
++resource app_signature "application/x-vnd.Renku-drawbench";

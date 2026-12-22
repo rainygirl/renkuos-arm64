@@ -3098,10 +3098,26 @@ if [ "$RESUMING" = "1" ]; then
 		HOLD_ARGS=()
 	fi
 fi
-for SMP_TRY in 4 2 1; do
+# vCPUs: RENKU_SMP, else the Mac's performance cores (the host's processors
+# on Linux), at most 8; it used to be 4. A boot that hangs (see
+# boot_watchdog) is tried again at 4, 2 and 1, as before. An image with
+# arm64-patch 0122 takes its PCI devices' interrupts as MSIs, not on the
+# shared PCI interrupt the storm boot_watchdog looks for was seen on.
+if [ -n "${RENKU_SMP:-}" ]; then
+	SMP_FIRST="$RENKU_SMP"
+elif [ "$OS" = "Darwin" ]; then
+	SMP_FIRST="$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || sysctl -n hw.physicalcpu 2>/dev/null)"
+else
+	SMP_FIRST="$(nproc 2>/dev/null)"
+fi
+case "$SMP_FIRST" in ''|*[!0-9]*|0) SMP_FIRST=4 ;; esac
+[ -n "${RENKU_SMP:-}" ] || [ "$SMP_FIRST" -le 8 ] || SMP_FIRST=8
+SMP_LIST="$SMP_FIRST"
+for n in 4 2 1; do [ "$n" -lt "$SMP_FIRST" ] && SMP_LIST="$SMP_LIST $n"; done
+for SMP_TRY in $SMP_LIST; do
 	[ -n "$QEMU_PID" ] && break
 	RESUME_SMP_NOW="$SMP_TRY"
-	[ "$SMP_TRY" = "4" ] || echo "boot watchdog: retrying at -smp $SMP_TRY after a hung attempt (see AGENTS.md's QEMU gotchas)" >&2
+	[ "$SMP_TRY" = "$SMP_FIRST" ] || echo "boot watchdog: retrying at -smp $SMP_TRY after a hung attempt (see AGENTS.md's QEMU gotchas)" >&2
 	launch_qemu "$SMP_TRY"
 	TRY_PID="$LAST_LAUNCH_PID"
 	# Listening from the start: a window closed while the guest boots must

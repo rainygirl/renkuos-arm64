@@ -1,0 +1,161 @@
+From: RENKU arm64
+Subject: [PATCH] virtio: VIRTIO_RING_F_EVENT_IDX, for virtio_net
+
+The virtio bus knew the feature's name and offered it in its own filter,
+but did nothing for it, and no driver asked for it: every request made
+available notified the device -- a write to its notify register, an exit
+to the hypervisor each, under hvf a synchronous one -- and every request
+it completed raised an interrupt while interrupts were on.
+
+With the feature, each side says which index it next wants to hear of.
+VirtioQueue now notifies the device only when the requests just made
+available reach the index the device last named in the used ring
+(avail_event, vring_need_event()); while the device is still working
+through the ring it hears nothing. Dequeue() names in the available ring
+(used_event) the index after the last request it took, so the device
+interrupts only for a request completed after the driver took them all;
+when Dequeue() finds the ring empty it names that index and looks once
+more, since a request completed before the device saw it raised no
+interrupt.
+
+So a driver that asks for the feature must take every completed request
+when it is interrupted, until queue_dequeue() finds none: virtio_net does
+(its receive and send loops dequeue until empty) and asks for it.
+virtio_block does as well, but its boot hung once with the feature, not
+yet understood, and it does not ask for it here.
+
+Under hvf, sending from the guest through QEMU's user network (curl
+uploading 256 MiB to the Mac): 43 -> 84 MB/s. Receiving is unchanged
+(about 56 MB/s: the limit is elsewhere).
+
+ M src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
+ M src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
+ M src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
+diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
+index 7c4fa112..507e5dbb 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
++++ b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
+@@ -141,6 +141,7 @@ public:
+ 
+ private:
+ 			void				UpdateAvailable(uint16 index);
++			bool				_NeedsNotify();
+ 			uint16				QueueVector(uint16 insertIndex,
+ 									struct vring_desc *desc,
+ 									const physical_entry* vector,
+@@ -155,6 +156,9 @@ private:
+ 			struct vring		fRing;
+ 			uint16				fRingHeadIndex;
+ 			uint16				fRingUsedIndex;
++			uint16				fCheckedAvailableIndex;
++				// the available index when a notification was last
++				// decided on (VIRTIO_FEATURE_RING_EVENT_IDX)
+ 			status_t			fStatus;
+ 			size_t 				fAreaSize;
+ 			area_id				fArea;
+diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
+index 2631edf6..e44c6553 100644
+--- a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
++++ b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
+@@ -153,6 +153,7 @@ VirtioQueue::VirtioQueue(VirtioDevice* device, uint16 queueNumber,
+ 	fRingFree(ringSize),
+ 	fRingHeadIndex(0),
+ 	fRingUsedIndex(0),
++	fCheckedAvailableIndex(0),
+ 	fStatus(B_OK),
+ 	fIndirectMaxSize(0),
+ 	fCallback(NULL),
+@@ -283,11 +284,26 @@ VirtioQueue::Dequeue(void** _cookie, uint32* _usedLength)
+ 	TRACE("Dequeue() fRingUsedIndex: %u\n", fRingUsedIndex);
+ 	InterruptsSpinLocker locker(fLock);
+ 
+-	if (fRingUsedIndex == fRing.used->idx)
+-		return false;
++	const bool eventIndex
++		= (fDevice->Features() & VIRTIO_FEATURE_RING_EVENT_IDX) != 0;
++	if (fRingUsedIndex == fRing.used->idx) {
++		if (!eventIndex)
++			return false;
++
++		// With VIRTIO_FEATURE_RING_EVENT_IDX the device interrupts only
++		// for the request after the used index we name: the one after the
++		// last one we took. A request it completed before it saw that
++		// raised no interrupt, so look again once the index is written.
++		vring_used_event(&fRing) = fRingUsedIndex;
++		memory_full_barrier();
++		if (fRingUsedIndex == fRing.used->idx)
++			return false;
++	}
+ 
+ 	memory_read_barrier();
+ 	uint16 usedIndex = fRingUsedIndex++ & (fRingSize - 1);
++	if (eventIndex)
++		vring_used_event(&fRing) = fRingUsedIndex;
+ 	TRACE("Dequeue() usedIndex: %u\n", usedIndex);
+ 	struct vring_used_elem *element = &fRing.used->ring[usedIndex];
+ 	uint16 descriptorIndex = element->id;
+@@ -353,9 +369,11 @@ VirtioQueue::QueueRequest(const physical_entry* vector, size_t readVectorCount,
+ 	fRingFree -= count;
+ 
+ 	UpdateAvailable(insertIndex);
++	const bool notify = _NeedsNotify();
+ 
+ 	locker.Unlock();
+-	NotifyHost();
++	if (notify)
++		NotifyHost();
+ 
+ 	return B_OK;
+ }
+@@ -387,14 +405,38 @@ VirtioQueue::QueueRequestIndirect(const physical_entry* vector,
+ 	fRingFree--;
+ 
+ 	UpdateAvailable(insertIndex);
++	const bool notify = _NeedsNotify();
+ 
+ 	locker.Unlock();
+-	NotifyHost();
++	if (notify)
++		NotifyHost();
+ 
+ 	return B_OK;
+ }
+ 
+ 
++/*!	Whether the device needs to be told of the requests made available
++	since this was last asked: always, unless VIRTIO_FEATURE_RING_EVENT_IDX
++	lets the device say which available index it wants to hear of -- while
++	it is still working through the ring, it needs no notification, which
++	costs an exit to the hypervisor each. Called with fLock held, after
++	UpdateAvailable().
++*/
++bool
++VirtioQueue::_NeedsNotify()
++{
++	if ((fDevice->Features() & VIRTIO_FEATURE_RING_EVENT_IDX) == 0)
++		return true;
++
++	// the available index written before the device's event index is read
++	memory_full_barrier();
++	const uint16 available = fRing.avail->idx;
++	const uint16 previous = fCheckedAvailableIndex;
++	fCheckedAvailableIndex = available;
++	return vring_need_event(vring_avail_event(&fRing), available, previous);
++}
++
++
+ void
+ VirtioQueue::UpdateAvailable(uint16 index)
+ {
+diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
+index c877c310..b83630ea 100644
+--- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
++++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
+@@ -322,6 +322,7 @@ virtio_net_init_device(void* _info, void** _cookie)
+ 	status_t status = info->virtio->negotiate_features(info->virtio_device,
+ 		VIRTIO_NET_F_STATUS | VIRTIO_NET_F_MAC | VIRTIO_NET_F_MTU
+ 			| VIRTIO_NET_F_CTRL_VQ | VIRTIO_NET_F_CTRL_RX | VIRTIO_NET_F_GUEST_CSUM
++			| VIRTIO_FEATURE_RING_EVENT_IDX
+ 			/* | VIRTIO_NET_F_MQ */,
+ 		&info->features, &get_feature_name);
+ 	if (status != B_OK)

@@ -691,6 +691,19 @@ balloon statistics tell (`0073`) -- and gives it back, 512 MB every 30
 seconds, once the Mac has had memory for a minute. `RENKU_MEMORY_RETURN=0`
 turns that off.
 
+## Speed
+
+RenkuOS gets as many processors as the Mac has performance cores, at most 8
+(it was 4); `RENKU_SMP` sets the number. Its disk is a virtio disk with its
+own I/O thread in QEMU (it was a USB stick: reading the disk in large blocks is some 30 times
+faster, in 4 KiB blocks twice, five times with four readers), with up to 64
+requests at a time (`0121`);
+`RENKU_BOOT_BUS=usb` puts it back on USB. Devices interrupt through MSIs,
+spread over the processors (`0122`), the network sends twice as fast
+(`0125`), and app_server scales pictures with NEON (`0123`).
+`tests/perf-bench.sh` measures all of it against a running RenkuOS, and CI
+keeps the numbers in its trend (`renku_drawbench`, `0124`, for drawing).
+
 ## Quitting and resuming
 
 With OpenGL on the Mac's GPU (virgl, the default on a Mac with macOS 15:

@@ -1,0 +1,434 @@
+From: RENKU arm64
+Subject: [PATCH] arm64: MSIs through a GICv2m frame; SPIs routed to the CPU chosen
+
+arm64 had no MSI support at all: nothing called msi_set_interface() on
+QEMU's virt machine, so every PCI device -- the virtio devices, xHCI, HDA
+-- shared the four legacy PCI interrupts (INTx), level-triggered, with
+one handler after another asked on each. The GICv3 driver's own TODO
+names the missing part: LPIs and an ITS. QEMU gives a guest no ITS under
+hvf (nor with KVM on a GICv2 host); it gives a GICv2m MSI frame instead,
+beside the GIC, which the ACPI MADT lists (a GIC MSI Frame entry).
+
+arch_int_init_gicv2m() finds that entry, reads the SPIs the frame may
+raise from its MSI_TYPER (or from the entry, where its flags say so), and
+registers an MSIInterface: a device raises SPI n by writing n to the
+frame's MSI_SETSPI_NS register. The SPIs are configured edge-triggered
+and otherwise handled as any other by the GIC's driver, GICv2 or GICv3.
+A run of SPIs for several MSI messages is aligned to its size, as MSI
+puts the message number in the data's low bits. A machine with no frame
+(an ITS only) keeps the legacy interrupts, as before.
+
+With it, on QEMU 11 under hvf: the virtio devices take an MSI-X vector
+per queue, HDA an MSI ("gicv2m: MSIs through the frame at 0x8020000,
+SPIs 80-143").
+
+arch_int_assign_to_cpu() did nothing on arm64, so every SPI went to CPU
+0. The interrupt controller now has AssignToCpu(); GICv3 routes the SPI
+to the CPU's affinity with GICD_IROUTER, so the kernel's interrupt
+balancing spreads device interrupts over the CPUs as on x86.
+
+Verified against RenkuOS/Source ba4356ca with patches 0001-0121 applied:
+booted 8 times at 8 vCPUs under hvf; 4 KiB reads by four readers at
+once from a virtio-blk disk 79 -> 144 MB/s with 0121.
+
+diff --git a/src/system/kernel/arch/arm/soc.h b/src/system/kernel/arch/arm/soc.h
+index fc3be7bc..3aafb0d6 100644
+--- a/src/system/kernel/arch/arm/soc.h
++++ b/src/system/kernel/arch/arm/soc.h
+@@ -38,6 +38,12 @@ public:
+ 		return B_OK;
+ 	}
+ 
++	// Sends the interrupt to the CPU given, where the controller can.
++	// Returns the CPU it goes to.
++	virtual int32 AssignToCpu(int32 irq, int32 cpu) {
++		return 0;
++	}
++
+ 	static InterruptController* Get() {
+ 		return sInstance;
+ 	}
+diff --git a/src/system/kernel/arch/arm64/Jamfile b/src/system/kernel/arch/arm64/Jamfile
+index a6d08220..9787a85a 100644
+--- a/src/system/kernel/arch/arm64/Jamfile
++++ b/src/system/kernel/arch/arm64/Jamfile
+@@ -27,6 +27,7 @@ KernelMergeObject kernel_arch_arm64.o :
+ 	arch_asm.S
+ 	arch_int_gicv2.cpp
+ 	arch_int_gicv3.cpp
++	arch_int_gicv2m.cpp
+ 	soc.cpp
+ 	acpi_irq_routing_table.cpp
+ 
+diff --git a/src/system/kernel/arch/arm64/arch_int.cpp b/src/system/kernel/arch/arm64/arch_int.cpp
+index 35b4bc61..55fb6237 100644
+--- a/src/system/kernel/arch/arm64/arch_int.cpp
++++ b/src/system/kernel/arch/arm64/arch_int.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "arch_int_gicv2.h"
+ #include "arch_int_gicv3.h"
++#include "arch_int_gicv2m.h"
+ #include "soc.h"
+ 
+ #define TRACE_ARCH_INT
+@@ -73,8 +74,10 @@ arch_int_configure_io_interrupt(int32 irq, interrupt_trigger_mode mode,
+ int32
+ arch_int_assign_to_cpu(int32 irq, int32 cpu)
+ {
+-	// Not yet supported.
+-	return 0;
++	InterruptController *ic = InterruptController::Get();
++	if (ic == NULL)
++		return 0;
++	return ic->AssignToCpu(irq, cpu);
+ }
+ 
+ 
+@@ -116,6 +119,9 @@ arch_int_init_post_vm(kernel_args *args)
+ 	if (ic == NULL)
+ 		return B_ERROR;
+ 
++	// MSIs, where the machine has a GICv2m frame for them
++	arch_int_init_gicv2m(args);
++
+ 	return B_OK;
+ }
+ 
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp b/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp
+new file mode 100644
+index 00000000..4c805d0e
+--- /dev/null
++++ b/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp
+@@ -0,0 +1,277 @@
++/*
++ * Copyright 2026, RenkuOS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++
++
++// MSIs through a GICv2m MSI frame, as QEMU's virt machine has one beside its
++// GIC whenever it has no ITS (under hvf on a Mac, and with KVM on a GICv2
++// host). A device raises SPI n by writing n to the frame's MSI_SETSPI_NS
++// register; the SPIs the frame may raise are given in its MSI_TYPER, or by
++// the ACPI MADT entry that describes it. The interrupts are SPIs as any
++// other, edge-triggered, handled by the GIC's own driver.
++
++
++#include "arch_int_gicv2m.h"
++
++#include <SupportDefs.h>
++#include <acpi.h>
++#include <arch/generic/msi.h>
++#include <boot/kernel_args.h>
++#include <interrupts.h>
++#include <kernel.h>
++#include <string.h>
++#include <util/AutoLock.h>
++#include <vm/vm.h>
++
++#include "soc.h"
++
++
++//#define TRACE_GICV2M
++#ifdef TRACE_GICV2M
++#	define TRACE(x...) dprintf("gicv2m: " x)
++#else
++#	define TRACE(x...) ;
++#endif
++
++
++#define V2M_MSI_TYPER			0x008
++#define V2M_MSI_SETSPI_NS		0x040
++#define V2M_FRAME_SIZE			0x1000
++
++#define MSI_FRAME_FLAG_SPI_SELECT	0x1
++
++
++struct acpi_gic_msi_frame {
++	uint8	type;			// ACPI_MADT_GIC_MSI_FRAME
++	uint8	length;			// 24
++	uint16	reserved;
++	uint32	frame_id;
++	uint64	base_address;
++	uint32	flags;			// bit 0: the SPI base and count below are used
++	uint16	spi_count;
++	uint16	spi_base;
++} _PACKED;
++
++
++class GICv2mMSI : public MSIInterface {
++public:
++	GICv2mMSI(phys_addr_t frame, uint32 spiBase, uint32 spiCount)
++		:
++		fDoorbell(frame + V2M_MSI_SETSPI_NS),
++		fSpiBase(spiBase),
++		fSpiCount(spiCount)
++	{
++		memset(fUsed, 0, sizeof(fUsed));
++		B_INITIALIZE_SPINLOCK(&fLock);
++	}
++
++	status_t AllocateVectors(uint32 count, uint32& startVector,
++		uint64& address, uint32& data) override
++	{
++		if (count == 0 || count > 32)
++			return B_BAD_VALUE;
++
++		// A run of count SPIs, its first a multiple of the next power of
++		// two: a device with several MSI (not MSI-X) messages puts the
++		// message's number in the low bits of the data.
++		uint32 align = 1;
++		while (align < count)
++			align <<= 1;
++
++		InterruptsSpinLocker locker(fLock);
++		for (uint32 start = ROUNDUP(fSpiBase, align);
++				start + count <= fSpiBase + fSpiCount; start += align) {
++			bool free = true;
++			for (uint32 i = 0; i < count && free; i++)
++				free = !_IsUsed(start + i);
++			if (!free)
++				continue;
++
++			for (uint32 i = 0; i < count; i++)
++				_SetUsed(start + i, true);
++			locker.Unlock();
++
++			InterruptController* controller = InterruptController::Get();
++			for (uint32 i = 0; i < count; i++) {
++				if (controller != NULL)
++					controller->ConfigureInterrupt(start + i, true);
++			}
++
++			startVector = start;
++			address = fDoorbell;
++			data = start;
++			TRACE("%" B_PRIu32 " vectors from %" B_PRIu32 "\n", count, start);
++			return B_OK;
++		}
++
++		return B_NO_MEMORY;
++	}
++
++	void FreeVectors(uint32 count, uint32 startVector) override
++	{
++		InterruptsSpinLocker locker(fLock);
++		for (uint32 i = 0; i < count; i++) {
++			uint32 spi = startVector + i;
++			if (spi >= fSpiBase && spi < fSpiBase + fSpiCount)
++				_SetUsed(spi, false);
++		}
++	}
++
++private:
++	bool _IsUsed(uint32 spi) const
++	{
++		uint32 bit = spi - fSpiBase;
++		return (fUsed[bit / 32] & (1u << (bit % 32))) != 0;
++	}
++
++	void _SetUsed(uint32 spi, bool used)
++	{
++		uint32 bit = spi - fSpiBase;
++		if (used)
++			fUsed[bit / 32] |= 1u << (bit % 32);
++		else
++			fUsed[bit / 32] &= ~(1u << (bit % 32));
++	}
++
++	phys_addr_t	fDoorbell;
++	uint32		fSpiBase;
++	uint32		fSpiCount;
++	uint32		fUsed[1024 / 32];
++	spinlock	fLock;
++};
++
++
++// Maps length bytes of physical memory; *area must be deleted afterwards.
++// The ACPI tables are RAM, mapped write-back: the tables' 64-bit fields are
++// only 4-byte aligned, which device memory does not allow. Registers are
++// mapped as device memory (memoryType 0).
++static void*
++map_table(phys_addr_t address, size_t length, area_id* area,
++	uint32 memoryType = B_WRITE_BACK_MEMORY)
++{
++	void* mapped = NULL;
++	*area = vm_map_physical_memory(B_SYSTEM_TEAM, "acpi table",
++		&mapped, B_ANY_KERNEL_ADDRESS | memoryType,
++		ROUNDUP(length + address % B_PAGE_SIZE, B_PAGE_SIZE),
++		B_KERNEL_READ_AREA, ROUNDDOWN(address, B_PAGE_SIZE), false);
++	if (*area < 0)
++		return NULL;
++	return (uint8*)mapped + address % B_PAGE_SIZE;
++}
++
++
++// The first GIC MSI frame in the ACPI MADT
++static bool
++find_msi_frame(kernel_args* args, acpi_gic_msi_frame& frame)
++{
++	phys_addr_t rsdpAddress = (phys_addr_t)(addr_t)args->arch_args.acpi_root.Get();
++	if (rsdpAddress == 0)
++		return false;
++
++	area_id rsdpArea;
++	acpi_rsdp* rsdp = (acpi_rsdp*)map_table(rsdpAddress, sizeof(acpi_rsdp),
++		&rsdpArea);
++	if (rsdp == NULL)
++		return false;
++	phys_addr_t xsdtAddress = 0;
++	if (memcmp(rsdp->signature, ACPI_RSDP_SIGNATURE, 8) == 0
++		&& rsdp->revision >= 2)
++		xsdtAddress = rsdp->xsdt_address;
++	delete_area(rsdpArea);
++	if (xsdtAddress == 0)
++		return false;
++
++	area_id xsdtArea;
++	acpi_descriptor_header* xsdt = (acpi_descriptor_header*)map_table(
++		xsdtAddress, sizeof(acpi_descriptor_header), &xsdtArea);
++	if (xsdt == NULL)
++		return false;
++	uint32 xsdtLength = xsdt->length;
++	delete_area(xsdtArea);
++	if (xsdtLength < sizeof(acpi_descriptor_header) || xsdtLength > 64 * 1024)
++		return false;
++	xsdt = (acpi_descriptor_header*)map_table(xsdtAddress, xsdtLength,
++		&xsdtArea);
++	if (xsdt == NULL)
++		return false;
++
++	bool found = false;
++	uint32 count = (xsdtLength - sizeof(acpi_descriptor_header)) / 8;
++	const uint8* entries = (const uint8*)(xsdt + 1);
++	for (uint32 i = 0; i < count && !found; i++) {
++		uint64 tableAddress;
++		memcpy(&tableAddress, entries + i * 8, sizeof(tableAddress));
++
++		area_id tableArea;
++		acpi_descriptor_header* table = (acpi_descriptor_header*)map_table(
++			tableAddress, sizeof(acpi_descriptor_header), &tableArea);
++		if (table == NULL)
++			continue;
++		bool isMadt = memcmp(table->signature, ACPI_MADT_SIGNATURE, 4) == 0;
++		uint32 length = table->length;
++		delete_area(tableArea);
++		if (!isMadt || length < sizeof(acpi_madt) || length > 64 * 1024)
++			continue;
++
++		acpi_madt* madt = (acpi_madt*)map_table(tableAddress, length,
++			&tableArea);
++		if (madt == NULL)
++			continue;
++		const uint8* entry = (const uint8*)(madt + 1);
++		const uint8* end = (const uint8*)madt + length;
++		while (entry + sizeof(acpi_apic) <= end) {
++			const acpi_apic* apic = (const acpi_apic*)entry;
++			if (apic->length < sizeof(acpi_apic) || entry + apic->length > end)
++				break;
++			if (apic->type == ACPI_MADT_GIC_MSI_FRAME
++				&& apic->length >= sizeof(acpi_gic_msi_frame)) {
++				memcpy(&frame, entry, sizeof(frame));
++				found = true;
++				break;
++			}
++			entry += apic->length;
++		}
++		delete_area(tableArea);
++	}
++	delete_area(xsdtArea);
++	return found;
++}
++
++
++void
++arch_int_init_gicv2m(kernel_args* args)
++{
++	acpi_gic_msi_frame frame;
++	if (!find_msi_frame(args, frame))
++		return;
++
++	uint32 spiBase = frame.spi_base;
++	uint32 spiCount = frame.spi_count;
++	if ((frame.flags & MSI_FRAME_FLAG_SPI_SELECT) == 0) {
++		area_id area;
++		volatile uint32* registers = (volatile uint32*)map_table(
++			frame.base_address, V2M_FRAME_SIZE, &area, 0);
++		if (registers == NULL)
++			return;
++		// MSI_TYPER is mapped read-only above; reading it is all we do
++		uint32 typer = registers[V2M_MSI_TYPER / 4];
++		delete_area(area);
++		spiBase = (typer >> 16) & 0x3ff;
++		spiCount = typer & 0x3ff;
++	}
++
++	if (spiCount == 0 || spiBase < 32 || spiBase + spiCount > 1020) {
++		dprintf("gicv2m: MSI frame at %#" B_PRIx64 " with SPIs %" B_PRIu32
++			"+%" B_PRIu32 " not used\n", frame.base_address, spiBase, spiCount);
++		return;
++	}
++
++	GICv2mMSI* msi = new(std::nothrow) GICv2mMSI(frame.base_address, spiBase,
++		spiCount);
++	if (msi == NULL)
++		return;
++	msi_set_interface(msi);
++	dprintf("gicv2m: MSIs through the frame at %#" B_PRIx64 ", SPIs %" B_PRIu32
++		"-%" B_PRIu32 "\n", frame.base_address, spiBase, spiBase + spiCount - 1);
++}
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv2m.h b/src/system/kernel/arch/arm64/arch_int_gicv2m.h
+new file mode 100644
+index 00000000..861d52f5
+--- /dev/null
++++ b/src/system/kernel/arch/arm64/arch_int_gicv2m.h
+@@ -0,0 +1,15 @@
++/*
++ * Copyright 2026, RenkuOS. All rights reserved.
++ * Distributed under the terms of the MIT License.
++ */
++#ifndef ARCH_ARM64_GICV2M_H
++#define ARCH_ARM64_GICV2M_H
++
++
++struct kernel_args;
++
++// MSIs through the GICv2m frame the ACPI MADT gives, if there is one
++void arch_int_init_gicv2m(kernel_args* args);
++
++
++#endif	// ARCH_ARM64_GICV2M_H
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
+index 96100790..36daf4e7 100644
+--- a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
++++ b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
+@@ -401,3 +401,16 @@ GICv3InterruptController::HandleInterrupt()
+ 
+ 	TRACE("cpu %u exit\n", smp_get_current_cpu());
+ }
++
++
++int32
++GICv3InterruptController::AssignToCpu(int32 irq, int32 cpu)
++{
++	// Only an SPI can be routed; SGIs and PPIs belong to each CPU.
++	if (irq < 32 || irq >= fMaxInt || cpu < 0 || cpu >= (int32)fNumCpus)
++		return 0;
++
++	GICD_IROUTER(irq) = gCPU[cpu].arch.mpidr & CPU_AFF_MASK;
++	memory_full_barrier();
++	return cpu;
++}
+diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.h b/src/system/kernel/arch/arm64/arch_int_gicv3.h
+index 92c1b731..083399f6 100644
+--- a/src/system/kernel/arch/arm64/arch_int_gicv3.h
++++ b/src/system/kernel/arch/arm64/arch_int_gicv3.h
+@@ -26,6 +26,7 @@ public:
+ 
+ 	void SendBroadcastIci() override;
+ 	status_t PerCpuInit() override;
++	int32 AssignToCpu(int32 irq, int32 cpu) override;
+ 
+ 
+ private:

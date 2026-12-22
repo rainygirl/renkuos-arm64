@@ -1,0 +1,126 @@
+From: RENKU arm64
+Subject: [PATCH] app_server: bilinear scaling on arm64 with NEON
+
+The only SIMD path of bitmap drawing is BilinearSimd, x86's MMX/SSE
+(painter_bilinear_scale.nasm, __i386__ only); every other CPU computes
+each of a pixel's channels one after another. On arm64, where every CPU
+has NEON, ColorTypeRgb and ColorTypeRgba now interpolate the four
+channels of a pixel at once: the pixel and its right neighbour as one
+8-byte vector, widened to 16 bits and weighted, its halves added, then
+the top and bottom rows weighted in 32 bits and shifted -- the plain
+code's arithmetic in the same order, so the same pixels.
+
+GCC's vector extensions, but for the two widenings (uxtl), which GCC 13
+does a byte at a time through general registers; arm_neon.h, which has
+them, does not compile in this tree: the one gcc_syslibs_devel gives
+fails -Werror=narrowing.
+
+It goes through BilinearDefault, so the scaling still runs on several
+cores at once (ParallelRows) and keeps the last row and column handling.
+
+renku_drawbench (0124) under hvf on an M-series Mac, the same checksums
+before and after:
+	DrawBitmap scaled, B_FILTER_BITMAP_BILINEAR, opaque   7088 -> 8300/s
+	the same, B_RGBA32 with B_OP_ALPHA                    4903 -> 7110/s
+
+diff --git a/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h b/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
+index d4769e4f..c186d29f 100644
+--- a/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
++++ b/src/servers/app/drawing/Painter/bitmap_painter/DrawBitmapBilinear.h
+@@ -11,6 +11,7 @@
+ #include "Painter.h"
+ #include "ParallelRows.h"
+ 
++#include <string.h>
+ #include <typeinfo>
+ 
+ 
+@@ -142,11 +143,76 @@ protected:
+ };
+ 
+ 
++#ifdef __aarch64__
++// The four channels of a pixel at once in NEON registers, which every
++// arm64 CPU has, with the arithmetic of the plain code below, so the same
++// result. GCC's vector extensions, but for the widening of bytes, which
++// GCC 13 does a byte at a time: the build's arm_neon.h (gcc_syslibs_devel)
++// does not compile with -Werror, so that is one instruction in asm.
++typedef uint8 BilinearU8x8 __attribute__((vector_size(8)));
++typedef uint16 BilinearU16x4 __attribute__((vector_size(8)));
++typedef uint16 BilinearU16x8 __attribute__((vector_size(16)));
++typedef uint32 BilinearU32x4 __attribute__((vector_size(16)));
++
++
++static inline BilinearU16x8
++bilinear_widen(BilinearU8x8 value)
++{
++	BilinearU16x8 result;
++	asm("uxtl %0.8h, %1.8b" : "=w"(result) : "w"(value));
++	return result;
++}
++
++
++static inline BilinearU32x4
++bilinear_widen(BilinearU16x4 value)
++{
++	BilinearU32x4 result;
++	asm("uxtl %0.4s, %1.4h" : "=w"(result) : "w"(value));
++	return result;
++}
++
++
++// a pixel and its right neighbour, left * wLeft + right * wRight: at most
++// 255 * 255, 16 bits
++static inline BilinearU32x4
++bilinear_row(const uint8* s, BilinearU16x8 weights)
++{
++	BilinearU8x8 pixels;
++	memcpy(&pixels, s, sizeof(pixels));
++	const BilinearU16x8 products = bilinear_widen(pixels) * weights;
++	return bilinear_widen(BilinearU16x4(
++		__builtin_shufflevector(products, products, 0, 1, 2, 3)
++		+ __builtin_shufflevector(products, products, 4, 5, 6, 7)));
++}
++
++
++static inline void
++bilinear_interpolate(uint32* t, const uint8* s, uint32 sourceBytesPerRow,
++	uint16 wLeft, uint16 wTop, uint16 wRight, uint16 wBottom)
++{
++	const BilinearU16x8 weights
++		= { wLeft, wLeft, wLeft, wLeft, wRight, wRight, wRight, wRight };
++	const BilinearU32x4 sum
++		= bilinear_row(s, weights) * (uint32)wTop
++		+ bilinear_row(s + sourceBytesPerRow, weights) * (uint32)wBottom;
++	const BilinearU32x4 result = sum >> 16;
++	memcpy(t, &result, sizeof(result));
++}
++#endif	// __aarch64__
++
++
+ struct ColorTypeRgb {
+ 	static void
+ 	Interpolate(uint32* t, const uint8* s, uint32 sourceBytesPerRow,
+ 		uint16 wLeft, uint16 wTop, uint16 wRight, uint16 wBottom)
+ 	{
++#ifdef __aarch64__
++		// (t[3], from the alpha bytes, is not used)
++		bilinear_interpolate(t, s, sourceBytesPerRow, wLeft, wTop, wRight,
++			wBottom);
++		return;
++#endif
+ 		// left and right of top row
+ 		t[0] = (s[0] * wLeft + s[4] * wRight) * wTop;
+ 		t[1] = (s[1] * wLeft + s[5] * wRight) * wTop;
+@@ -188,6 +254,11 @@ struct ColorTypeRgba {
+ 	Interpolate(uint32* t, const uint8* s, uint32 sourceBytesPerRow,
+ 		uint16 wLeft, uint16 wTop, uint16 wRight, uint16 wBottom)
+ 	{
++#ifdef __aarch64__
++		bilinear_interpolate(t, s, sourceBytesPerRow, wLeft, wTop, wRight,
++			wBottom);
++		return;
++#endif
+ 		// left and right of top row
+ 		t[0] = (s[0] * wLeft + s[4] * wRight) * wTop;
+ 		t[1] = (s[1] * wLeft + s[5] * wRight) * wTop;
