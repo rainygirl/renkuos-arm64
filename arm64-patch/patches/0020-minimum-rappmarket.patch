@@ -46,7 +46,7 @@ index a0646ba9..37cfcee4 100644
  	zstd_bin-1.5.7-1
  	zstd_devel-1.5.7-1
 +	# R AppMarket -- published in RENKU Apps, staged from arm64-patch/packages.
-+	rappmarket-1.2.6-2
++	rappmarket-1.2.8-1
  	:
  	# source packages
  	zlib
