@@ -641,9 +641,9 @@ Another display changes it too: the window moved to another monitor, or
 full screen landing on another one (a monitor plugged in or out, the lid
 closed), gives RenkuOS that display's size -- in full screen its own
 resolution -- and, when the UI scale is Automatic (Screen's choice, or none
-made), the scale that display's pixel density calls for (`0068`): the fonts
-change, and Tracker and Deskbar restart to show them; applications already
-open keep theirs until they start again. Resizing a window changes no
+made), the scale that display's pixel density calls for (`0068`): applications
+take it up at once, and Tracker and Deskbar restart to lay the desktop out
+for it. Resizing a window changes no
 density, and so no scale. `RENKU_RES` keeps full screen at that size.
 
 ## Light and dark

@@ -13,7 +13,10 @@ scale on every start, ignoring the saved one. A scale chosen in Appearance
 other than these shows as "Custom". The choice also
 goes to ~/config/settings/rretina_resize as host_scale (1 for Automatic), so
 on QEMU's virtio-gpu the screen follows the host window at that many pixels
-per point - sharp on a Retina Mac. Running applications take the new scale
+per point - sharp on a Retina Mac. Automatic picks the scale for the
+size the screen is going back to (the host window's own), not the one it
+has under the old host_scale, so it does not set a scale only to change it
+again a moment later. Running applications take the new scale
 up at once (B_FONTS_UPDATED); Screen offers to restart Tracker and Deskbar
 so that the desktop is laid out for it.
 The Screen window also follows a mode change it did not make (the resize
@@ -38,7 +41,7 @@ index 4d2f029a78..f6df5f59e4 100644
  // Constants
  extern const char* kBackgroundsSignature;
 diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
-index 5ad491479b..666a1fd908 100644
+index 5ad491479b..3dbeb67b0f 100644
 --- a/src/preferences/screen/ScreenWindow.cpp
 +++ b/src/preferences/screen/ScreenWindow.cpp
 @@ -20,6 +20,7 @@
@@ -49,7 +52,7 @@ index 5ad491479b..666a1fd908 100644
  #include <strings.h>
  
  #include <algorithm>
-@@ -71,6 +72,112 @@
+@@ -71,6 +72,139 @@
  #include "multimon.h"	// the usual: DANGER WILL, ROBINSON!
  
  
@@ -59,25 +62,28 @@ index 5ad491479b..666a1fd908 100644
 +/*!	The scale app_server picks when the UI scale is "Automatic": the display's
 +	pixel density from its EDID, dpi / 110 in quarter steps from 1 to 3, or the
 +	resolution alone without EDID. Keep in step with
-+	Desktop::_AutomaticUIScale() in app_server.
++	Desktop::_AutomaticUIScale() in app_server. For a screen \a sizeFactor
++	times the current one's size.
 +*/
 +static float
-+automatic_ui_scale()
++automatic_ui_scale(float sizeFactor = 1.0f)
 +{
 +	BScreen screen;
 +	display_mode mode;
 +	if (screen.GetMode(&mode) != B_OK || mode.virtual_width == 0)
 +		return 1.0f;
 +
++	const float width = roundf(mode.virtual_width * sizeFactor);
++	const float height = roundf(mode.virtual_height * sizeFactor);
 +	float scale;
 +	monitor_info info;
 +	if (screen.GetMonitorInfo(&info) == B_OK && info.width >= 10.0f
 +		&& info.width < 400.0f && info.height >= 5.0f) {
-+		float dpi = mode.virtual_width / (info.width / 2.54f);
++		float dpi = width / (info.width / 2.54f);
 +		scale = roundf(dpi / 110.0f * 4.0f) / 4.0f;
-+	} else if (mode.virtual_width >= 3840 && mode.virtual_height >= 2160)
++	} else if (width >= 3840 && height >= 2160)
 +		scale = 2.0f;
-+	else if (mode.virtual_width > 1920 && mode.virtual_height > 1080)
++	else if (width > 1920 && height > 1080)
 +		scale = 1.5f;
 +	else
 +		scale = 1.0f;
@@ -136,6 +142,30 @@ index 5ad491479b..666a1fd908 100644
 +	The UI scale is used for it, so the desktop keeps its size on the host
 +	and gets sharper.
 +*/
++/*!	The factor set_host_scale() last set, while renku_resize follows the
++	host window with it; 1 otherwise (no virtio-gpu, nothing follows it).
++*/
++static float
++current_host_scale()
++{
++	if (!be_roster->IsRunning("application/x-vnd.Renku-resize"))
++		return 1.0f;
++
++	BPath path;
++	if (user_settings_path(path, "rretina_resize") != B_OK)
++		return 1.0f;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return 1.0f;
++	float scale = 1.0f;
++	if (fscanf(file, "host_scale %f", &scale) != 1 || scale < 1.0f
++		|| scale > 4.0f)
++		scale = 1.0f;
++	fclose(file);
++	return scale;
++}
++
++
 +static void
 +set_host_scale(float scale)
 +{
@@ -162,7 +192,7 @@ index 5ad491479b..666a1fd908 100644
  #undef B_TRANSLATION_CONTEXT
  #define B_TRANSLATION_CONTEXT "Screen"
  
-@@ -604,6 +711,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -604,6 +738,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			fTVStandardField->Hide();
  	}
  
@@ -192,7 +222,7 @@ index 5ad491479b..666a1fd908 100644
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -622,6 +752,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -622,6 +779,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 6)
  			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 7)
  			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
@@ -201,7 +231,7 @@ index 5ad491479b..666a1fd908 100644
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -660,6 +792,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -660,6 +819,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		.SetInsets(B_USE_WINDOW_SPACING);
  
  	_UpdateControls();
@@ -209,7 +239,7 @@ index 5ad491479b..666a1fd908 100644
  	_UpdateMonitor();
  
  	MoveOnScreen();
-@@ -1188,6 +1321,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
+@@ -1188,6 +1348,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
  		MoveTo((frame.Width() - Frame().Width()) / 2,
  			(frame.Height() - Frame().Height()) / 2);
  	}
@@ -228,7 +258,7 @@ index 5ad491479b..666a1fd908 100644
  }
  
  
-@@ -1424,6 +1569,14 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1424,6 +1596,14 @@ ScreenWindow::MessageReceived(BMessage* message)
  			_Apply();
  			break;
  
@@ -243,7 +273,7 @@ index 5ad491479b..666a1fd908 100644
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1683,3 +1836,61 @@ ScreenWindow::_Apply()
+@@ -1683,3 +1863,65 @@ ScreenWindow::_Apply()
  		alert->Go();
  	}
  }
@@ -257,8 +287,12 @@ index 5ad491479b..666a1fd908 100644
 +ScreenWindow::_SetUIScale(float scale)
 +{
 +	const bool automatic = scale <= 0.0f;
-+	if (automatic)
-+		scale = automatic_ui_scale();
++	if (automatic) {
++		// renku_resize takes the screen back to the host window's own size
++		// (host_scale 1, below): the scale is for that, not for the size it
++		// has now, which would set a scale only to change it again
++		scale = automatic_ui_scale(1.0f / current_host_scale());
++	}
 +
 +	set_ui_scale(scale);
 +	set_ui_scale_automatic(automatic);

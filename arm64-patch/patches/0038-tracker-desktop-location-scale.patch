@@ -12,13 +12,20 @@ mark them to be saved again. The icon grid and its offset both grow with
 the icon size, so a scaled point lands on the same grid cell. Locations
 saved before the attribute existed count as scale 1.
 
+A save under another scale than the recorded one writes every icon's
+location, not just the ones that moved, and drops the locations kept for
+the other screen frames, which are in the old scale's pixels too.
+Otherwise the attribute takes the new scale while the icons nobody moved
+keep the old pixels: with the UI scale changed live from 150% back to
+100%, those came back half a grid too far apart.
+
 Ported from renkuos-apps/renku-retina (patch 0002), the same project as
 0037-app-server-dpi-ui-scale -- see that patch for why this is baked
 into the image rather than left to a later pkgman install. Applies
 cleanly as-is to this port's pinned commit.
 
 diff --git a/src/kits/tracker/PoseView.cpp b/src/kits/tracker/PoseView.cpp
-index 12a8674bb6..da2a6d5941 100644
+index 12a8674bb6..c490cf0195 100644
 --- a/src/kits/tracker/PoseView.cpp
 +++ b/src/kits/tracker/PoseView.cpp
 @@ -113,6 +113,9 @@ const int32 kMaxAddPosesChunk = 50;
@@ -39,7 +46,45 @@ index 12a8674bb6..da2a6d5941 100644
  	fStateNeedsSaving(false),
  	fSavePoseLocations(true),
  	fMultipleSelection(true),
-@@ -883,6 +887,64 @@ BPoseView::SavePoseLocations(BRect* frameIfDesktop)
+@@ -789,10 +793,27 @@ BPoseView::SavePoseLocations(BRect* frameIfDesktop)
+ 
+ 	bool isDesktop = !IsFilePanel() && IsDesktopView() && (frameIfDesktop != NULL);
+ 
++	// The UI scale changed since the desktop's locations were saved: the
++	// icons nobody moved would keep their points in the old scale's pixels,
++	// under the new scale, and so would those kept for the other screen
++	// frames. Save them all, and for this frame only.
++	bool rescaled = false;
++	if (isDesktop) {
++		float saved = 1.0f;
++		BNode node(targetModel->EntryRef());
++		float value;
++		if (node.InitCheck() == B_OK
++			&& node.ReadAttr(kAttrLocationScale, B_FLOAT_TYPE, 0, &value,
++				sizeof(value)) == sizeof(value) && value >= 1.0f
++			&& value <= 8.0f)
++			saved = value;
++		rescaled = fabsf(CurrentLocationScale() / saved - 1.0f) > 0.01f;
++	}
++
+ 	int32 poseCount = fPoseList->CountItems();
+ 	for (int32 index = 0; index < poseCount; index++) {
+ 		BPose* pose = fPoseList->ItemAt(index);
+-		if (pose->NeedsSaveLocation() && pose->HasLocation()) {
++		if ((pose->NeedsSaveLocation() || rescaled) && pose->HasLocation()) {
+ 			Model* model = pose->TargetModel();
+ 			poseInfo.fInvisible = false;
+ 
+@@ -831,6 +852,8 @@ BPoseView::SavePoseLocations(BRect* frameIfDesktop)
+ 				}
+ 				ASSERT(extendedPoseInfo != NULL);
+ 
++				if (rescaled)
++					extendedPoseInfo->fNumFrames = 0;
+ 				extendedPoseInfo->SetLocationForFrame(pose->Location(this),
+ 					*frameIfDesktop);
+ 				extendedPoseInfoSize = extendedPoseInfo->Size();
+@@ -883,6 +906,64 @@ BPoseView::SavePoseLocations(BRect* frameIfDesktop)
  				// TODO: fix up this mess
  		}
  	}
@@ -104,7 +149,7 @@ index 12a8674bb6..da2a6d5941 100644
  }
  
  
-@@ -2115,8 +2177,18 @@ BPoseView::CreatePoses(Model** models, PoseInfo* poseInfoArray, int32 count,
+@@ -2115,8 +2196,18 @@ BPoseView::CreatePoses(Model** models, PoseInfo* poseInfoArray, int32 count,
  
  		// set location from poseinfo if saved loc was for this dir
  		if (poseInfo->fInitedDirectory != -1LL) {
