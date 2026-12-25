@@ -1,0 +1,51 @@
+From: RENKU arm64
+Subject: [PATCH] Deskbar: keep its width across a UI scale change
+
+Deskbar saves its width in pixels, and clamps it on the next start to
+between the minimum and twice the minimum, which both grow with the UI
+scale. A width saved at 200% therefore came back at 100% as the maximum,
+twice as wide as it was: the expando, its labels and the tray sat in a
+much wider box than before.
+
+Save the minimum width with it ("minimumWidth"), and on the next start
+scale the width by how the minimum has changed since, so that it stays
+the same multiple of it. Settings saved without the minimum load as
+before.
+
+diff --git a/src/apps/deskbar/BarApp.cpp b/src/apps/deskbar/BarApp.cpp
+index e85a5a7141..aec5a8666a 100644
+--- a/src/apps/deskbar/BarApp.cpp
++++ b/src/apps/deskbar/BarApp.cpp
+@@ -36,6 +36,7 @@ All rights reserved.
+ 
+ #include "BarApp.h"
+ 
++#include <math.h>
+ #include <locale.h>
+ #include <strings.h>
+ 
+@@ -209,6 +210,9 @@ TBarApp::SaveSettings()
+ 		prefs.AddBool("top", fSettings.top);
+ 		prefs.AddInt32("state", fSettings.state);
+ 		prefs.AddFloat("width", fSettings.width);
++		// the width is in pixels of the UI scale in use: what the minimum was
++		// then tells the next start how to map it to its own scale
++		prefs.AddFloat("minimumWidth", gMinimumWindowWidth);
+ 		prefs.AddPoint("switcherLoc", fSettings.switcherLoc);
+ 		prefs.AddBool("showClock", fSettings.showClock);
+ 		// applications
+@@ -331,6 +335,14 @@ TBarApp::InitSettings()
+ 				fDefaultSettings.state);
+ 			settings.width = prefs.GetFloat("width",
+ 				fDefaultSettings.width);
++			// saved under another UI scale: keep it the same multiple of the
++			// minimum, which grows with the scale
++			const float savedMinimum = prefs.GetFloat("minimumWidth", 0.0f);
++			if (savedMinimum > 0.0f
++				&& fabsf(savedMinimum - gMinimumWindowWidth) >= 1.0f) {
++				settings.width = roundf(settings.width * gMinimumWindowWidth
++					/ savedMinimum);
++			}
+ 			settings.switcherLoc = prefs.GetPoint("switcherLoc",
+ 				fDefaultSettings.switcherLoc);
+ 			settings.showClock = prefs.GetBool("showClock",

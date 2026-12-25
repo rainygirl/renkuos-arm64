@@ -18,7 +18,12 @@ size the screen is going back to (the host window's own), not the one it
 has under the old host_scale, so it does not set a scale only to change it
 again a moment later. Running applications take the new scale
 up at once (B_FONTS_UPDATED); Screen offers to restart Tracker and Deskbar
-so that the desktop is laid out for it.
+so that the desktop is laid out for it. That alert opens once the new
+scale (and, on virtio-gpu, the new screen mode) has arrived, so that it is
+laid out and centred for them, and it does not hold the Screen window's
+thread. The window fits itself to its layout again after a scale change -
+otherwise it kept the size it had under the old scale, the monitor view
+offering the size it was last given as its preferred one.
 The Screen window also follows a mode change it did not make (the resize
 helper following a QEMU window): its resolution menu and monitor view show
 the new mode, which also becomes the one Revert goes back to.
@@ -41,10 +46,10 @@ index 4d2f029a78..f6df5f59e4 100644
  // Constants
  extern const char* kBackgroundsSignature;
 diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
-index 5ad491479b..3dbeb67b0f 100644
+index 5ad491479b..c18f956141 100644
 --- a/src/preferences/screen/ScreenWindow.cpp
 +++ b/src/preferences/screen/ScreenWindow.cpp
-@@ -20,6 +20,7 @@
+@@ -20,11 +20,13 @@
  #include <math.h>
  #include <stdio.h>
  #include <stdlib.h>
@@ -52,7 +57,13 @@ index 5ad491479b..3dbeb67b0f 100644
  #include <strings.h>
  
  #include <algorithm>
-@@ -71,6 +72,139 @@
+ 
+ #include <Alert.h>
++#include <Invoker.h>
+ #include <Application.h>
+ #include <Box.h>
+ #include <Button.h>
+@@ -71,6 +73,152 @@
  #include "multimon.h"	// the usual: DANGER WILL, ROBINSON!
  
  
@@ -145,10 +156,17 @@ index 5ad491479b..3dbeb67b0f 100644
 +/*!	The factor set_host_scale() last set, while renku_resize follows the
 +	host window with it; 1 otherwise (no virtio-gpu, nothing follows it).
 +*/
++static bool
++host_window_followed()
++{
++	return be_roster->IsRunning("application/x-vnd.Renku-resize");
++}
++
++
 +static float
 +current_host_scale()
 +{
-+	if (!be_roster->IsRunning("application/x-vnd.Renku-resize"))
++	if (!host_window_followed())
 +		return 1.0f;
 +
 +	BPath path;
@@ -180,6 +198,12 @@ index 5ad491479b..3dbeb67b0f 100644
 +}
 +
 +
++// the answer of the alert _SetUIScale() shows, in "which"
++static const uint32 kMsgRestartDesktop = 'rsdk';
++// shows that alert if what it waits for has not come by then
++static const uint32 kMsgShowScaleAlert = 'ssal';
++
++
 +static void
 +restart_desktop()
 +{
@@ -192,7 +216,19 @@ index 5ad491479b..3dbeb67b0f 100644
  #undef B_TRANSLATION_CONTEXT
  #define B_TRANSLATION_CONTEXT "Screen"
  
-@@ -604,6 +738,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -245,6 +393,11 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+ 			80.0 * scaling), "monitor", screen.Frame().IntegerWidth() + 1,
+ 		screen.Frame().IntegerHeight() + 1);
+ 	fMonitorView->SetToolTip(B_TRANSLATE("Set background" B_UTF8_ELLIPSIS));
++	// without a size of its own, it would offer the one it was last given:
++	// the window could grow with the UI scale but never shrink back
++	fMonitorView->SetExplicitMinSize(BSize(80.0 * scaling, 80.0 * scaling));
++	fMonitorView->SetExplicitPreferredSize(
++		BSize(80.0 * scaling, 80.0 * scaling));
+ 	groupView->AddChild(fMonitorView);
+ 
+ 	// brightness slider
+@@ -604,6 +757,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			fTVStandardField->Hide();
  	}
  
@@ -222,7 +258,7 @@ index 5ad491479b..3dbeb67b0f 100644
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -622,6 +779,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -622,6 +798,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 6)
  			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 7)
  			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
@@ -231,15 +267,18 @@ index 5ad491479b..3dbeb67b0f 100644
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -660,6 +819,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -660,6 +838,10 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		.SetInsets(B_USE_WINDOW_SPACING);
  
  	_UpdateControls();
 +	_MarkUIScale(ui_scale());
++	fScaleAlertPending = false;
++	fScaleAlertWaitsForFonts = false;
++	fScaleAlertWaitsForScreen = false;
  	_UpdateMonitor();
  
  	MoveOnScreen();
-@@ -1188,6 +1348,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
+@@ -1188,6 +1370,25 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
  		MoveTo((frame.Width() - Frame().Width()) / 2,
  			(frame.Height() - Frame().Height()) / 2);
  	}
@@ -255,10 +294,17 @@ index 5ad491479b..3dbeb67b0f 100644
 +		fScreenMode.Get(fOriginal);
 +		_CheckApplyEnabled();
 +	}
++
++	if (fScaleAlertWaitsForScreen) {
++		// a UI scale change resized the screen (see _SetUIScale())
++		_FitToLayout();
++		fScaleAlertWaitsForScreen = false;
++		_ShowScaleAlert(false);
++	}
  }
  
  
-@@ -1424,6 +1596,14 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1424,6 +1625,14 @@ ScreenWindow::MessageReceived(BMessage* message)
  			_Apply();
  			break;
  
@@ -273,7 +319,30 @@ index 5ad491479b..3dbeb67b0f 100644
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1683,3 +1863,65 @@ ScreenWindow::_Apply()
+@@ -1434,6 +1643,22 @@ ScreenWindow::MessageReceived(BMessage* message)
+ 			PostMessage(message, fMonitorView);
+ 			break;
+ 
++		case kMsgRestartDesktop:
++			if (message->GetInt32("which", 0) == 1)
++				restart_desktop();
++			break;
++
++		case B_FONTS_UPDATED:
++			BWindow::MessageReceived(message);
++			_FitToLayout();
++			fScaleAlertWaitsForFonts = false;
++			_ShowScaleAlert(false);
++			break;
++
++		case kMsgShowScaleAlert:
++			_ShowScaleAlert(true);
++			break;
++
+ 		case UPDATE_BRIGHTNESS_MSG:
+ 		{
+ 			BScreen screen(this);
+@@ -1683,3 +1908,114 @@ ScreenWindow::_Apply()
  		alert->Go();
  	}
  }
@@ -294,18 +363,67 @@ index 5ad491479b..3dbeb67b0f 100644
 +		scale = automatic_ui_scale(1.0f / current_host_scale());
 +	}
 +
++	const float before = ui_scale();
++	const float hostScale = automatic ? 1.0f : scale;
++	const bool screenChanges = host_window_followed()
++		&& current_host_scale() != hostScale;
++
 +	set_ui_scale(scale);
 +	set_ui_scale_automatic(automatic);
-+	set_host_scale(automatic ? 1.0f : scale);
++	set_host_scale(hostScale);
 +	_MarkUIScale(scale);
++
++	if (scale == before)
++		return;
++
++	// Offer to restart the desktop, once the new scale has arrived and, when
++	// the screen follows the host window at another factor now, the new
++	// screen mode too: an alert opened before is laid out for the old font
++	// sizes and centred on the old screen.
++	fScaleAlertPending = true;
++	fScaleAlertWaitsForFonts = true;
++	fScaleAlertWaitsForScreen = screenChanges;
++	BMessage show(kMsgShowScaleAlert);
++	BMessageRunner::StartSending(this, &show, 3000000, 1);
++}
++
++
++/*!	Shows the alert _SetUIScale() offers, when it waits for nothing more or
++	 now.
++*/
++void
++ScreenWindow::_ShowScaleAlert(bool now)
++{
++	if (!fScaleAlertPending)
++		return;
++	if (!now && (fScaleAlertWaitsForFonts || fScaleAlertWaitsForScreen))
++		return;
++	fScaleAlertPending = false;
 +
 +	BAlert* alert = new BAlert(B_TRANSLATE("UI scale"),
 +		B_TRANSLATE("Running applications take the new scale up at once. "
 +			"Restart Tracker and Deskbar now to lay the desktop out for it?"),
 +		B_TRANSLATE("Later"), B_TRANSLATE("Restart desktop"));
 +	alert->SetShortcut(0, B_ESCAPE);
-+	if (alert->Go() == 1)
-+		restart_desktop();
++	// Not Go() without an invoker: that would hold this window's thread
++	// until the alert is answered, and the window would not take a scale
++	// or screen mode change up until then.
++	alert->Go(new BInvoker(new BMessage(kMsgRestartDesktop), this));
++}
++
++
++/*!	Sizes the window to its layout: after a font change the window keeps
++	the size it had under the old one, too large after a smaller scale.
++*/
++void
++ScreenWindow::_FitToLayout()
++{
++	float scaling = std::max(1.0f, be_plain_font->Size() / 12.0f);
++	fMonitorView->SetExplicitMinSize(BSize(80.0 * scaling, 80.0 * scaling));
++	fMonitorView->SetExplicitPreferredSize(
++		BSize(80.0 * scaling, 80.0 * scaling));
++	ResizeToPreferred();
++	MoveOnScreen();
 +}
 +
 +
@@ -340,20 +458,22 @@ index 5ad491479b..3dbeb67b0f 100644
 +	}
 +}
 diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
-index dcc4c21c8b..acd017c7fc 100644
+index dcc4c21c8b..6487fbeb67 100644
 --- a/src/preferences/screen/ScreenWindow.h
 +++ b/src/preferences/screen/ScreenWindow.h
-@@ -64,6 +64,9 @@ private:
+@@ -64,6 +64,11 @@ private:
  
  			void			_Apply();
  
 +			void			_SetUIScale(float scale);
 +			void			_MarkUIScale(float current);
++			void			_FitToLayout();
++			void			_ShowScaleAlert(bool now);
 +
  			status_t		_WriteVesaModeFile(const screen_mode& mode) const;
  			bool			_IsVesa() const { return fIsVesa; }
  
-@@ -101,6 +104,8 @@ private:
+@@ -101,6 +106,8 @@ private:
  			BMenuField*		fUseLaptopPanelField;
  			BPopUpMenu*		fTVStandardMenu;
  			BMenuField*		fTVStandardField;
@@ -362,6 +482,18 @@ index dcc4c21c8b..acd017c7fc 100644
  
  			BSlider*		fBrightnessSlider;
  			BMessageRunner*	fBrightnessRunner;
+@@ -121,6 +128,11 @@ private:
+ 			uint32			fOriginalWorkspacesRows;
+ 			float			fOriginalBrightness;
+ 			bool			fModified;
++
++			bool			fScaleAlertPending;
++			bool			fScaleAlertWaitsForFonts;
++			bool			fScaleAlertWaitsForScreen;
++				// see _SetUIScale()
+ };
+ 
+ #endif	/* SCREEN_WINDOW_H */
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
 index f0cbaf88a2..7bf8f9420d 100644
 --- a/src/servers/app/Desktop.cpp

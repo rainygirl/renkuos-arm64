@@ -1273,10 +1273,10 @@ index f6df5f59e4..a750573f74 100644
  // Constants
  extern const char* kBackgroundsSignature;
 diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
-index 3dbeb67b0f..0cee699bfd 100644
+index c18f956141..9fdb058a15 100644
 --- a/src/preferences/screen/ScreenWindow.cpp
 +++ b/src/preferences/screen/ScreenWindow.cpp
-@@ -29,6 +29,7 @@
+@@ -30,6 +30,7 @@
  #include <Application.h>
  #include <Box.h>
  #include <Button.h>
@@ -1284,7 +1284,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  #include <Catalog.h>
  #include <ControlLook.h>
  #include <Directory.h>
-@@ -761,6 +762,13 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -780,6 +781,13 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		fUIScaleMenu);
  	fUIScaleField->SetAlignment(B_ALIGN_RIGHT);
  
@@ -1298,7 +1298,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -781,6 +789,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -800,6 +808,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
  			.Add(fUIScaleField->CreateLabelLayoutItem(), 0, 8)
  			.Add(fUIScaleField->CreateMenuBarLayoutItem(), 1, 8)
@@ -1306,7 +1306,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -1588,6 +1597,12 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1617,6 +1626,12 @@ ScreenWindow::MessageReceived(BMessage* message)
  			screen.SetBrightness(fOriginalBrightness);
  			fBrightnessSlider->SetValue(fOriginalBrightness * 255);
  
@@ -1319,7 +1319,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  			_UpdateActiveMode();
  			break;
  		}
-@@ -1604,6 +1619,20 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1633,6 +1648,20 @@ ScreenWindow::MessageReceived(BMessage* message)
  			break;
  		}
  
@@ -1340,7 +1340,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1720,7 +1749,8 @@ ScreenWindow::_CheckApplyEnabled()
+@@ -1765,7 +1794,8 @@ ScreenWindow::_CheckApplyEnabled()
  	fRevertButton->SetEnabled(columns != fOriginalWorkspacesColumns
  		|| rows != fOriginalWorkspacesRows
  		|| brightness != fOriginalBrightness
@@ -1351,7 +1351,7 @@ index 3dbeb67b0f..0cee699bfd 100644
  
  
 diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
-index acd017c7fc..747ae3e7b1 100644
+index 6487fbeb67..f17498cdb8 100644
 --- a/src/preferences/screen/ScreenWindow.h
 +++ b/src/preferences/screen/ScreenWindow.h
 @@ -20,6 +20,7 @@
@@ -1362,7 +1362,7 @@ index acd017c7fc..747ae3e7b1 100644
  class BPopUpMenu;
  class BMenuField;
  class BSlider;
-@@ -106,6 +107,8 @@ private:
+@@ -108,6 +109,8 @@ private:
  			BMenuField*		fTVStandardField;
  			BPopUpMenu*		fUIScaleMenu;
  			BMenuField*		fUIScaleField;
