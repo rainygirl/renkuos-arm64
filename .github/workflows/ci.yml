@@ -2,7 +2,11 @@
 #   lint        bash -n and shellcheck (errors only) on every script
 #   webdavd     tests/webdavd.sh -- renku_webdavd (0047) built and tested on
 #               Linux and macOS: share keys, confinement, the shutdown request
-#   notch       tools/qemu-notch still builds against the current macOS SDK
+#   macos       tools/qemu-notch still builds against the current macOS SDK
+#               (for arm64, from an Intel runner), and webdavd and progress
+#               on macOS; one job on macos-15-intel, because jobs for the
+#               Apple silicon runners were cancelled unstarted, 15 minutes
+#               after no runner took them
 #   progress    tests/progress.sh -- what a download shows (tools/progress.pl,
 #               tools/iso-delta.pl), in a log and in a terminal, on Linux
 #               and macOS
@@ -48,27 +52,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: tests/webdavd.sh
 
-  notch:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: tools/qemu-notch/build.sh
-
   progress:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: tests/progress.sh
+
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: notch (arm64)
+        env:
+          NOTCH_ARCH: arm64
+        run: |
+          tools/qemu-notch/build.sh
+          file tools/qemu-notch/libqemu-notch.dylib | grep -q arm64
+      - name: webdavd
+        if: always()
+        run: tests/webdavd.sh
+      - name: progress
+        if: always()
+        run: tests/progress.sh
 
   patches:
     runs-on: ubuntu-24.04
