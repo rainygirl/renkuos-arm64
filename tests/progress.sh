@@ -83,7 +83,13 @@ server.serve_forever()
 PY
 SERVER=$!
 disown "$SERVER"	# (no "Terminated" line when it is stopped)
-for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+# Up to 30 s: python3's first start on a fresh CI runner (an Intel Mac's)
+# took more than the 5 s this once allowed.
+for _ in $(seq 1 300); do
+	[ -s "$T/port" ] && break
+	kill -0 "$SERVER" 2>/dev/null || break
+	sleep 0.1
+done
 [ -s "$T/port" ] || { echo "FAIL  the test's HTTP server did not start"; exit 1; }
 URL="http://127.0.0.1:$(cat "$T/port")"
 progress() { perl "$DIR/tools/progress.pl" "$@"; }
