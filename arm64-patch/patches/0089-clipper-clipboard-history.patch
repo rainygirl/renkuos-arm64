@@ -22,10 +22,10 @@ What the Mac copies comes in through renku_clipboard (0065) like anything
 else copied, so it is in the list too.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 9b5b42a1..d7ceb47e 100644
+index 8e49b9f19e..cbee72f851 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -142,6 +142,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -145,6 +145,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	AboutSystem
  	BootManager@x86,x86_64
  	CharacterMap
@@ -33,7 +33,7 @@ index 9b5b42a1..d7ceb47e 100644
  	Debugger@libedit
  	DeskCalc
  	Devices
-@@ -161,6 +162,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -164,6 +165,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  
  DESKBAR_APPLICATIONS =
  	CharacterMap
@@ -42,10 +42,10 @@ index 9b5b42a1..d7ceb47e 100644
  	Devices
  	DiskProbe
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 28652e26..d6f11f33 100644
+index e1fce3ee05..b18c85abc8 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -518,6 +518,7 @@ AddSymlinkToPackage add-ons Tracker
+@@ -525,6 +525,7 @@ AddSymlinkToPackage add-ons Tracker
  	: /boot/system/apps/DiskUsage : DiskUsage ;
  
  AddFilesToPackage add-ons input_server devices :
@@ -53,7 +53,7 @@ index 28652e26..d6f11f33 100644
  	<input>keyboard
  	<input>mouse
  	<input>renku_scroll
-@@ -526,6 +527,7 @@ AddFilesToPackage add-ons input_server devices :
+@@ -533,6 +534,7 @@ AddFilesToPackage add-ons input_server devices :
  	<input>wacom
  	;
  AddFilesToPackage add-ons input_server filters :
@@ -62,7 +62,7 @@ index 28652e26..d6f11f33 100644
  	screen_saver
  	shortcut_catcher
 diff --git a/src/add-ons/input_server/devices/Jamfile b/src/add-ons/input_server/devices/Jamfile
-index 69c14761..2fa09ab2 100644
+index 69c14761f3..2fa09ab219 100644
 --- a/src/add-ons/input_server/devices/Jamfile
 +++ b/src/add-ons/input_server/devices/Jamfile
 @@ -4,6 +4,7 @@ SubInclude HAIKU_TOP src add-ons input_server devices easypen ;
@@ -75,7 +75,7 @@ index 69c14761..2fa09ab2 100644
  SubInclude HAIKU_TOP src add-ons input_server devices virtio ;
 diff --git a/src/add-ons/input_server/devices/clipper_paste/Jamfile b/src/add-ons/input_server/devices/clipper_paste/Jamfile
 new file mode 100644
-index 00000000..29f78dd8
+index 0000000000..29f78dd887
 --- /dev/null
 +++ b/src/add-ons/input_server/devices/clipper_paste/Jamfile
 @@ -0,0 +1,11 @@
@@ -92,7 +92,7 @@ index 00000000..29f78dd8
 +;
 diff --git a/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp b/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp
 new file mode 100644
-index 00000000..27a3430f
+index 0000000000..27a3430fb8
 --- /dev/null
 +++ b/src/add-ons/input_server/devices/clipper_paste/PasteDevice.cpp
 @@ -0,0 +1,39 @@
@@ -137,7 +137,7 @@ index 00000000..27a3430f
 +extern "C" _EXPORT BInputServerDevice* instantiate_input_device() { return new PasteDevice; }
 diff --git a/src/add-ons/input_server/devices/clipper_paste/Protocol.h b/src/add-ons/input_server/devices/clipper_paste/Protocol.h
 new file mode 100644
-index 00000000..8b89d41d
+index 0000000000..8b89d41d78
 --- /dev/null
 +++ b/src/add-ons/input_server/devices/clipper_paste/Protocol.h
 @@ -0,0 +1,13 @@
@@ -155,7 +155,7 @@ index 00000000..8b89d41d
 +constexpr ssize_t kMaxHistoryBytes = 128 * 1024 * 1024;
 +}
 diff --git a/src/add-ons/input_server/filters/Jamfile b/src/add-ons/input_server/filters/Jamfile
-index 3cf8d790..5c73c966 100644
+index 3cf8d7903d..5c73c966bf 100644
 --- a/src/add-ons/input_server/filters/Jamfile
 +++ b/src/add-ons/input_server/filters/Jamfile
 @@ -1,5 +1,6 @@
@@ -167,7 +167,7 @@ index 3cf8d790..5c73c966 100644
  SubInclude HAIKU_TOP src add-ons input_server filters shortcut_catcher ;
 diff --git a/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp b/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp
 new file mode 100644
-index 00000000..63d0fe60
+index 0000000000..63d0fe6023
 --- /dev/null
 +++ b/src/add-ons/input_server/filters/clipper/ClipperFilter.cpp
 @@ -0,0 +1,101 @@
@@ -274,7 +274,7 @@ index 00000000..63d0fe60
 +extern "C" _EXPORT BInputServerFilter* instantiate_input_filter() { return new ClipperFilter; }
 diff --git a/src/add-ons/input_server/filters/clipper/Jamfile b/src/add-ons/input_server/filters/clipper/Jamfile
 new file mode 100644
-index 00000000..1178d2ce
+index 0000000000..1178d2ce35
 --- /dev/null
 +++ b/src/add-ons/input_server/filters/clipper/Jamfile
 @@ -0,0 +1,10 @@
@@ -290,7 +290,7 @@ index 00000000..1178d2ce
 +;
 diff --git a/src/add-ons/input_server/filters/clipper/Protocol.h b/src/add-ons/input_server/filters/clipper/Protocol.h
 new file mode 100644
-index 00000000..8b89d41d
+index 0000000000..8b89d41d78
 --- /dev/null
 +++ b/src/add-ons/input_server/filters/clipper/Protocol.h
 @@ -0,0 +1,13 @@
@@ -308,7 +308,7 @@ index 00000000..8b89d41d
 +constexpr ssize_t kMaxHistoryBytes = 128 * 1024 * 1024;
 +}
 diff --git a/src/apps/Jamfile b/src/apps/Jamfile
-index c883cf7b..0c5bc9c6 100644
+index c883cf7b07..0c5bc9c6a4 100644
 --- a/src/apps/Jamfile
 +++ b/src/apps/Jamfile
 @@ -5,6 +5,7 @@ HaikuSubInclude activitymonitor ;
@@ -321,7 +321,7 @@ index c883cf7b..0c5bc9c6 100644
  HaikuSubInclude cortex ;
 diff --git a/src/apps/clipper/App.cpp b/src/apps/clipper/App.cpp
 new file mode 100644
-index 00000000..f6e769fc
+index 0000000000..f6e769fc34
 --- /dev/null
 +++ b/src/apps/clipper/App.cpp
 @@ -0,0 +1,209 @@
@@ -536,7 +536,7 @@ index 00000000..f6e769fc
 +int main() { clipper::App app; app.Run(); return 0; }
 diff --git a/src/apps/clipper/Clipper.rdef b/src/apps/clipper/Clipper.rdef
 new file mode 100644
-index 00000000..efa4eabb
+index 0000000000..efa4eabbec
 --- /dev/null
 +++ b/src/apps/clipper/Clipper.rdef
 @@ -0,0 +1,8 @@
@@ -550,7 +550,7 @@ index 00000000..efa4eabb
 +};
 diff --git a/src/apps/clipper/DeskbarView.cpp b/src/apps/clipper/DeskbarView.cpp
 new file mode 100644
-index 00000000..43cc2088
+index 0000000000..43cc208846
 --- /dev/null
 +++ b/src/apps/clipper/DeskbarView.cpp
 @@ -0,0 +1,82 @@
@@ -638,7 +638,7 @@ index 00000000..43cc2088
 +}
 diff --git a/src/apps/clipper/History.cpp b/src/apps/clipper/History.cpp
 new file mode 100644
-index 00000000..ef41f7dc
+index 0000000000..ef41f7dcd5
 --- /dev/null
 +++ b/src/apps/clipper/History.cpp
 @@ -0,0 +1,150 @@
@@ -794,7 +794,7 @@ index 00000000..ef41f7dc
 +}
 diff --git a/src/apps/clipper/History.h b/src/apps/clipper/History.h
 new file mode 100644
-index 00000000..ecbb5b21
+index 0000000000..ecbb5b2103
 --- /dev/null
 +++ b/src/apps/clipper/History.h
 @@ -0,0 +1,29 @@
@@ -829,7 +829,7 @@ index 00000000..ecbb5b21
 +}
 diff --git a/src/apps/clipper/HistoryWindow.cpp b/src/apps/clipper/HistoryWindow.cpp
 new file mode 100644
-index 00000000..92addbc4
+index 0000000000..92addbc4fd
 --- /dev/null
 +++ b/src/apps/clipper/HistoryWindow.cpp
 @@ -0,0 +1,334 @@
@@ -1169,7 +1169,7 @@ index 00000000..92addbc4
 +}
 diff --git a/src/apps/clipper/HistoryWindow.h b/src/apps/clipper/HistoryWindow.h
 new file mode 100644
-index 00000000..d9ea44ed
+index 0000000000..d9ea44edb8
 --- /dev/null
 +++ b/src/apps/clipper/HistoryWindow.h
 @@ -0,0 +1,38 @@
@@ -1213,7 +1213,7 @@ index 00000000..d9ea44ed
 +}
 diff --git a/src/apps/clipper/Jamfile b/src/apps/clipper/Jamfile
 new file mode 100644
-index 00000000..b2151348
+index 0000000000..b2151348fb
 --- /dev/null
 +++ b/src/apps/clipper/Jamfile
 @@ -0,0 +1,19 @@
@@ -1238,7 +1238,7 @@ index 00000000..b2151348
 +;
 diff --git a/src/apps/clipper/LICENSE b/src/apps/clipper/LICENSE
 new file mode 100644
-index 00000000..721a7ea3
+index 0000000000..721a7ea312
 --- /dev/null
 +++ b/src/apps/clipper/LICENSE
 @@ -0,0 +1,21 @@
@@ -1265,7 +1265,7 @@ index 00000000..721a7ea3
 +SOFTWARE.
 diff --git a/src/apps/clipper/PopupPlacement.cpp b/src/apps/clipper/PopupPlacement.cpp
 new file mode 100644
-index 00000000..ebccdf1f
+index 0000000000..ebccdf1f41
 --- /dev/null
 +++ b/src/apps/clipper/PopupPlacement.cpp
 @@ -0,0 +1,41 @@
@@ -1312,7 +1312,7 @@ index 00000000..ebccdf1f
 +}
 diff --git a/src/apps/clipper/PopupPlacement.h b/src/apps/clipper/PopupPlacement.h
 new file mode 100644
-index 00000000..8bc39611
+index 0000000000..8bc3961135
 --- /dev/null
 +++ b/src/apps/clipper/PopupPlacement.h
 @@ -0,0 +1,8 @@
@@ -1326,7 +1326,7 @@ index 00000000..8bc39611
 +}
 diff --git a/src/apps/clipper/Protocol.h b/src/apps/clipper/Protocol.h
 new file mode 100644
-index 00000000..8b89d41d
+index 0000000000..8b89d41d78
 --- /dev/null
 +++ b/src/apps/clipper/Protocol.h
 @@ -0,0 +1,13 @@
@@ -1345,7 +1345,7 @@ index 00000000..8b89d41d
 +}
 diff --git a/src/apps/clipper/Startup.cpp b/src/apps/clipper/Startup.cpp
 new file mode 100644
-index 00000000..35bf57ff
+index 0000000000..35bf57ff44
 --- /dev/null
 +++ b/src/apps/clipper/Startup.cpp
 @@ -0,0 +1,64 @@
@@ -1415,7 +1415,7 @@ index 00000000..35bf57ff
 +}
 diff --git a/src/apps/clipper/Startup.h b/src/apps/clipper/Startup.h
 new file mode 100644
-index 00000000..f1d7b8a2
+index 0000000000..f1d7b8a29d
 --- /dev/null
 +++ b/src/apps/clipper/Startup.h
 @@ -0,0 +1,10 @@

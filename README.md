@@ -199,7 +199,7 @@ Both are attached to the
 as `renku-arm64-current.iso` and `renku-arm64-live-current.iso`; MacRenkuOS
 fetches the latter by that name, so a release must keep it.
 
-Both are built on RenkuOS/Source `4e920a21cf`, whose kernel unlocks the
+Both are built on RenkuOS/Source `e2d39e62de`, whose kernel unlocks the
 cache that `madvise(MADV_FREE)` used to leave locked, so a `munmap()` after
 it no longer panics with "double lock". The RENKU Apps packages on them are
 the very files RENKU Apps publishes (`0071`; `tools/pkgman-packages.sh
@@ -709,8 +709,8 @@ thread (`0129`): downloading from the Mac 58 -> about 180 MB/s, for about
 1% more of a Mac core while RenkuOS sits idle. Programs use the ARMv8.1
 atomic instructions as the kernel does (`0130`, an atomic add twice as
 fast), libroot Arm's optimized string functions (`0132`, two to four times
-as fast), app_server NEON for alpha and solid fills (`0131`, 3.2x and
-+25%), and making and deleting small files is 14% faster (`0133`).
+as fast), app_server NEON for solid fills (`0131`, +25%; alpha fills
+have it from upstream now), and making and deleting small files is 14% faster (`0133`).
 `profile` works on arm64 (`0127`), which is how those were found.
 `tests/perf-bench.sh` measures all of it against a running RenkuOS, and CI
 keeps the numbers in its trend (`renku_drawbench`, `0124`, for drawing;

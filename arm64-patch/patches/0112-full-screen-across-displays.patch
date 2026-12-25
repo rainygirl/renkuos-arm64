@@ -32,7 +32,7 @@ whole screen.
 ---
 diff --git a/headers/private/interface/PrimaryScreen.h b/headers/private/interface/PrimaryScreen.h
 new file mode 100644
-index 00000000..9d3b66c9
+index 0000000000..9d3b66c969
 --- /dev/null
 +++ b/headers/private/interface/PrimaryScreen.h
 @@ -0,0 +1,63 @@
@@ -100,7 +100,7 @@ index 00000000..9d3b66c9
 +
 +#endif	// _PRIMARY_SCREEN_H
 diff --git a/src/apps/deskbar/BarView.cpp b/src/apps/deskbar/BarView.cpp
-index 27d61eed..aabf1603 100644
+index 27d61eed6d..aabf160302 100644
 --- a/src/apps/deskbar/BarView.cpp
 +++ b/src/apps/deskbar/BarView.cpp
 @@ -61,6 +61,8 @@ All rights reserved.
@@ -160,7 +160,7 @@ index 27d61eed..aabf1603 100644
  	if (hide) {
  		Hide();
 diff --git a/src/apps/deskbar/BarWindow.cpp b/src/apps/deskbar/BarWindow.cpp
-index 1aea4f99..1d768082 100644
+index 1aea4f99cc..1d76808202 100644
 --- a/src/apps/deskbar/BarWindow.cpp
 +++ b/src/apps/deskbar/BarWindow.cpp
 @@ -64,6 +64,8 @@ All rights reserved.
@@ -191,7 +191,7 @@ index 1aea4f99..1d768082 100644
  		&& fBarView->IsHidden() && !fBarView->DragRegion()->IsDragging();
  
 diff --git a/src/apps/deskbar/ExpandoMenuBar.cpp b/src/apps/deskbar/ExpandoMenuBar.cpp
-index f0cf1ed8..ad58449e 100644
+index f0cf1ed831..ad58449e92 100644
 --- a/src/apps/deskbar/ExpandoMenuBar.cpp
 +++ b/src/apps/deskbar/ExpandoMenuBar.cpp
 @@ -70,6 +70,8 @@ All rights reserved.
@@ -232,7 +232,7 @@ index f0cf1ed8..ad58449e 100644
  	fBarView->PositionWindow(screenFrame);
  
 diff --git a/src/apps/deskbar/StatusView.cpp b/src/apps/deskbar/StatusView.cpp
-index 5d8fc728..f2df0d42 100644
+index 5d8fc728ed..f2df0d4277 100644
 --- a/src/apps/deskbar/StatusView.cpp
 +++ b/src/apps/deskbar/StatusView.cpp
 @@ -76,6 +76,8 @@ All rights reserved.
@@ -254,7 +254,7 @@ index 5d8fc728..f2df0d42 100644
  	float menuBarHeight = fBarView->BarMenuBar()->Frame().Height();
  	float hDivider = floorf(screenFrame.Width() / 4);
 diff --git a/src/apps/deskbar/Switcher.cpp b/src/apps/deskbar/Switcher.cpp
-index ce8957f4..eee986ab 100644
+index ce8957f444..eee986ab7c 100644
 --- a/src/apps/deskbar/Switcher.cpp
 +++ b/src/apps/deskbar/Switcher.cpp
 @@ -59,6 +59,8 @@ All rights reserved.
@@ -306,7 +306,7 @@ index ce8957f4..eee986ab 100644
  
  
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index 4ef6557d..8dc3ce20 100644
+index 4ef6557dfd..8dc3ce20f0 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -67,6 +67,16 @@
@@ -401,7 +401,7 @@ index 4ef6557d..8dc3ce20 100644
  			char path[64];
  			if (sscanf(line, "menu %" B_SCNd32 " %63s", &token, path) == 2)
 diff --git a/src/kits/interface/Alert.cpp b/src/kits/interface/Alert.cpp
-index 2063db85..a8fbb1c6 100644
+index 2063db85c0..a8fbb1c606 100644
 --- a/src/kits/interface/Alert.cpp
 +++ b/src/kits/interface/Alert.cpp
 @@ -37,6 +37,7 @@
@@ -431,7 +431,7 @@ index 2063db85..a8fbb1c6 100644
  	MoveTo(static_cast<BWindow*>(this)->AlertPosition(frame));
  		// Hidden by BAlert::AlertPosition()
 diff --git a/src/kits/interface/Window.cpp b/src/kits/interface/Window.cpp
-index acee76a3..3a8a741e 100644
+index acee76a3d4..3a8a741e5c 100644
 --- a/src/kits/interface/Window.cpp
 +++ b/src/kits/interface/Window.cpp
 @@ -48,6 +48,7 @@

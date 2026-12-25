@@ -46,7 +46,7 @@ Left out: a7227e0d29 (a later VM copy-on-write fix to the same file, not
 part of these changes).
 ---
 diff --git a/headers/os/kernel/OS.h b/headers/os/kernel/OS.h
-index 8428679c..5abc038f 100644
+index 8dca7cb335..1e4e99d6ad 100644
 --- a/headers/os/kernel/OS.h
 +++ b/headers/os/kernel/OS.h
 @@ -478,7 +478,7 @@ typedef struct {
@@ -59,7 +59,7 @@ index 8428679c..5abc038f 100644
  	uint64			max_swap_pages;
  	uint64			free_swap_pages;
 diff --git a/headers/posix/sys/mman.h b/headers/posix/sys/mman.h
-index 74c6b477..f9311894 100644
+index 74c6b477a4..f93118942c 100644
 --- a/headers/posix/sys/mman.h
 +++ b/headers/posix/sys/mman.h
 @@ -41,6 +41,7 @@
@@ -71,7 +71,7 @@ index 74c6b477..f9311894 100644
  /* posix_madvise() values */
  #define POSIX_MADV_NORMAL		MADV_NORMAL
 diff --git a/headers/private/app/ServerMemoryAllocator.h b/headers/private/app/ServerMemoryAllocator.h
-index 92b3ab5c..9402ddab 100644
+index 92b3ab5cf2..9402ddab94 100644
 --- a/headers/private/app/ServerMemoryAllocator.h
 +++ b/headers/private/app/ServerMemoryAllocator.h
 @@ -17,6 +17,10 @@
@@ -86,7 +86,7 @@ index 92b3ab5c..9402ddab 100644
  	int32	reference_count;
  	area_id	server_area;
 diff --git a/src/kits/app/ServerMemoryAllocator.cpp b/src/kits/app/ServerMemoryAllocator.cpp
-index 65b9fd0f..e6fab223 100644
+index 65b9fd0f28..e6fab223ce 100644
 --- a/src/kits/app/ServerMemoryAllocator.cpp
 +++ b/src/kits/app/ServerMemoryAllocator.cpp
 @@ -25,7 +25,6 @@
@@ -112,7 +112,7 @@ index 65b9fd0f..e6fab223 100644
  		status = _kern_reserve_address_range((addr_t*)&base, B_BASE_ADDRESS,
  			kReservedSize);
 diff --git a/src/servers/app/ClientMemoryAllocator.cpp b/src/servers/app/ClientMemoryAllocator.cpp
-index 99c1e9fe..5fef1cb1 100644
+index 99c1e9fea4..5fef1cb18e 100644
 --- a/src/servers/app/ClientMemoryAllocator.cpp
 +++ b/src/servers/app/ClientMemoryAllocator.cpp
 @@ -22,6 +22,7 @@
@@ -221,7 +221,7 @@ index 99c1e9fe..5fef1cb1 100644
  		chunk->base = address;
  		chunk->size = size;
 diff --git a/src/servers/app/ClientMemoryAllocator.h b/src/servers/app/ClientMemoryAllocator.h
-index fd8c0fc5..bdb3c3fa 100644
+index fd8c0fc554..bdb3c3fae9 100644
 --- a/src/servers/app/ClientMemoryAllocator.h
 +++ b/src/servers/app/ClientMemoryAllocator.h
 @@ -23,6 +23,7 @@ struct chunk : DoublyLinkedListLinkImpl<struct chunk> {
@@ -233,7 +233,7 @@ index fd8c0fc5..bdb3c3fa 100644
  
  struct block : DoublyLinkedListLinkImpl<struct block> {
 diff --git a/src/system/kernel/slab/Slab.cpp b/src/system/kernel/slab/Slab.cpp
-index 6aa22606..e40807c1 100644
+index 6aa2260649..e40807c1f7 100644
 --- a/src/system/kernel/slab/Slab.cpp
 +++ b/src/system/kernel/slab/Slab.cpp
 @@ -1098,6 +1098,81 @@ object_cache_low_memory(void* dummy, uint32 resources, int32 level)
@@ -329,10 +329,10 @@ index 6aa22606..e40807c1 100644
  
  
 diff --git a/src/system/kernel/vm/vm.cpp b/src/system/kernel/vm/vm.cpp
-index cf15a7df..370a59d6 100644
+index 4118c7f2bd..9ecf45dbbd 100644
 --- a/src/system/kernel/vm/vm.cpp
 +++ b/src/system/kernel/vm/vm.cpp
-@@ -4786,7 +4786,6 @@ vm_get_info(system_info* info)
+@@ -4829,7 +4829,6 @@ vm_get_info(system_info* info)
  
  	InterruptsWriteSpinLocker locker(sAvailableMemoryLock);
  	info->needed_memory = sNeededMemory;
@@ -340,7 +340,7 @@ index cf15a7df..370a59d6 100644
  }
  
  
-@@ -7173,6 +7172,56 @@ dontneed_address_range(team_id team, addr_t address, addr_t size)
+@@ -7223,6 +7222,56 @@ dontneed_address_range(team_id team, addr_t address, addr_t size)
  }
  
  
@@ -397,7 +397,7 @@ index cf15a7df..370a59d6 100644
  status_t
  _user_memory_advice(void* _address, size_t size, uint32 advice)
  {
-@@ -7200,6 +7249,9 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
+@@ -7250,6 +7299,9 @@ _user_memory_advice(void* _address, size_t size, uint32 advice)
  			return dontneed_address_range(team_get_current_team_id(), address,
  				size);
  
@@ -408,10 +408,10 @@ index cf15a7df..370a59d6 100644
  		{
  			AddressSpaceWriteLocker locker;
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index 37b86f49..16dbb3e4 100644
+index 6e29b8eaeb..f022c55739 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
-@@ -3516,6 +3516,10 @@ vm_page_get_stats(system_info *info)
+@@ -3523,6 +3523,10 @@ vm_page_get_stats(system_info *info)
  		info->cached_pages = info->max_pages - info->used_pages;
  	}
  
@@ -423,10 +423,10 @@ index 37b86f49..16dbb3e4 100644
  	info->ignored_pages = sIgnoredPages;
  
 diff --git a/src/system/runtime_loader/elf_symbol_lookup.cpp b/src/system/runtime_loader/elf_symbol_lookup.cpp
-index a63a7a46..1656d295 100644
+index b6eea49eee..f5e1f78c6c 100644
 --- a/src/system/runtime_loader/elf_symbol_lookup.cpp
 +++ b/src/system/runtime_loader/elf_symbol_lookup.cpp
-@@ -14,12 +14,62 @@
+@@ -14,6 +14,8 @@
  #include <stdio.h>
  #include <string.h>
  
@@ -435,7 +435,8 @@ index a63a7a46..1656d295 100644
  #include "add_ons.h"
  #include "errors.h"
  #include "images.h"
- #include "runtime_loader_private.h"
+@@ -23,6 +25,54 @@
+ static const char* const kThreadAtExitFunctionName = "__cxa_thread_atexit";
  
  
 +SymbolLookupCache::SymbolLookupCache(image_t* image)
@@ -446,7 +447,7 @@ index a63a7a46..1656d295 100644
 +	fDSOs(NULL),
 +	fValuesResolved(NULL)
 +{
-+	size_t count = image->symhash != NULL ? image->symhash[1] : 0;
++	size_t count = dynamic_symbol_count(image);
 +	size_t bitmapSize = (count / 32 + (count % 32 != 0)) * sizeof(uint32);
 +	if (count == 0 || count > (SIZE_MAX - bitmapSize - (B_PAGE_SIZE - 1))
 +			/ (sizeof(addr_t) + sizeof(image_t*)))
@@ -490,16 +491,16 @@ index a63a7a46..1656d295 100644
  
  	It is expected that \a name does not contain directory components. It is
 diff --git a/src/system/runtime_loader/elf_symbol_lookup.h b/src/system/runtime_loader/elf_symbol_lookup.h
-index cce102e7..6033e2bd 100644
+index 27b9c60926..ad27c65c63 100644
 --- a/src/system/runtime_loader/elf_symbol_lookup.h
 +++ b/src/system/runtime_loader/elf_symbol_lookup.h
-@@ -45,40 +45,8 @@ struct SymbolLookupInfo {
+@@ -46,40 +46,8 @@ struct SymbolLookupInfo {
  
  
  struct SymbolLookupCache {
 -	SymbolLookupCache(image_t* image)
 -		:
--		fTableSize(image->symhash != NULL ? image->symhash[1] : 0),
+-		fTableSize(dynamic_symbol_count(image)),
 -		fValues(NULL),
 -		fDSOs(NULL),
 -		fValuesResolved(NULL)
@@ -536,7 +537,7 @@ index cce102e7..6033e2bd 100644
  
  	bool IsSymbolValueCached(size_t index) const
  	{
-@@ -108,6 +76,7 @@ struct SymbolLookupCache {
+@@ -109,6 +77,7 @@ struct SymbolLookupCache {
  	}
  
  private:

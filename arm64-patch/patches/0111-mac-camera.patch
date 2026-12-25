@@ -22,10 +22,10 @@ hangs up.
 - CodyCam, which shows a camera, is on the image and in the Deskbar.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index d7ceb47e..d83ea5f9 100644
+index cbee72f851..49f3c37ecf 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -143,6 +143,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -146,6 +146,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	BootManager@x86,x86_64
  	CharacterMap
  	Clipper
@@ -33,7 +33,7 @@ index d7ceb47e..d83ea5f9 100644
  	Debugger@libedit
  	DeskCalc
  	Devices
-@@ -163,6 +164,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -166,6 +167,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  DESKBAR_APPLICATIONS =
  	CharacterMap
  	Clipper
@@ -41,7 +41,7 @@ index d7ceb47e..d83ea5f9 100644
  	DeskCalc
  	Devices
  	DiskProbe
-@@ -347,6 +349,7 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
+@@ -350,6 +352,7 @@ SYSTEM_ADD_ONS_LOCALE_CATALOGS =
  
  SYSTEM_ADD_ONS_MEDIA =
  	hmulti_audio.media_addon
@@ -50,10 +50,10 @@ index d7ceb47e..d83ea5f9 100644
  ;
  
 diff --git a/src/add-ons/media/media-add-ons/Jamfile b/src/add-ons/media/media-add-ons/Jamfile
-index a4c0a229..5c12ba70 100644
+index 07e6679c03..5a01fc9897 100644
 --- a/src/add-ons/media/media-add-ons/Jamfile
 +++ b/src/add-ons/media/media-add-ons/Jamfile
-@@ -5,6 +5,7 @@ SubInclude HAIKU_TOP src add-ons media media-add-ons dvb ;
+@@ -6,6 +6,7 @@ SubInclude HAIKU_TOP src add-ons media media-add-ons dvb ;
  SubInclude HAIKU_TOP src add-ons media media-add-ons equalizer ;
  SubInclude HAIKU_TOP src add-ons media media-add-ons esound_sink ;
  SubInclude HAIKU_TOP src add-ons media media-add-ons firewire_dv ;
@@ -63,7 +63,7 @@ index a4c0a229..5c12ba70 100644
  SubInclude HAIKU_TOP src add-ons media media-add-ons opensound ;
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/Jamfile b/src/add-ons/media/media-add-ons/mac_camera/Jamfile
 new file mode 100644
-index 00000000..0a17b0d8
+index 0000000000..0a17b0d8e7
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/Jamfile
 @@ -0,0 +1,13 @@
@@ -82,7 +82,7 @@ index 00000000..0a17b0d8
 +}
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp
 new file mode 100644
-index 00000000..ab6aeb0a
+index 0000000000..ab6aeb0a7a
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.cpp
 @@ -0,0 +1,91 @@
@@ -179,7 +179,7 @@ index 00000000..ab6aeb0a
 +}
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h
 new file mode 100644
-index 00000000..bf390b8a
+index 0000000000..bf390b8a9f
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraAddOn.h
 @@ -0,0 +1,41 @@
@@ -226,7 +226,7 @@ index 00000000..bf390b8a
 +#endif	// MAC_CAMERA_ADD_ON_H
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
 new file mode 100644
-index 00000000..4a981a35
+index 0000000000..4a981a35c9
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.cpp
 @@ -0,0 +1,747 @@
@@ -979,7 +979,7 @@ index 00000000..4a981a35
 +}
 diff --git a/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h
 new file mode 100644
-index 00000000..34facc03
+index 0000000000..34facc0393
 --- /dev/null
 +++ b/src/add-ons/media/media-add-ons/mac_camera/MacCameraNode.h
 @@ -0,0 +1,108 @@

@@ -29,10 +29,10 @@ Upstream: https://github.com/RenkuOS/Source (branch fork-io-context-oom, PR pend
  1 file changed, 4 insertions(+)
 
 diff --git a/src/system/kernel/fs/vfs.cpp b/src/system/kernel/fs/vfs.cpp
-index 48b392d2..3d7f3106 100644
+index 891911c498..ad79b44580 100644
 --- a/src/system/kernel/fs/vfs.cpp
 +++ b/src/system/kernel/fs/vfs.cpp
-@@ -5096,6 +5096,8 @@ vfs_new_io_context(const io_context* parentContext, bool purgeCloseOnExec)
+@@ -5276,6 +5276,8 @@ vfs_new_io_context(const io_context* parentContext, bool purgeCloseOnExec)
  
  	if (vfs_resize_fd_table(context, tableSize) != B_OK) {
  		contextLocker.Unlock();

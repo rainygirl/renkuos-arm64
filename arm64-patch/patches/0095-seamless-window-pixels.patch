@@ -69,10 +69,10 @@ the parts covered in the guest. (Made on 0001-0094: renku_windows' comment
 names 0094's "appearance" next to it.)
 ---
 diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
-index 5f654cbd..1917fb78 100644
+index c9368f65ee..467cb22e47 100644
 --- a/headers/private/app/ServerProtocol.h
 +++ b/headers/private/app/ServerProtocol.h
-@@ -431,6 +431,18 @@ enum {
+@@ -432,6 +432,18 @@ enum {
  	AS_GET_WINDOW_SHAPE			= 'RSws',
  };
  
@@ -92,7 +92,7 @@ index 5f654cbd..1917fb78 100644
  enum {
  	kAllocator			= 0x1,
 diff --git a/headers/private/interface/WindowInfo.h b/headers/private/interface/WindowInfo.h
-index b9e07500..476ce8db 100644
+index b9e0750030..476ce8db53 100644
 --- a/headers/private/interface/WindowInfo.h
 +++ b/headers/private/interface/WindowInfo.h
 @@ -98,6 +98,25 @@ status_t get_window_preview(int32 windowToken, BBitmap* bitmap,
@@ -122,7 +122,7 @@ index b9e07500..476ce8db 100644
  
  
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index 548c3479..738e86c2 100644
+index 548c3479cf..738e86c292 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -16,7 +16,7 @@
@@ -367,7 +367,7 @@ index 548c3479..738e86c2 100644
  	app.Run();
  	// The listener, reader and watcher threads still use the application's
 diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
-index 91bd8788..e7ac6fe3 100644
+index 91bd878845..e7ac6fe383 100644
 --- a/src/kits/interface/InterfaceDefs.cpp
 +++ b/src/kits/interface/InterfaceDefs.cpp
 @@ -2013,6 +2013,64 @@ get_window_shape(int32 windowToken, BRect* _frame, BRegion* _decorator,
@@ -436,10 +436,10 @@ index 91bd8788..e7ac6fe3 100644
  	hidden or leave the current workspace, so that get_window_preview() can
  	still show it, until this application takes it back or quits. Windows
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index bb6ce967..8f33f6d4 100644
+index c3d6758df3..b7c93fe23b 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -2816,6 +2816,90 @@ Desktop::WindowAction(int32 windowToken, int32 action)
+@@ -2845,6 +2845,90 @@ Desktop::WindowAction(int32 windowToken, int32 action)
  }
  
  
@@ -531,10 +531,10 @@ index bb6ce967..8f33f6d4 100644
  Desktop::WriteWindowList(team_id team, BPrivate::LinkSender& sender)
  {
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 0ca9e064..5a0f19f4 100644
+index 5a8250feda..266bd85717 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -271,6 +271,9 @@ public:
+@@ -274,6 +274,9 @@ public:
  			void				MinimizeApplication(team_id team);
  			void				BringApplicationToFront(team_id team);
  			void				WindowAction(int32 windowToken, int32 action);
@@ -545,10 +545,10 @@ index 0ca9e064..5a0f19f4 100644
  			void				WriteWindowList(team_id team,
  									BPrivate::LinkSender& sender);
 diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
-index 2c70b22c..b4e2ce13 100644
+index 9efdd07033..ce4a6126ed 100644
 --- a/src/servers/app/ServerApp.cpp
 +++ b/src/servers/app/ServerApp.cpp
-@@ -3677,6 +3677,29 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -3703,6 +3703,29 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			break;
  		}
  
@@ -579,10 +579,10 @@ index 2c70b22c..b4e2ce13 100644
  		{
  			// RenkuOS: the program drags one of its windows by a title bar
 diff --git a/src/servers/app/ServerWindow.cpp b/src/servers/app/ServerWindow.cpp
-index df6c5f9c..3b221697 100644
+index 3f15632c6b..a615ec1b9c 100644
 --- a/src/servers/app/ServerWindow.cpp
 +++ b/src/servers/app/ServerWindow.cpp
-@@ -1067,6 +1067,12 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -1070,6 +1070,12 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			// at the fRedrawRequested member variable in _MessageLooper().
  			break;
  
@@ -596,7 +596,7 @@ index df6c5f9c..3b221697 100644
  			DTRACE(("ServerWindow %s: Message AS_SYNC\n", Title()));
  			// the synchronisation works by the fact that the client
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 3b62e9c1..3a0de75b 100644
+index 3b62e9c108..3a0de75b78 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -16,8 +16,10 @@
@@ -1028,7 +1028,7 @@ index 3b62e9c1..3a0de75b 100644
  	decorator->SetTopTab(PositionInStack());
  	bool moved = fCurrentStack->MoveToTopLayer(this);
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 6e476980..d0d3e3f4 100644
+index 6e47698055..d0d3e3f4a3 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -30,6 +30,9 @@
@@ -1110,7 +1110,7 @@ index 6e476980..d0d3e3f4 100644
  
  
 diff --git a/src/servers/app/decorator/DecorManager.cpp b/src/servers/app/decorator/DecorManager.cpp
-index 85ef2865..91437a61 100644
+index 85ef286560..91437a610e 100644
 --- a/src/servers/app/decorator/DecorManager.cpp
 +++ b/src/servers/app/decorator/DecorManager.cpp
 @@ -201,7 +201,7 @@ DecorManager::AllocateDecorator(Window* window)

@@ -31,28 +31,11 @@ Verified against RenkuOS/Source ba4356ca with patches 0001-0121 applied:
 booted 8 times at 8 vCPUs under hvf; 4 KiB reads by four readers at
 once from a virtio-blk disk 79 -> 144 MB/s with 0121.
 
-diff --git a/src/system/kernel/arch/arm/soc.h b/src/system/kernel/arch/arm/soc.h
-index fc3be7bc..3aafb0d6 100644
---- a/src/system/kernel/arch/arm/soc.h
-+++ b/src/system/kernel/arch/arm/soc.h
-@@ -38,6 +38,12 @@ public:
- 		return B_OK;
- 	}
- 
-+	// Sends the interrupt to the CPU given, where the controller can.
-+	// Returns the CPU it goes to.
-+	virtual int32 AssignToCpu(int32 irq, int32 cpu) {
-+		return 0;
-+	}
-+
- 	static InterruptController* Get() {
- 		return sInstance;
- 	}
 diff --git a/src/system/kernel/arch/arm64/Jamfile b/src/system/kernel/arch/arm64/Jamfile
-index a6d08220..9787a85a 100644
+index 2b23081d82..76e6f2eeae 100644
 --- a/src/system/kernel/arch/arm64/Jamfile
 +++ b/src/system/kernel/arch/arm64/Jamfile
-@@ -27,6 +27,7 @@ KernelMergeObject kernel_arch_arm64.o :
+@@ -28,6 +28,7 @@ KernelMergeObject kernel_arch_arm64.o :
  	arch_asm.S
  	arch_int_gicv2.cpp
  	arch_int_gicv3.cpp
@@ -61,7 +44,7 @@ index a6d08220..9787a85a 100644
  	acpi_irq_routing_table.cpp
  
 diff --git a/src/system/kernel/arch/arm64/arch_int.cpp b/src/system/kernel/arch/arm64/arch_int.cpp
-index 35b4bc61..55fb6237 100644
+index 35b4bc618a..55fb62373e 100644
 --- a/src/system/kernel/arch/arm64/arch_int.cpp
 +++ b/src/system/kernel/arch/arm64/arch_int.cpp
 @@ -25,6 +25,7 @@
@@ -97,7 +80,7 @@ index 35b4bc61..55fb6237 100644
  
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp b/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp
 new file mode 100644
-index 00000000..4c805d0e
+index 0000000000..4c805d0e93
 --- /dev/null
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv2m.cpp
 @@ -0,0 +1,277 @@
@@ -380,7 +363,7 @@ index 00000000..4c805d0e
 +}
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv2m.h b/src/system/kernel/arch/arm64/arch_int_gicv2m.h
 new file mode 100644
-index 00000000..861d52f5
+index 0000000000..861d52f59a
 --- /dev/null
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv2m.h
 @@ -0,0 +1,15 @@
@@ -400,7 +383,7 @@ index 00000000..861d52f5
 +
 +#endif	// ARCH_ARM64_GICV2M_H
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
-index 96100790..36daf4e7 100644
+index 9610079053..36daf4e75c 100644
 --- a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
 @@ -401,3 +401,16 @@ GICv3InterruptController::HandleInterrupt()
@@ -421,7 +404,7 @@ index 96100790..36daf4e7 100644
 +	return cpu;
 +}
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.h b/src/system/kernel/arch/arm64/arch_int_gicv3.h
-index 92c1b731..083399f6 100644
+index 92c1b7319b..083399f697 100644
 --- a/src/system/kernel/arch/arm64/arch_int_gicv3.h
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv3.h
 @@ -26,6 +26,7 @@ public:

@@ -20,10 +20,10 @@ no agent port shows up within 3 s, as under the launcher, which shares the
 clipboard through renku_clipboard (0065) instead.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 8b3154aa..9b5b42a1 100644
+index bfceed7cea..8e49b9f19e 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -92,6 +92,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -94,6 +94,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renku_drop
  	renku_mac
  	renku_windows
@@ -31,7 +31,7 @@ index 8b3154aa..9b5b42a1 100644
  	renku_grow_boot
  	renku_resize
  	renku_apps
-@@ -295,6 +296,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+@@ -298,6 +299,7 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
  	registrar
  	rotation_daemon
  	syslog_daemon
@@ -40,7 +40,7 @@ index 8b3154aa..9b5b42a1 100644
  
  SYSTEM_NETWORK_DEVICES =
 diff --git a/data/launch/user b/data/launch/user
-index db918a5b..bde68604 100644
+index db918a5bec..bde6860481 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -79,6 +79,16 @@ target desktop {
@@ -61,10 +61,10 @@ index db918a5b..bde68604 100644
  		launch /bin/sh ~/config/settings/boot/UserBootscript
  	}
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index cf06a400..5fdac35a 100644
+index 16798e56f3..62b39fb76d 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
-@@ -314,6 +314,7 @@ SubInclude HAIKU_TOP src bin query ;
+@@ -316,6 +316,7 @@ SubInclude HAIKU_TOP src bin query ;
  SubInclude HAIKU_TOP src bin rc ;
  SubInclude HAIKU_TOP src bin renku_clipboard ;
  SubInclude HAIKU_TOP src bin renku_windows ;
@@ -74,7 +74,7 @@ index cf06a400..5fdac35a 100644
  SubInclude HAIKU_TOP src bin sonyctl ;
 diff --git a/src/bin/vm_cliptool/Jamfile b/src/bin/vm_cliptool/Jamfile
 new file mode 100644
-index 00000000..7b4e1f08
+index 0000000000..7b4e1f08a1
 --- /dev/null
 +++ b/src/bin/vm_cliptool/Jamfile
 @@ -0,0 +1,11 @@
@@ -91,7 +91,7 @@ index 00000000..7b4e1f08
 +;
 diff --git a/src/bin/vm_cliptool/vm_cliptool.cpp b/src/bin/vm_cliptool/vm_cliptool.cpp
 new file mode 100644
-index 00000000..dbff753b
+index 0000000000..dbff753b6c
 --- /dev/null
 +++ b/src/bin/vm_cliptool/vm_cliptool.cpp
 @@ -0,0 +1,141 @@
@@ -237,7 +237,7 @@ index 00000000..dbff753b
 +	return 0;
 +}
 diff --git a/src/servers/Jamfile b/src/servers/Jamfile
-index cd2cc5d9..72ed3dba 100644
+index cd2cc5d987..72ed3dba6d 100644
 --- a/src/servers/Jamfile
 +++ b/src/servers/Jamfile
 @@ -21,3 +21,4 @@ SubInclude HAIKU_TOP src servers print_addon ;
@@ -247,7 +247,7 @@ index cd2cc5d9..72ed3dba 100644
 +SubInclude HAIKU_TOP src servers vm_agent ;
 diff --git a/src/servers/vm_agent/Clipboard.cpp b/src/servers/vm_agent/Clipboard.cpp
 new file mode 100644
-index 00000000..3eb0dcd8
+index 0000000000..3eb0dcd857
 --- /dev/null
 +++ b/src/servers/vm_agent/Clipboard.cpp
 @@ -0,0 +1,193 @@
@@ -446,7 +446,7 @@ index 00000000..3eb0dcd8
 +}	// namespace GuestClipboard
 diff --git a/src/servers/vm_agent/Clipboard.h b/src/servers/vm_agent/Clipboard.h
 new file mode 100644
-index 00000000..496ed99c
+index 0000000000..496ed99c6b
 --- /dev/null
 +++ b/src/servers/vm_agent/Clipboard.h
 @@ -0,0 +1,50 @@
@@ -502,7 +502,7 @@ index 00000000..496ed99c
 +#endif	// VM_AGENT_CLIPBOARD_H
 diff --git a/src/servers/vm_agent/Jamfile b/src/servers/vm_agent/Jamfile
 new file mode 100644
-index 00000000..5296ef00
+index 0000000000..5296ef0070
 --- /dev/null
 +++ b/src/servers/vm_agent/Jamfile
 @@ -0,0 +1,19 @@
@@ -527,7 +527,7 @@ index 00000000..5296ef00
 +;
 diff --git a/src/servers/vm_agent/SpiceAgent.cpp b/src/servers/vm_agent/SpiceAgent.cpp
 new file mode 100644
-index 00000000..edd07959
+index 0000000000..edd07959a4
 --- /dev/null
 +++ b/src/servers/vm_agent/SpiceAgent.cpp
 @@ -0,0 +1,1207 @@
@@ -1740,7 +1740,7 @@ index 00000000..edd07959
 +}
 diff --git a/src/servers/vm_agent/SpiceAgent.h b/src/servers/vm_agent/SpiceAgent.h
 new file mode 100644
-index 00000000..351cdf18
+index 0000000000..351cdf18df
 --- /dev/null
 +++ b/src/servers/vm_agent/SpiceAgent.h
 @@ -0,0 +1,104 @@
@@ -1850,7 +1850,7 @@ index 00000000..351cdf18
 +#endif	// SPICE_AGENT_H
 diff --git a/src/servers/vm_agent/SpiceProtocol.h b/src/servers/vm_agent/SpiceProtocol.h
 new file mode 100644
-index 00000000..ce3be848
+index 0000000000..ce3be84807
 --- /dev/null
 +++ b/src/servers/vm_agent/SpiceProtocol.h
 @@ -0,0 +1,135 @@
@@ -1991,7 +1991,7 @@ index 00000000..ce3be848
 +#endif	// SPICE_PROTOCOL_H
 diff --git a/src/servers/vm_agent/VMAgent.cpp b/src/servers/vm_agent/VMAgent.cpp
 new file mode 100644
-index 00000000..5d6048f1
+index 0000000000..5d6048f1b7
 --- /dev/null
 +++ b/src/servers/vm_agent/VMAgent.cpp
 @@ -0,0 +1,180 @@
@@ -2177,7 +2177,7 @@ index 00000000..5d6048f1
 +}
 diff --git a/src/servers/vm_agent/VMwareAgent.cpp b/src/servers/vm_agent/VMwareAgent.cpp
 new file mode 100644
-index 00000000..2ac1bbad
+index 0000000000..2ac1bbad66
 --- /dev/null
 +++ b/src/servers/vm_agent/VMwareAgent.cpp
 @@ -0,0 +1,257 @@
@@ -2440,7 +2440,7 @@ index 00000000..2ac1bbad
 +}
 diff --git a/src/servers/vm_agent/VMwareAgent.h b/src/servers/vm_agent/VMwareAgent.h
 new file mode 100644
-index 00000000..17bab8aa
+index 0000000000..17bab8aa59
 --- /dev/null
 +++ b/src/servers/vm_agent/VMwareAgent.h
 @@ -0,0 +1,41 @@
@@ -2487,7 +2487,7 @@ index 00000000..17bab8aa
 +#endif	// VMWARE_AGENT_H
 diff --git a/src/servers/vm_agent/WebDAV.cpp b/src/servers/vm_agent/WebDAV.cpp
 new file mode 100644
-index 00000000..b2dcbb20
+index 0000000000..b2dcbb2064
 --- /dev/null
 +++ b/src/servers/vm_agent/WebDAV.cpp
 @@ -0,0 +1,627 @@
@@ -3120,7 +3120,7 @@ index 00000000..b2dcbb20
 +}
 diff --git a/src/servers/vm_agent/WebDAV.h b/src/servers/vm_agent/WebDAV.h
 new file mode 100644
-index 00000000..c15efc39
+index 0000000000..c15efc39de
 --- /dev/null
 +++ b/src/servers/vm_agent/WebDAV.h
 @@ -0,0 +1,82 @@
@@ -3208,7 +3208,7 @@ index 00000000..c15efc39
 +#endif	// VM_AGENT_WEBDAV_H
 diff --git a/src/servers/vm_agent/vm_agent.rdef b/src/servers/vm_agent/vm_agent.rdef
 new file mode 100644
-index 00000000..b7b7afd9
+index 0000000000..b7b7afd98c
 --- /dev/null
 +++ b/src/servers/vm_agent/vm_agent.rdef
 @@ -0,0 +1,15 @@

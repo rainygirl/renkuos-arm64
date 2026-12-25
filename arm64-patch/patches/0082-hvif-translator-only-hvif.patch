@@ -12,7 +12,7 @@ drew it as a 64x64 icon: any BTranslationUtils::GetBitmap() of a small PNG
 takes only data that starts with HVIF's magic.
 ---
 diff --git a/src/add-ons/translators/hvif/HVIFTranslator.cpp b/src/add-ons/translators/hvif/HVIFTranslator.cpp
-index 78f52a45..ac23d283 100644
+index 78f52a4587..ac23d28362 100644
 --- a/src/add-ons/translators/hvif/HVIFTranslator.cpp
 +++ b/src/add-ons/translators/hvif/HVIFTranslator.cpp
 @@ -110,8 +110,12 @@ HVIFTranslator::DerivedIdentify(BPositionIO *inSource,

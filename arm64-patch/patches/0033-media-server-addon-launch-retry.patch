@@ -23,7 +23,7 @@ giving it more than one chance to clear a few hundred milliseconds of
 boot jitter is strictly safer than exiting on the first failure.
 
 diff --git a/src/servers/media/media_server.cpp b/src/servers/media/media_server.cpp
-index 561eeec6..6377f469 100644
+index 561eeec68a..6377f46940 100644
 --- a/src/servers/media/media_server.cpp
 +++ b/src/servers/media/media_server.cpp
 @@ -190,30 +190,42 @@ ServerApp::ArgvReceived(int32 argc, char **argv)

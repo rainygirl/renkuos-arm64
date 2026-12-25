@@ -20,7 +20,7 @@ understood, it is left to the user.)
 
 ---
 diff --git a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
-index b19a37a8..a66599b3 100644
+index b19a37a876..a66599b31b 100644
 --- a/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
 +++ b/src/add-ons/kernel/drivers/disk/usb/usb_disk/usb_disk.cpp
 @@ -1382,6 +1382,73 @@ usb_disk_synchronize(device_lun *lun, bool force)

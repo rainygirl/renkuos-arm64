@@ -18,10 +18,10 @@ QEMU proposes nothing new with no window (-display none), and in macOS full
 screen the launcher's qemu-notch dylib proposes the panel's own pixels, the
 size the guest already boots at, so neither case changes.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 305b0e18..d8e3cb0c 100644
+index 5a6c489ede..9e0243d048 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -89,6 +89,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -91,6 +91,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	release
  	renice
  	renku_grow_boot
@@ -30,7 +30,7 @@ index 305b0e18..d8e3cb0c 100644
  	resattr
  	resizefs
 diff --git a/data/launch/user b/data/launch/user
-index 8a0c4b39..e7705150 100644
+index 8a0c4b39c4..e7705150c9 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -17,6 +17,13 @@ target desktop {
@@ -48,7 +48,7 @@ index 8a0c4b39..e7705150 100644
  		launch /system/apps/LaunchBox
  		if setting ~/config/settings/LaunchBox/main_settings autostart
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 89ff153e..e7c83990 100644
+index 8cf49ec8da..8b3d87706d 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -19,6 +19,7 @@ AddResources fortune : fortune.rdef ;
@@ -59,7 +59,7 @@ index 89ff153e..e7c83990 100644
  AddResources notify : notify.rdef ;
  AddResources setmime : setmime.rdef ;
  AddResources urlwrapper : urlwrapper.rdef ;
-@@ -174,6 +175,14 @@ StdBinCommands
+@@ -175,6 +176,14 @@ StdBinCommands
  	mountvolume.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  
@@ -76,7 +76,7 @@ index 89ff153e..e7c83990 100644
  	diff_zip.cpp
 diff --git a/src/bin/renku_resize.cpp b/src/bin/renku_resize.cpp
 new file mode 100644
-index 00000000..5d277253
+index 0000000000..5d27725391
 --- /dev/null
 +++ b/src/bin/renku_resize.cpp
 @@ -0,0 +1,226 @@
@@ -308,7 +308,7 @@ index 00000000..5d277253
 +}
 diff --git a/src/bin/renku_resize.rdef b/src/bin/renku_resize.rdef
 new file mode 100644
-index 00000000..6f577399
+index 0000000000..6f57739955
 --- /dev/null
 +++ b/src/bin/renku_resize.rdef
 @@ -0,0 +1 @@

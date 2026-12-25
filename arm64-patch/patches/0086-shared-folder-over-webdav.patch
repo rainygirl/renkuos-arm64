@@ -30,7 +30,7 @@ body, List() a depth, and Entry a modified time.
 
 ---
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
-index 594d7fe5..1fc96914 100755
+index 594d7fe5b3..1fc96914c6 100755
 --- a/data/system/boot/renku-mac-folder
 +++ b/data/system/boot/renku-mac-folder
 @@ -6,15 +6,23 @@
@@ -61,7 +61,7 @@ index 594d7fe5..1fc96914 100755
  rmdir "$mountPoint" 2>/dev/null
  exit 0
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-index f5582c67..dca32a32 100644
+index f5582c6785..dca32a3213 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -8,7 +8,9 @@
@@ -114,7 +114,7 @@ index f5582c67..dca32a32 100644
  	if (fields.size() > 1 && !fields[1].empty())
  		sFolderName = unescape(fields[1]);
 diff --git a/src/servers/vm_agent/Jamfile b/src/servers/vm_agent/Jamfile
-index 5296ef00..ce0dc64b 100644
+index 5296ef0070..ce0dc64be0 100644
 --- a/src/servers/vm_agent/Jamfile
 +++ b/src/servers/vm_agent/Jamfile
 @@ -4,11 +4,12 @@ UsePrivateHeaders app drivers shared tracker ;
@@ -133,7 +133,7 @@ index 5296ef00..ce0dc64b 100644
  
 diff --git a/src/servers/vm_agent/SharedFolder.cpp b/src/servers/vm_agent/SharedFolder.cpp
 new file mode 100644
-index 00000000..26343dbc
+index 0000000000..26343dbc45
 --- /dev/null
 +++ b/src/servers/vm_agent/SharedFolder.cpp
 @@ -0,0 +1,924 @@
@@ -1063,7 +1063,7 @@ index 00000000..26343dbc
 +}
 diff --git a/src/servers/vm_agent/SharedFolder.h b/src/servers/vm_agent/SharedFolder.h
 new file mode 100644
-index 00000000..fdddde56
+index 0000000000..fdddde5696
 --- /dev/null
 +++ b/src/servers/vm_agent/SharedFolder.h
 @@ -0,0 +1,84 @@
@@ -1152,7 +1152,7 @@ index 00000000..fdddde56
 +
 +#endif	// VM_AGENT_SHARED_FOLDER_H
 diff --git a/src/servers/vm_agent/SpiceAgent.h b/src/servers/vm_agent/SpiceAgent.h
-index 351cdf18..686df8b0 100644
+index 351cdf18df..686df8b0dc 100644
 --- a/src/servers/vm_agent/SpiceAgent.h
 +++ b/src/servers/vm_agent/SpiceAgent.h
 @@ -29,6 +29,11 @@ public:
@@ -1168,7 +1168,7 @@ index 351cdf18..686df8b0 100644
  	struct Transfer;
  
 diff --git a/src/servers/vm_agent/VMAgent.cpp b/src/servers/vm_agent/VMAgent.cpp
-index 5d6048f1..71424cec 100644
+index 5d6048f1b7..71424cec1c 100644
 --- a/src/servers/vm_agent/VMAgent.cpp
 +++ b/src/servers/vm_agent/VMAgent.cpp
 @@ -29,6 +29,7 @@
@@ -1253,7 +1253,7 @@ index 5d6048f1..71424cec 100644
  VMAgent::MessageReceived(BMessage* message)
  {
 diff --git a/src/servers/vm_agent/WebDAV.cpp b/src/servers/vm_agent/WebDAV.cpp
-index b2dcbb20..fb7225a6 100644
+index b2dcbb2064..fb7225a636 100644
 --- a/src/servers/vm_agent/WebDAV.cpp
 +++ b/src/servers/vm_agent/WebDAV.cpp
 @@ -310,7 +310,8 @@ WebDAVChannel::_ReadLine(Client* client, BString& line)
@@ -1379,7 +1379,7 @@ index b2dcbb20..fb7225a6 100644
  	return B_OK;
  }
 diff --git a/src/servers/vm_agent/WebDAV.h b/src/servers/vm_agent/WebDAV.h
-index c15efc39..f5294ac4 100644
+index c15efc39de..f5294ac436 100644
 --- a/src/servers/vm_agent/WebDAV.h
 +++ b/src/servers/vm_agent/WebDAV.h
 @@ -28,6 +28,7 @@ public:

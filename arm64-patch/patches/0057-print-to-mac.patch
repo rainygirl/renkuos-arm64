@@ -57,10 +57,10 @@ has is removed; printers made by hand are left alone; without a launcher
 that offers the list nothing changes.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index deacd5cf..1bf0db18 100644
+index 9c29786784..7b606b89c4 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -224,6 +224,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
+@@ -227,6 +227,7 @@ SYSTEM_PREFERENCES = [ FFilterByBuildFeatures
  	Locale
  	Network
  	Notifications
@@ -68,7 +68,7 @@ index deacd5cf..1bf0db18 100644
  	Screen
  	Shortcuts
  	Time
-@@ -285,6 +286,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
+@@ -288,6 +289,8 @@ SYSTEM_SERVERS = [ FFilterByBuildFeatures
  	notification_server
  	package_daemon
  	power_daemon
@@ -77,7 +77,7 @@ index deacd5cf..1bf0db18 100644
  	registrar
  	rotation_daemon
  	syslog_daemon
-@@ -341,9 +344,15 @@ SYSTEM_ADD_ONS_MEDIA =
+@@ -344,9 +347,15 @@ SYSTEM_ADD_ONS_MEDIA =
  
  SYSTEM_ADD_ONS_MEDIA_PLUGINS =  ;
  
@@ -96,10 +96,10 @@ index deacd5cf..1bf0db18 100644
  SYSTEM_ADD_ONS_SCREENSAVERS = ;
  
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index fb14c27f..fa628c48 100644
+index 72c65f9a11..30fcdbc5e3 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -325,7 +325,10 @@ AddSymlinkToPackage bin : trash : untrash ;
+@@ -330,7 +330,10 @@ AddSymlinkToPackage bin : trash : untrash ;
  AddSymlinkToPackage bin : less : more ;
  
  # scripts and data files
@@ -112,7 +112,7 @@ index fb14c27f..fa628c48 100644
  AddFilesToPackage boot : $(bootScripts) ;
  
 diff --git a/data/launch/user b/data/launch/user
-index b309bb4b..78c9b9a4 100644
+index b309bb4be8..78c9b9a4c1 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -88,6 +88,13 @@ target desktop {
@@ -131,7 +131,7 @@ index b309bb4b..78c9b9a4 100644
  		# virtual disk: give its boot volume the rest (renku_grow_boot does
 diff --git a/data/system/boot/renku-mac-printers b/data/system/boot/renku-mac-printers
 new file mode 100644
-index 00000000..1fa261d8
+index 0000000000..1fa261d82a
 --- /dev/null
 +++ b/data/system/boot/renku-mac-printers
 @@ -0,0 +1,66 @@
@@ -202,7 +202,7 @@ index 00000000..1fa261d8
 +	&& hey -s print_server set ActivePrinter to "\"${default:-$first}\"" >/dev/null 2>&1
 +exit 0
 diff --git a/src/add-ons/print/drivers/Jamfile b/src/add-ons/print/drivers/Jamfile
-index 5b6a0d46..ac094e94 100644
+index 5b6a0d465b..ac094e9401 100644
 --- a/src/add-ons/print/drivers/Jamfile
 +++ b/src/add-ons/print/drivers/Jamfile
 @@ -5,5 +5,6 @@ SubInclude HAIKU_TOP src add-ons print drivers gutenprint ;
@@ -214,7 +214,7 @@ index 5b6a0d46..ac094e94 100644
  SubInclude HAIKU_TOP src add-ons print drivers preview ;
 diff --git a/src/add-ons/print/drivers/pdf/Jamfile b/src/add-ons/print/drivers/pdf/Jamfile
 new file mode 100644
-index 00000000..4ffadbc5
+index 0000000000..4ffadbc5db
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/Jamfile
 @@ -0,0 +1,18 @@
@@ -238,7 +238,7 @@ index 00000000..4ffadbc5
 +;
 diff --git a/src/add-ons/print/drivers/pdf/PDF.cpp b/src/add-ons/print/drivers/pdf/PDF.cpp
 new file mode 100644
-index 00000000..be06fc09
+index 0000000000..be06fc09b2
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDF.cpp
 @@ -0,0 +1,1746 @@
@@ -1990,7 +1990,7 @@ index 00000000..be06fc09
 +}
 diff --git a/src/add-ons/print/drivers/pdf/PDF.h b/src/add-ons/print/drivers/pdf/PDF.h
 new file mode 100644
-index 00000000..11daa37b
+index 0000000000..11daa37b9b
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDF.h
 @@ -0,0 +1,82 @@
@@ -2078,7 +2078,7 @@ index 00000000..11daa37b
 +#endif // PDF_DRIVER_H
 diff --git a/src/add-ons/print/drivers/pdf/PDF.rdef b/src/add-ons/print/drivers/pdf/PDF.rdef
 new file mode 100644
-index 00000000..2ada00cf
+index 0000000000..2ada00cffb
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDF.rdef
 @@ -0,0 +1,15 @@
@@ -2099,7 +2099,7 @@ index 00000000..2ada00cf
 +};
 diff --git a/src/add-ons/print/drivers/pdf/PDFCap.cpp b/src/add-ons/print/drivers/pdf/PDFCap.cpp
 new file mode 100644
-index 00000000..5b01410a
+index 0000000000..5b01410a99
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDFCap.cpp
 @@ -0,0 +1,108 @@
@@ -2213,7 +2213,7 @@ index 00000000..5b01410a
 +}
 diff --git a/src/add-ons/print/drivers/pdf/PDFCap.h b/src/add-ons/print/drivers/pdf/PDFCap.h
 new file mode 100644
-index 00000000..7e04ffee
+index 0000000000..7e04ffee96
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDFCap.h
 @@ -0,0 +1,20 @@
@@ -2239,7 +2239,7 @@ index 00000000..7e04ffee
 +#endif // PDF_CAP_H
 diff --git a/src/add-ons/print/drivers/pdf/PDFEntry.cpp b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
 new file mode 100644
-index 00000000..027800df
+index 0000000000..027800df5d
 --- /dev/null
 +++ b/src/add-ons/print/drivers/pdf/PDFEntry.cpp
 @@ -0,0 +1,330 @@
@@ -2574,7 +2574,7 @@ index 00000000..027800df
 +}
 +
 diff --git a/src/servers/app/ServerFont.cpp b/src/servers/app/ServerFont.cpp
-index 70542b99..8933d324 100644
+index 70542b991d..8933d324ef 100644
 --- a/src/servers/app/ServerFont.cpp
 +++ b/src/servers/app/ServerFont.cpp
 @@ -52,10 +52,20 @@ VectorToPoint(const FT_Vector *vector)

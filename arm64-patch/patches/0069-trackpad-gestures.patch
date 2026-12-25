@@ -20,7 +20,7 @@ already sends a trackpad's scrolling to, takes three more lines:
 
 Only the host (10.0.2.2) is listened to, as before.
 diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
-index 60bf43aa..c11b22fc 100644
+index 60bf43aa24..c11b22fcc3 100644
 --- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 +++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 @@ -10,6 +10,13 @@

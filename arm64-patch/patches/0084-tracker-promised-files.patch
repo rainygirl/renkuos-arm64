@@ -14,7 +14,7 @@ is not. vm_agent (0085) uses it for files copied on the host.
 ---
 diff --git a/headers/private/tracker/PromisedFiles.h b/headers/private/tracker/PromisedFiles.h
 new file mode 100644
-index 00000000..b1af2c0e
+index 0000000000..b1af2c0e21
 --- /dev/null
 +++ b/headers/private/tracker/PromisedFiles.h
 @@ -0,0 +1,40 @@
@@ -59,7 +59,7 @@ index 00000000..b1af2c0e
 +
 +#endif	// _PROMISED_FILES_H
 diff --git a/src/kits/tracker/FSClipboard.cpp b/src/kits/tracker/FSClipboard.cpp
-index 3a51123a..e465d551 100644
+index 3a51123ad5..e465d55106 100644
 --- a/src/kits/tracker/FSClipboard.cpp
 +++ b/src/kits/tracker/FSClipboard.cpp
 @@ -41,6 +41,8 @@ All rights reserved.
@@ -147,7 +147,7 @@ index 3a51123a..e465d551 100644
  	BMessenger tracker(kTrackerSignature);
  
 diff --git a/src/kits/tracker/FSClipboard.h b/src/kits/tracker/FSClipboard.h
-index de66ceff..e96669f9 100644
+index de66ceff67..e96669f94e 100644
 --- a/src/kits/tracker/FSClipboard.h
 +++ b/src/kits/tracker/FSClipboard.h
 @@ -83,6 +83,7 @@ using namespace BPrivate;
@@ -159,7 +159,7 @@ index de66ceff..e96669f9 100644
  void FSClipboardStartWatch(BMessenger target);
  void FSClipboardStopWatch(BMessenger target);
 diff --git a/src/kits/tracker/Shortcuts.cpp b/src/kits/tracker/Shortcuts.cpp
-index 7adf4823..48664055 100644
+index 7adf48237b..4866405572 100644
 --- a/src/kits/tracker/Shortcuts.cpp
 +++ b/src/kits/tracker/Shortcuts.cpp
 @@ -1305,7 +1305,10 @@ TShortcuts::UpdatePasteItem(BMenuItem* item)

@@ -16,7 +16,7 @@ attempt's 3 s.
 
 ---
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-index 1be41048..f5582c67 100644
+index 1be41048f7..f5582c6785 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -555,6 +555,27 @@ static pthread_mutex_t sEventLock = PTHREAD_MUTEX_INITIALIZER;

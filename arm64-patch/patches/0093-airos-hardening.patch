@@ -47,7 +47,7 @@ Copyright 2026 air/OS:
   Its unit test and air/OS CI hook are not taken.
 ---
 diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
-index 17d756d7..a203d5bd 100644
+index 0b690f621c..e37544d58a 100644
 --- a/build/jam/ArchitectureRules
 +++ b/build/jam/ArchitectureRules
 @@ -169,6 +169,23 @@ rule ArchitectureSetup architecture
@@ -86,7 +86,7 @@ index 17d756d7..a203d5bd 100644
  
  	# Common boot-related flags which apply to all loaders.
 diff --git a/build/jam/KernelRules b/build/jam/KernelRules
-index b3c03ba3..a8cef6b0 100644
+index b3c03ba333..a8cef6b01f 100644
 --- a/build/jam/KernelRules
 +++ b/build/jam/KernelRules
 @@ -48,6 +48,11 @@ rule KernelLd
@@ -103,7 +103,7 @@ index b3c03ba3..a8cef6b0 100644
  		Depends $(1) : $(3) ;
 diff --git a/headers/posix/fortify/fortify.h b/headers/posix/fortify/fortify.h
 new file mode 100644
-index 00000000..c2f07513
+index 0000000000..c2f075137d
 --- /dev/null
 +++ b/headers/posix/fortify/fortify.h
 @@ -0,0 +1,62 @@
@@ -171,7 +171,7 @@ index 00000000..c2f07513
 +#endif	/* _FORTIFY_FORTIFY_H_ */
 diff --git a/headers/posix/fortify/stdio.h b/headers/posix/fortify/stdio.h
 new file mode 100644
-index 00000000..d19cecae
+index 0000000000..d19cecae73
 --- /dev/null
 +++ b/headers/posix/fortify/stdio.h
 @@ -0,0 +1,77 @@
@@ -254,7 +254,7 @@ index 00000000..d19cecae
 +#endif	/* _FORTIFY_STDIO_H_ */
 diff --git a/headers/posix/fortify/stdlib.h b/headers/posix/fortify/stdlib.h
 new file mode 100644
-index 00000000..a0ae58e3
+index 0000000000..a0ae58e30e
 --- /dev/null
 +++ b/headers/posix/fortify/stdlib.h
 @@ -0,0 +1,34 @@
@@ -294,7 +294,7 @@ index 00000000..a0ae58e3
 +#endif	/* _FORTIFY_STDLIB_H_ */
 diff --git a/headers/posix/fortify/string.h b/headers/posix/fortify/string.h
 new file mode 100644
-index 00000000..de764c95
+index 0000000000..de764c9521
 --- /dev/null
 +++ b/headers/posix/fortify/string.h
 @@ -0,0 +1,95 @@
@@ -395,7 +395,7 @@ index 00000000..de764c95
 +#endif	/* _FORTIFY_STRING_H_ */
 diff --git a/headers/posix/fortify/unistd.h b/headers/posix/fortify/unistd.h
 new file mode 100644
-index 00000000..f8d468f0
+index 0000000000..f8d468f026
 --- /dev/null
 +++ b/headers/posix/fortify/unistd.h
 @@ -0,0 +1,73 @@
@@ -473,7 +473,7 @@ index 00000000..f8d468f0
 +
 +#endif	/* _FORTIFY_UNISTD_H_ */
 diff --git a/headers/posix/stdio.h b/headers/posix/stdio.h
-index e1210586..ff33e5e7 100644
+index e1210586ea..ff33e5e70a 100644
 --- a/headers/posix/stdio.h
 +++ b/headers/posix/stdio.h
 @@ -200,6 +200,8 @@ extern char 	*tmpnam_r(char *nameBuffer);
@@ -486,7 +486,7 @@ index e1210586..ff33e5e7 100644
  }
  #endif
 diff --git a/headers/posix/stdlib.h b/headers/posix/stdlib.h
-index 94357d6b..2a6709ef 100644
+index 94357d6bcf..2a6709ef36 100644
 --- a/headers/posix/stdlib.h
 +++ b/headers/posix/stdlib.h
 @@ -173,6 +173,8 @@ extern int		unlockpt(int masterFD);
@@ -499,7 +499,7 @@ index 94357d6b..2a6709ef 100644
  } /* extern "C" */
  #endif
 diff --git a/headers/posix/string.h b/headers/posix/string.h
-index f2b23338..491d97a0 100644
+index f2b23338c5..491d97a078 100644
 --- a/headers/posix/string.h
 +++ b/headers/posix/string.h
 @@ -84,6 +84,8 @@ extern size_t	strxfrm_l(char *string1, const char *string2, size_t length, local
@@ -512,7 +512,7 @@ index f2b23338..491d97a0 100644
  #ifdef __cplusplus
  }
 diff --git a/headers/posix/unistd.h b/headers/posix/unistd.h
-index 5a2ef1a9..7062085b 100644
+index 5a2ef1a905..7062085bd2 100644
 --- a/headers/posix/unistd.h
 +++ b/headers/posix/unistd.h
 @@ -508,6 +508,8 @@ int				getentropy(void *buf, size_t buflen);
@@ -525,7 +525,7 @@ index 5a2ef1a9..7062085b 100644
  }
  #endif
 diff --git a/headers/private/runtime_loader/runtime_loader.h b/headers/private/runtime_loader/runtime_loader.h
-index 68b9ed39..916bdc4d 100644
+index 68b9ed392b..916bdc4d2c 100644
 --- a/headers/private/runtime_loader/runtime_loader.h
 +++ b/headers/private/runtime_loader/runtime_loader.h
 @@ -170,6 +170,11 @@ typedef struct image_t {
@@ -541,7 +541,7 @@ index 68b9ed39..916bdc4d 100644
  	uint32				num_regions;
  	elf_region_t		regions[1];
 diff --git a/src/servers/keystore/Jamfile b/src/servers/keystore/Jamfile
-index 4c026a89..2f78c19f 100644
+index 4c026a89c7..2f78c19ff5 100644
 --- a/src/servers/keystore/Jamfile
 +++ b/src/servers/keystore/Jamfile
 @@ -2,6 +2,7 @@ SubDir HAIKU_TOP src servers keystore ;
@@ -554,7 +554,7 @@ index 4c026a89..2f78c19f 100644
  	AppAccessRequestWindow.cpp
 diff --git a/src/servers/keystore/KeyStoreDatabase.h b/src/servers/keystore/KeyStoreDatabase.h
 new file mode 100644
-index 00000000..cef650f7
+index 0000000000..cef650f799
 --- /dev/null
 +++ b/src/servers/keystore/KeyStoreDatabase.h
 @@ -0,0 +1,89 @@
@@ -648,7 +648,7 @@ index 00000000..cef650f7
 +
 +#endif // _KEY_STORE_DATABASE_H
 diff --git a/src/servers/keystore/KeyStoreServer.cpp b/src/servers/keystore/KeyStoreServer.cpp
-index 31b32883..23f12db2 100644
+index 31b3288329..23f12db229 100644
 --- a/src/servers/keystore/KeyStoreServer.cpp
 +++ b/src/servers/keystore/KeyStoreServer.cpp
 @@ -9,10 +9,10 @@
@@ -730,7 +730,7 @@ index 31b32883..23f12db2 100644
  	delete app;
  	return 0;
 diff --git a/src/servers/keystore/KeyStoreServer.h b/src/servers/keystore/KeyStoreServer.h
-index 2820051a..6e934544 100644
+index 2820051a6c..6e934544ee 100644
 --- a/src/servers/keystore/KeyStoreServer.h
 +++ b/src/servers/keystore/KeyStoreServer.h
 @@ -7,7 +7,7 @@
@@ -761,7 +761,7 @@ index 2820051a..6e934544 100644
  
  
 diff --git a/src/system/boot/loader/elf.cpp b/src/system/boot/loader/elf.cpp
-index eba4ebec..346aa684 100644
+index eba4ebec0d..346aa68438 100644
 --- a/src/system/boot/loader/elf.cpp
 +++ b/src/system/boot/loader/elf.cpp
 @@ -258,6 +258,8 @@ ELFLoader<Class>::Load(int fd, preloaded_image* _image)
@@ -774,7 +774,7 @@ index eba4ebec..346aa684 100644
  			case PT_RISCV_ATTRIBUTES:
  				// known but unused type
 diff --git a/src/system/glue/arch/arm/crti.S b/src/system/glue/arch/arm/crti.S
-index af9f5aac..8d17013e 100644
+index af9f5aac19..8d17013e64 100644
 --- a/src/system/glue/arch/arm/crti.S
 +++ b/src/system/glue/arch/arm/crti.S
 @@ -31,3 +31,6 @@ FUNCTION(_init):
@@ -785,7 +785,7 @@ index af9f5aac..8d17013e 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/arm/crtn.S b/src/system/glue/arch/arm/crtn.S
-index 68556edc..b45bcd1c 100644
+index 68556edccc..b45bcd1c9a 100644
 --- a/src/system/glue/arch/arm/crtn.S
 +++ b/src/system/glue/arch/arm/crtn.S
 @@ -21,3 +21,6 @@
@@ -796,7 +796,7 @@ index 68556edc..b45bcd1c 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/arm64/crti.S b/src/system/glue/arch/arm64/crti.S
-index b95f2d71..0bbf7e20 100644
+index b95f2d7131..0bbf7e20f0 100644
 --- a/src/system/glue/arch/arm64/crti.S
 +++ b/src/system/glue/arch/arm64/crti.S
 @@ -30,3 +30,6 @@ FUNCTION(_init):
@@ -807,7 +807,7 @@ index b95f2d71..0bbf7e20 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/arm64/crtn.S b/src/system/glue/arch/arm64/crtn.S
-index eb2822a2..4d91ea29 100644
+index eb2822a280..4d91ea29f6 100644
 --- a/src/system/glue/arch/arm64/crtn.S
 +++ b/src/system/glue/arch/arm64/crtn.S
 @@ -12,3 +12,6 @@
@@ -818,7 +818,7 @@ index eb2822a2..4d91ea29 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/m68k/crti.S b/src/system/glue/arch/m68k/crti.S
-index f415ef49..73c9ea90 100644
+index f415ef49f6..73c9ea904b 100644
 --- a/src/system/glue/arch/m68k/crti.S
 +++ b/src/system/glue/arch/m68k/crti.S
 @@ -26,3 +26,6 @@ FUNCTION(_init):
@@ -829,7 +829,7 @@ index f415ef49..73c9ea90 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/m68k/crtn.S b/src/system/glue/arch/m68k/crtn.S
-index 0a5519b7..d8d8c275 100644
+index 0a5519b7df..d8d8c2756f 100644
 --- a/src/system/glue/arch/m68k/crtn.S
 +++ b/src/system/glue/arch/m68k/crtn.S
 @@ -15,3 +15,6 @@
@@ -840,7 +840,7 @@ index 0a5519b7..d8d8c275 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/ppc/crti.S b/src/system/glue/arch/ppc/crti.S
-index f415ef49..73c9ea90 100644
+index f415ef49f6..73c9ea904b 100644
 --- a/src/system/glue/arch/ppc/crti.S
 +++ b/src/system/glue/arch/ppc/crti.S
 @@ -26,3 +26,6 @@ FUNCTION(_init):
@@ -851,7 +851,7 @@ index f415ef49..73c9ea90 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/ppc/crtn.S b/src/system/glue/arch/ppc/crtn.S
-index 91aae447..c29d45a3 100644
+index 91aae4473a..c29d45a368 100644
 --- a/src/system/glue/arch/ppc/crtn.S
 +++ b/src/system/glue/arch/ppc/crtn.S
 @@ -15,3 +15,6 @@
@@ -862,7 +862,7 @@ index 91aae447..c29d45a3 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/riscv64/crti.S b/src/system/glue/arch/riscv64/crti.S
-index a810498c..894d91c0 100644
+index a810498c0f..894d91c006 100644
 --- a/src/system/glue/arch/riscv64/crti.S
 +++ b/src/system/glue/arch/riscv64/crti.S
 @@ -30,3 +30,6 @@ FUNCTION(_fini):
@@ -873,7 +873,7 @@ index a810498c..894d91c0 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/riscv64/crtn.S b/src/system/glue/arch/riscv64/crtn.S
-index 572f60e1..e8ff7852 100644
+index 572f60e156..e8ff78524d 100644
 --- a/src/system/glue/arch/riscv64/crtn.S
 +++ b/src/system/glue/arch/riscv64/crtn.S
 @@ -18,3 +18,6 @@
@@ -884,7 +884,7 @@ index 572f60e1..e8ff7852 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/sparc/crti.S b/src/system/glue/arch/sparc/crti.S
-index 5b907ede..18a4fb6f 100644
+index 5b907ede34..18a4fb6f1c 100644
 --- a/src/system/glue/arch/sparc/crti.S
 +++ b/src/system/glue/arch/sparc/crti.S
 @@ -27,3 +27,6 @@
@@ -895,7 +895,7 @@ index 5b907ede..18a4fb6f 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/sparc/crtn.S b/src/system/glue/arch/sparc/crtn.S
-index cb8bef1c..7ae8aa29 100644
+index cb8bef1c96..7ae8aa29c2 100644
 --- a/src/system/glue/arch/sparc/crtn.S
 +++ b/src/system/glue/arch/sparc/crtn.S
 @@ -13,3 +13,6 @@
@@ -906,7 +906,7 @@ index cb8bef1c..7ae8aa29 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/x86/crti.S b/src/system/glue/arch/x86/crti.S
-index 40632622..77575d32 100644
+index 406326221f..77575d3294 100644
 --- a/src/system/glue/arch/x86/crti.S
 +++ b/src/system/glue/arch/x86/crti.S
 @@ -34,3 +34,6 @@ FUNCTION(_fini):
@@ -917,7 +917,7 @@ index 40632622..77575d32 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/x86/crtn.S b/src/system/glue/arch/x86/crtn.S
-index 793d0286..31416c62 100644
+index 793d0286e1..31416c6206 100644
 --- a/src/system/glue/arch/x86/crtn.S
 +++ b/src/system/glue/arch/x86/crtn.S
 @@ -19,3 +19,6 @@
@@ -928,7 +928,7 @@ index 793d0286..31416c62 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/x86_64/crti.S b/src/system/glue/arch/x86_64/crti.S
-index dff0deed..c30109a6 100644
+index dff0deeddb..c30109a69f 100644
 --- a/src/system/glue/arch/x86_64/crti.S
 +++ b/src/system/glue/arch/x86_64/crti.S
 @@ -42,3 +42,6 @@ FUNCTION(_fini):
@@ -939,7 +939,7 @@ index dff0deed..c30109a6 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/glue/arch/x86_64/crtn.S b/src/system/glue/arch/x86_64/crtn.S
-index 5a4b4139..96f0bc8d 100644
+index 5a4b4139a9..96f0bc8dc3 100644
 --- a/src/system/glue/arch/x86_64/crtn.S
 +++ b/src/system/glue/arch/x86_64/crtn.S
 @@ -27,3 +27,6 @@
@@ -950,10 +950,10 @@ index 5a4b4139..96f0bc8d 100644
 +/* The stack of a program linked with this object is not executable. */
 +.section .note.GNU-stack, "", %progbits
 diff --git a/src/system/kernel/elf.cpp b/src/system/kernel/elf.cpp
-index 0bccc8a9..c2d2021e 100644
+index f3a431c63b..56ab2af27d 100644
 --- a/src/system/kernel/elf.cpp
 +++ b/src/system/kernel/elf.cpp
-@@ -2442,7 +2442,8 @@ load_kernel_add_on(const char *path)
+@@ -2449,7 +2449,8 @@ load_kernel_add_on(const char *path)
  				continue;
  			case PT_PHDR:
  			case PT_STACK:
@@ -964,7 +964,7 @@ index 0bccc8a9..c2d2021e 100644
  			case PT_EH_FRAME:
  				// not implemented yet, but can be ignored
 diff --git a/src/system/libroot/os/stack_protector.cpp b/src/system/libroot/os/stack_protector.cpp
-index c8a26c10..e3772371 100644
+index c8a26c1017..e377237156 100644
 --- a/src/system/libroot/os/stack_protector.cpp
 +++ b/src/system/libroot/os/stack_protector.cpp
 @@ -24,7 +24,14 @@ __init_stack_protector()
@@ -984,7 +984,7 @@ index c8a26c10..e3772371 100644
  		p[0] = 0;
  		p[1] = 0;
 diff --git a/src/system/libroot/posix/Jamfile b/src/system/libroot/posix/Jamfile
-index 8749bbdf..af1f7487 100644
+index 8749bbdf7a..af1f748733 100644
 --- a/src/system/libroot/posix/Jamfile
 +++ b/src/system/libroot/posix/Jamfile
 @@ -34,6 +34,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
@@ -997,7 +997,7 @@ index 8749bbdf..af1f7487 100644
  			math.c
 diff --git a/src/system/libroot/posix/fortify.c b/src/system/libroot/posix/fortify.c
 new file mode 100644
-index 00000000..b4bdffc3
+index 0000000000..b4bdffc38e
 --- /dev/null
 +++ b/src/system/libroot/posix/fortify.c
 @@ -0,0 +1,290 @@
@@ -1292,7 +1292,7 @@ index 00000000..b4bdffc3
 +	return realpath(path, resolved);
 +}
 diff --git a/src/system/libroot/stubbed/libroot_stubs.c b/src/system/libroot/stubbed/libroot_stubs.c
-index a8a4c63d..734f94e1 100644
+index 89d8091291..f242b323e1 100644
 --- a/src/system/libroot/stubbed/libroot_stubs.c
 +++ b/src/system/libroot/stubbed/libroot_stubs.c
 @@ -595,6 +595,7 @@ void __ccoshl() {}
@@ -1303,7 +1303,7 @@ index a8a4c63d..734f94e1 100644
  void __clock() {}
  void __clock_beos() {}
  void __clog() {}
-@@ -653,6 +654,7 @@ void __fcloseall() {}
+@@ -655,6 +656,7 @@ void __fcloseall() {}
  void __fe_dfl_env() {}
  void __fedisableexcept() {}
  void __feenableexcept() {}
@@ -1311,7 +1311,7 @@ index a8a4c63d..734f94e1 100644
  void __find_directory() {}
  void __find_directory_alpha4() {}
  void __find_path() {}
-@@ -704,6 +706,7 @@ void __get_secondary_architectures() {}
+@@ -706,6 +708,7 @@ void __get_secondary_architectures() {}
  void __get_system_info() {}
  void __get_system_time_offset() {}
  void __getc_unlocked() {}
@@ -1319,7 +1319,7 @@ index a8a4c63d..734f94e1 100644
  void __getdelim() {}
  void __getenv_reentrant() {}
  void __getline() {}
-@@ -753,7 +756,11 @@ void __mbsnrtowcs() {}
+@@ -755,7 +758,11 @@ void __mbsnrtowcs() {}
  void __mbsrtowcs() {}
  void __mbstowcs() {}
  void __mbtowc() {}
@@ -1331,7 +1331,7 @@ index a8a4c63d..734f94e1 100644
  void __mktime_fallback() {}
  void __mpn_add() {}
  void __mpn_add_1() {}
-@@ -800,6 +807,7 @@ void __parse_one_specmb() {}
+@@ -802,6 +809,7 @@ void __parse_one_specmb() {}
  void __parse_one_specwc() {}
  void __posix_locale_t() {}
  void __ppoll() {}
@@ -1339,7 +1339,7 @@ index a8a4c63d..734f94e1 100644
  void __printf_fp() {}
  void __printf_fphex() {}
  void __printf_size() {}
-@@ -816,6 +824,9 @@ void __pthread_set_default_priority() {}
+@@ -818,6 +826,9 @@ void __pthread_set_default_priority() {}
  void __pthread_sigmask() {}
  void __pthread_sigmask_beos() {}
  void __random_r() {}
@@ -1349,7 +1349,7 @@ index a8a4c63d..734f94e1 100644
  void __recursive_lock_destroy() {}
  void __recursive_lock_get_recursion() {}
  void __recursive_lock_init() {}
-@@ -879,12 +890,20 @@ void __sigsuspend_beos() {}
+@@ -881,12 +892,20 @@ void __sigsuspend_beos() {}
  void __sigwait() {}
  void __sigwait_beos() {}
  void __snprintf() {}
@@ -1370,7 +1370,7 @@ index a8a4c63d..734f94e1 100644
  void __strtod_internal() {}
  void __strtof_internal() {}
  void __strtol_internal() {}
-@@ -915,6 +934,8 @@ void __vfwprintf() {}
+@@ -917,6 +936,8 @@ void __vfwprintf() {}
  void __vfwscanf() {}
  void __vprintf() {}
  void __vsnprintf() {}
@@ -1380,7 +1380,7 @@ index a8a4c63d..734f94e1 100644
  void __vswprintf() {}
  void __vswscanf() {}
 diff --git a/src/system/libroot/stubbed/libroot_stubs_legacy.c b/src/system/libroot/stubbed/libroot_stubs_legacy.c
-index 9abebf12..46a26201 100644
+index 9abebf128e..46a26201a2 100644
 --- a/src/system/libroot/stubbed/libroot_stubs_legacy.c
 +++ b/src/system/libroot/stubbed/libroot_stubs_legacy.c
 @@ -447,6 +447,7 @@ void __cexp() {}
@@ -1470,7 +1470,7 @@ index 9abebf12..46a26201 100644
  void __vswprintf() {}
  void __vswscanf() {}
 diff --git a/src/system/runtime_loader/elf_load_image.cpp b/src/system/runtime_loader/elf_load_image.cpp
-index 09b5a59c..f65d3c7e 100644
+index 09b5a59cb2..f65d3c7e1f 100644
 --- a/src/system/runtime_loader/elf_load_image.cpp
 +++ b/src/system/runtime_loader/elf_load_image.cpp
 @@ -76,11 +76,13 @@ count_regions(const char* imagePath, char const* buff, int phnum, int phentsize)
@@ -1509,10 +1509,10 @@ index 09b5a59c..f65d3c7e 100644
  			case PT_TLS:
  				image->dso_tls_id
 diff --git a/src/system/runtime_loader/images.cpp b/src/system/runtime_loader/images.cpp
-index 2172f85a..fb94b758 100644
+index 32fc837c16..0ce77ac484 100644
 --- a/src/system/runtime_loader/images.cpp
 +++ b/src/system/runtime_loader/images.cpp
-@@ -425,6 +425,8 @@ map_image(int fd, char const* path, image_t* image, bool fixed)
+@@ -441,6 +441,8 @@ map_image(int fd, char const* path, image_t* image, bool fixed)
  
  	if (image->dynamic_ptr != 0)
  		image->dynamic_ptr += image->regions[0].delta;
@@ -1521,7 +1521,7 @@ index 2172f85a..fb94b758 100644
  
  	return B_OK;
  }
-@@ -441,6 +443,27 @@ unmap_image(image_t* image)
+@@ -457,6 +459,27 @@ unmap_image(image_t* image)
  }
  
  
@@ -1549,7 +1549,7 @@ index 2172f85a..fb94b758 100644
  /*!	This function will change the protection of all segments to what they're
  	supposed to be.
  
-@@ -473,10 +496,47 @@ remap_images()
+@@ -489,10 +512,47 @@ remap_images()
  			}
  
  			status_t result = _kern_set_area_protection(region.id, protection);
@@ -1599,22 +1599,23 @@ index 2172f85a..fb94b758 100644
  
  
 diff --git a/src/system/runtime_loader/images.h b/src/system/runtime_loader/images.h
-index bf50803d..0238fc42 100644
+index 71a58d646e..503b644062 100644
 --- a/src/system/runtime_loader/images.h
 +++ b/src/system/runtime_loader/images.h
-@@ -29,8 +29,10 @@ enum {
- 	RFLAG_REMAPPED				= 0x8000,
- 
- 	RFLAG_VISITED				= 0x10000,
--	RFLAG_USE_FOR_RESOLVING		= 0x20000
-+	RFLAG_USE_FOR_RESOLVING		= 0x20000,
- 		// temporarily set in the symbol resolution code
-+	RFLAG_RELRO_PROTECTED		= 0x40000
+@@ -35,9 +35,11 @@ enum {
+ 		// threads have yet to call hooks in the image (the destructors of
+ 		// thread_local objects); valid only right after
+ 		// update_images_needed_by_threads() in elf.cpp
+-	RFLAG_KEPT_FOR_THREADS		= 0x80000
++	RFLAG_KEPT_FOR_THREADS		= 0x80000,
+ 		// the last reference was given up while RFLAG_NEEDED_BY_THREADS
+ 		// was set; put_images_kept_for_threads() really gives it up
++	RFLAG_RELRO_PROTECTED		= 0x100000
 +		// PT_GNU_RELRO made read-only (or nothing to protect)
  };
  
  
-@@ -54,6 +56,7 @@ void		put_image(image_t* image);
+@@ -63,6 +65,7 @@ void		put_image_dependencies(image_t* image);
  status_t	map_image(int fd, char const* path, image_t* image, bool fixed);
  void		unmap_image(image_t* image);
  void		remap_images();
@@ -1623,7 +1624,7 @@ index bf50803d..0238fc42 100644
  void		register_image(image_t* image, int fd, const char* path);
  status_t	update_image_ids();
 diff --git a/src/system/runtime_loader/runtime_loader.cpp b/src/system/runtime_loader/runtime_loader.cpp
-index 363cb60f..3a31f74d 100644
+index 363cb60f43..3a31f74d0c 100644
 --- a/src/system/runtime_loader/runtime_loader.cpp
 +++ b/src/system/runtime_loader/runtime_loader.cpp
 @@ -193,14 +193,15 @@ try_open_executable(const char *dir, int dirLength, const char *name,

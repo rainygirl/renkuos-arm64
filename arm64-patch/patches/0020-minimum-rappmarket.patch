@@ -18,7 +18,7 @@ pkgman.rainygirl.com, just with REPO_VENDOR set to "Haiku Project" for
 this one copy -- same binary, different vendor metadata only.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 1bac86e3..497b4fd0 100644
+index 1bac86e3ed..497b4fd09c 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -302,6 +302,15 @@ rule DefineDefaultBuildProfiles
@@ -38,7 +38,7 @@ index 1bac86e3..497b4fd0 100644
  
  		case "test-*" : {
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index a0646ba9..37cfcee4 100644
+index a0646ba9e3..37cfcee42f 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
 @@ -351,6 +351,8 @@ RemotePackageRepository HaikuPorts

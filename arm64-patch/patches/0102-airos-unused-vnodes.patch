@@ -15,7 +15,7 @@ only when memory ran low -- for this guest's memory to go back to the Mac
   they leave go back with 0092's 55a050aeed. Applied unchanged.
 ---
 diff --git a/src/system/kernel/fs/Vnode.h b/src/system/kernel/fs/Vnode.h
-index c223e01a..740becbb 100644
+index c223e01a29..740becbb18 100644
 --- a/src/system/kernel/fs/Vnode.h
 +++ b/src/system/kernel/fs/Vnode.h
 @@ -35,6 +35,9 @@ struct vnode : fs_vnode, DoublyLinkedListLinkImpl<vnode> {
@@ -29,7 +29,7 @@ index c223e01a..740becbb 100644
  public:
  	inline	bool				IsBusy() const;
 diff --git a/src/system/kernel/fs/unused_vnodes.h b/src/system/kernel/fs/unused_vnodes.h
-index 10d2c8c0..58eae766 100644
+index 10d2c8c005..58eae76612 100644
 --- a/src/system/kernel/fs/unused_vnodes.h
 +++ b/src/system/kernel/fs/unused_vnodes.h
 @@ -17,11 +17,26 @@
@@ -81,10 +81,10 @@ index 10d2c8c0..58eae766 100644
  				sUnusedVnodes++;
  			}
 diff --git a/src/system/kernel/fs/vfs.cpp b/src/system/kernel/fs/vfs.cpp
-index 3d7f3106..ed73e24a 100644
+index ad79b44580..3c6565d599 100644
 --- a/src/system/kernel/fs/vfs.cpp
 +++ b/src/system/kernel/fs/vfs.cpp
-@@ -1437,6 +1437,72 @@ free_unused_vnodes(int32 level)
+@@ -1466,6 +1466,72 @@ free_unused_vnodes(int32 level)
  }
  
  
@@ -157,7 +157,7 @@ index 3d7f3106..ed73e24a 100644
  /*!	\brief Thread that frees vnodes.
  
  	Freeing vnodes usually requires acquiring filesystem locks and sometimes doing
-@@ -1447,12 +1513,18 @@ free_unused_vnodes(int32 level)
+@@ -1476,12 +1542,18 @@ free_unused_vnodes(int32 level)
  static status_t
  vnode_undertaker(void*)
  {
@@ -178,7 +178,7 @@ index 3d7f3106..ed73e24a 100644
  		}
  
  		while (true) {
-@@ -1467,6 +1539,11 @@ vnode_undertaker(void*)
+@@ -1496,6 +1568,11 @@ vnode_undertaker(void*)
  
  		if (atomic_get_and_set(&sFreeUnusedVnodes, 0) != 0)
  			free_unused_vnodes();

@@ -18,10 +18,10 @@ instead of letting QEMU make a notch of it; a mouse wheel, and a guest
 without this device, go on through QEMU as before.
 
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 258efdfb..d9cd1dfe 100644
+index a8aba20ff6..c7f5769d26 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -514,6 +514,7 @@ AddSymlinkToPackage add-ons Tracker
+@@ -521,6 +521,7 @@ AddSymlinkToPackage add-ons Tracker
  AddFilesToPackage add-ons input_server devices :
  	<input>keyboard
  	<input>mouse
@@ -30,7 +30,7 @@ index 258efdfb..d9cd1dfe 100644
  	<input>virtio
  	<input>wacom
 diff --git a/src/add-ons/input_server/devices/Jamfile b/src/add-ons/input_server/devices/Jamfile
-index a5ba4da5..69c14761 100644
+index a5ba4da5ba..69c14761f3 100644
 --- a/src/add-ons/input_server/devices/Jamfile
 +++ b/src/add-ons/input_server/devices/Jamfile
 @@ -3,6 +3,7 @@ SubDir HAIKU_TOP src add-ons input_server devices ;
@@ -43,7 +43,7 @@ index a5ba4da5..69c14761 100644
  SubInclude HAIKU_TOP src add-ons input_server devices virtio ;
 diff --git a/src/add-ons/input_server/devices/renku_scroll/Jamfile b/src/add-ons/input_server/devices/renku_scroll/Jamfile
 new file mode 100644
-index 00000000..3e2f7467
+index 0000000000..3e2f74676e
 --- /dev/null
 +++ b/src/add-ons/input_server/devices/renku_scroll/Jamfile
 @@ -0,0 +1,7 @@
@@ -56,7 +56,7 @@ index 00000000..3e2f7467
 +	: be network input_server [ TargetLibsupc++ ] ;
 diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 new file mode 100644
-index 00000000..60bf43aa
+index 0000000000..60bf43aa24
 --- /dev/null
 +++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 @@ -0,0 +1,238 @@

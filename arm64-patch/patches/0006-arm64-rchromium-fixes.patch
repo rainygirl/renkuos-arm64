@@ -16,7 +16,7 @@ away. These are the same fixes, made part of this image's own haiku package:
 - The arm64 haiku package provides haiku_rchromium_fixes=1.
 
 diff --git a/src/data/package_infos/generic/haiku b/src/data/package_infos/generic/haiku
-index be90c93e..06da6955 100644
+index be90c93ea6..06da695564 100644
 --- a/src/data/package_infos/generic/haiku
 +++ b/src/data/package_infos/generic/haiku
 @@ -27,6 +27,12 @@ provides {
@@ -33,7 +33,7 @@ index be90c93e..06da6955 100644
  	cmd:chop
  	cmd:clear
 diff --git a/src/system/runtime_loader/elf_haiku_version.cpp b/src/system/runtime_loader/elf_haiku_version.cpp
-index 627f0b12..76b2dff6 100644
+index 627f0b129a..76b2dff64d 100644
 --- a/src/system/runtime_loader/elf_haiku_version.cpp
 +++ b/src/system/runtime_loader/elf_haiku_version.cpp
 @@ -247,8 +247,26 @@ analyze_image_haiku_version_and_abi(int fd, image_t* image, elf_ehdr& eheader,
@@ -64,7 +64,7 @@ index 627f0b12..76b2dff6 100644
  	}
  
 diff --git a/src/system/runtime_loader/elf_load_image.cpp b/src/system/runtime_loader/elf_load_image.cpp
-index 7317cfa2..09b5a59c 100644
+index 7317cfa2b0..09b5a59cb2 100644
 --- a/src/system/runtime_loader/elf_load_image.cpp
 +++ b/src/system/runtime_loader/elf_load_image.cpp
 @@ -642,7 +642,10 @@ load_image(char const* name, image_type type, const char* rpath, const char* run

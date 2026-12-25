@@ -41,10 +41,10 @@ stream waited for the host's GPU to go idle before the guest could
 encode the next one.
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index d83ea5f9..0787819d 100644
+index 49f3c37ecf..512b7b7de7 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -92,6 +92,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renice
  	renku_clipboard
  	renku_drop
@@ -54,7 +54,7 @@ index d83ea5f9..0787819d 100644
  	vm_cliptool
 diff --git a/headers/private/graphics/virtio/virtio_gpu_3d.h b/headers/private/graphics/virtio/virtio_gpu_3d.h
 new file mode 100644
-index 00000000..3381e06e
+index 0000000000..3381e06e80
 --- /dev/null
 +++ b/headers/private/graphics/virtio/virtio_gpu_3d.h
 @@ -0,0 +1,126 @@
@@ -185,7 +185,7 @@ index 00000000..3381e06e
 +
 +#endif	/* VIRTIO_GPU_3D_H */
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index 3d71cfa3..b2e0edca 100644
+index 6fc6ba14c1..01d9d4a379 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 @@ -9,6 +9,7 @@
@@ -196,15 +196,15 @@ index 3d71cfa3..b2e0edca 100644
  #include <lock.h>
  #include <virtio.h>
  #include <virtio_info.h>
-@@ -16,6 +17,7 @@
- #include <util/AutoLock.h>
+@@ -17,6 +18,7 @@
  
  #include "viogpu.h"
+ #include "virtio_gpu_damage.h"
 +#include <virtio_gpu_3d.h>
  
  
  #define VIRTIO_GPU_DRIVER_MODULE_NAME "drivers/graphics/virtio_gpu/driver_v1"
-@@ -71,11 +73,37 @@ typedef struct {
+@@ -60,11 +62,37 @@ typedef struct {
  	mutex					openLock;
  	int32					openCount;
  	char					deviceName[64];	// as published, for clones
@@ -242,7 +242,7 @@ index 3d71cfa3..b2e0edca 100644
  } virtio_gpu_handle;
  
  
-@@ -109,6 +137,17 @@ static const uint32 kMaxFramebufferHeight = 4320;
+@@ -98,6 +126,17 @@ static const uint32 kMaxFramebufferHeight = 4320;
  
  static device_manager_info* sDeviceManager;
  
@@ -260,7 +260,7 @@ index 3d71cfa3..b2e0edca 100644
  
  static void virtio_gpu_vqwait(void* driverCookie, void* cookie);
  
-@@ -151,27 +190,39 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
+@@ -140,27 +179,39 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
  */
  status_t
  virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, void *response,
@@ -312,7 +312,7 @@ index 3d71cfa3..b2e0edca 100644
  	if (!info->virtio->queue_is_empty(info->controlQueue))
  		return B_ERROR;
  
-@@ -190,7 +241,7 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
+@@ -179,7 +230,7 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
  
  	memcpy(response, (void*)(info->commandBuffer + cmdSize), responseSize);
  
@@ -321,7 +321,7 @@ index 3d71cfa3..b2e0edca 100644
  		ERROR("response fence id not right\n");
  	}
  	return B_OK;
-@@ -695,6 +746,448 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
+@@ -682,6 +733,448 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
  }
  
  
@@ -770,7 +770,7 @@ index 3d71cfa3..b2e0edca 100644
  //	#pragma mark - device module API
  
  
-@@ -704,13 +1197,19 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -691,13 +1184,19 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
  
@@ -792,7 +792,7 @@ index 3d71cfa3..b2e0edca 100644
  
  	// TODO read config
  
-@@ -720,6 +1219,7 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -707,6 +1206,7 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  		virtioQueues, NULL);
  	if (status != B_OK) {
  		ERROR("queue allocation failed (%s)\n", strerror(status));
@@ -800,7 +800,7 @@ index 3d71cfa3..b2e0edca 100644
  		return status;
  	}
  
-@@ -766,6 +1266,9 @@ virtio_gpu_init_device(void* _info, void** _cookie)
+@@ -753,6 +1253,9 @@ virtio_gpu_init_device(void* _info, void** _cookie)
  		goto err5;
  	}
  
@@ -810,7 +810,7 @@ index 3d71cfa3..b2e0edca 100644
  	*_cookie = info;
  	return B_OK;
  
-@@ -781,6 +1284,7 @@ err2:
+@@ -768,6 +1271,7 @@ err2:
  	info->commandArea = -1;
  err1:
  	info->virtio->free_queues(info->virtio_device);
@@ -818,7 +818,7 @@ index 3d71cfa3..b2e0edca 100644
  	return status;
  }
  
-@@ -791,8 +1295,18 @@ virtio_gpu_uninit_device(void* _cookie)
+@@ -778,8 +1282,18 @@ virtio_gpu_uninit_device(void* _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
  
@@ -837,7 +837,7 @@ index 3d71cfa3..b2e0edca 100644
  	delete_sem(info->commandDone);
  	info->commandDone = -1;
  	mutex_destroy(&info->commandLock);
-@@ -934,11 +1448,29 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
+@@ -904,11 +1418,29 @@ virtio_gpu_open(void* _info, const char* path, int openMode, void** _cookie)
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_info;
  
@@ -868,7 +868,7 @@ index 3d71cfa3..b2e0edca 100644
  
  	// app_server opens the device once; accelerant clones (BWindowScreen)
  	// open it again and must share the display, not set up a new one
-@@ -975,6 +1507,12 @@ virtio_gpu_free(void* cookie)
+@@ -945,6 +1477,12 @@ virtio_gpu_free(void* cookie)
  	virtio_gpu_handle* handle = (virtio_gpu_handle*)cookie;
  	virtio_gpu_driver_info* info = handle->info;
  
@@ -879,9 +879,9 @@ index 3d71cfa3..b2e0edca 100644
 +	}
 +
  	MutexLocker openLocker(&info->openLock);
- 	// app_server gone: the whole screen again, as nothing says what changes
- 	if (info->damageOwner == handle) {
-@@ -1026,6 +1564,9 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+ 	if (--info->openCount == 0)
+ 		virtio_gpu_teardown_display(info);
+@@ -989,6 +1527,9 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  
  	// TRACE("ioctl(op = %lx)\n", op);
  
@@ -891,17 +891,17 @@ index 3d71cfa3..b2e0edca 100644
  	switch (op) {
  		case B_GET_ACCELERANT_SIGNATURE:
  			dprintf(DEVICE_NAME ": acc: %s\n", ACCELERANT_NAME);
-@@ -1209,7 +1750,9 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
+@@ -1125,7 +1666,9 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
+ 	info->commandArea = -1;
  	info->commandDone = -1;
  	info->updateThread = -1;
- 	info->damageSem = -1;
 +	info->submitArea = -1;
  	mutex_init(&info->openLock, "virtio_gpu open lock");
 +	atomic_add(&sDeviceCount, 1);
  
  	info->node = node;
  
-@@ -1223,6 +1766,7 @@ virtio_gpu_uninit_driver(void* _cookie)
+@@ -1139,6 +1682,7 @@ virtio_gpu_uninit_driver(void* _cookie)
  {
  	CALLED();
  	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)_cookie;
@@ -909,7 +909,7 @@ index 3d71cfa3..b2e0edca 100644
  	mutex_destroy(&info->openLock);
  	free(info);
  }
-@@ -1247,9 +1791,19 @@ virtio_gpu_register_child_devices(void* _cookie)
+@@ -1163,9 +1707,19 @@ virtio_gpu_register_child_devices(void* _cookie)
  	if (status != B_OK) {
  		sDeviceManager->free_id(VIRTIO_GPU_DEVICE_ID_GENERATOR, id);
  		info->deviceName[0] = '\0';
@@ -931,7 +931,7 @@ index 3d71cfa3..b2e0edca 100644
  
  
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 5fdac35a..8a0bb108 100644
+index 62b39fb76d..cc7ad25656 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -5,6 +5,7 @@ HAIKU_MULTIPLE_LOCALIZED_TARGETS on $(SUBDIR) = 1 ;
@@ -942,9 +942,9 @@ index 5fdac35a..8a0bb108 100644
  UsePrivateSystemHeaders ;
  SubDirHdrs $(HAIKU_TOP) src add-ons kernel file_cache ;
  UseBuildFeatureHeaders ncurses ;
-@@ -56,6 +57,7 @@ StdBinCommands
- 	rescan.c
+@@ -57,6 +58,7 @@ StdBinCommands
  	system_time.cpp
+ 	systemsleep.cpp
  	unchop.c
 +	virgl_probe.cpp
  	vmstat.cpp
@@ -952,7 +952,7 @@ index 5fdac35a..8a0bb108 100644
  
 diff --git a/src/bin/virgl_probe.cpp b/src/bin/virgl_probe.cpp
 new file mode 100644
-index 00000000..7069a217
+index 0000000000..7069a217b7
 --- /dev/null
 +++ b/src/bin/virgl_probe.cpp
 @@ -0,0 +1,205 @@

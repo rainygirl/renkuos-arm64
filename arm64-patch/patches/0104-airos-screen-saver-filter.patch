@@ -16,7 +16,7 @@ and cabe533fc5 (media_addon_server keeps its add-ons through shutdown)
 are already in RenkuOS/Source, the second in its own words.
 ---
 diff --git a/src/add-ons/input_server/filters/screen_saver/Jamfile b/src/add-ons/input_server/filters/screen_saver/Jamfile
-index 16687749..238f6f7a 100644
+index 1668774902..238f6f7af6 100644
 --- a/src/add-ons/input_server/filters/screen_saver/Jamfile
 +++ b/src/add-ons/input_server/filters/screen_saver/Jamfile
 @@ -2,6 +2,11 @@ SubDir HAIKU_TOP src add-ons input_server filters screen_saver ;

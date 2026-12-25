@@ -9,7 +9,7 @@ Deskbar's app icon: that is what one sees of Deskbar. RenkuOS's own
 icons are not changed. Without the logo, Deskbar's app icon as before.
 ---
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index 738e86c2..4ef6557d 100644
+index 738e86c292..4ef6557dfd 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -91,6 +91,8 @@

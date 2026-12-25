@@ -11,7 +11,7 @@ wait in poll() for half a second at most and look at fRunning; the
 thread closes its own sockets.
 ---
 diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
-index c11b22fc..2b851324 100644
+index c11b22fcc3..2b8513249d 100644
 --- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 +++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 @@ -30,6 +30,7 @@

@@ -7,80 +7,120 @@ RESOURCE_FLUSH of every pixel, which QEMU copies out of guest memory and
 draws again -- at 2560x1664, 17 MB a frame, 850 MB a second, for an idle
 desktop. It was the largest part of what an idle RenkuOS cost the Mac.
 
-virtio_gpu: two ioctls (headers/private/graphics/virtio/virtio_info.h).
-VIRTIO_GPU_SET_UPDATE_MODE, VIRTIO_GPU_UPDATE_DAMAGE, puts the update thread
-in damage mode: it waits for VIRTIO_GPU_DAMAGE, which names a rectangle that
-changed, and sends the union of what came since, at most 50 times a second
--- TRANSFER_TO_HOST_2D with the rectangle and its offset in the backing,
-RESOURCE_FLUSH of that rectangle -- and the whole screen every 2 s whatever
-happens, for what was drawn around app_server. The handle that set the mode,
-closed (app_server gone), ends it. Without the ioctl nothing changes.
+Upstream has since done the app_server half (f21704cbdb, 5cff35aed9):
+app_server reports every change to the frame buffer through the
+accelerant's B_ACCELERANT_FLUSH_REGION, and B_ACCELERANT_SET_DAMAGE_REPORTING
+says when those reports are complete (no BDirectWindow or BWindowScreen
+drawing on its own). virtio_gpu then copies nothing while nothing changed,
+but the whole screen when anything did: a moving cursor still sent all
+17 MB, 50 times a second.
 
-app_server: HWInterface::_CopyToFront(), through which every change to the
-front buffer goes -- the back buffer copied to it, the software cursor drawn
-and taken away -- calls a new virtual _FrontChanged() with what it changed
-(the whole screen when it is turned). AccelerantHWInterface, on a device
-whose accelerant is virtio_gpu.accelerant (asked first: the ioctl codes are
-that driver's own), sets damage mode and passes each rectangle on. While an
-application draws to the screen itself -- a BDirectWindow
-(DirectWindowInfo), a BWindowScreen (Desktop::LockDirectScreen) --
-renku_direct_drawing() counts it and the whole screen is sent as before.
+This is the rest, on top of upstream's hooks: the accelerant's
+virtio_gpu_flush_region() widens the bounds of what changed, four int32s
+in the shared info (atomic min and max, then the sequence upstream counts),
+and the update thread takes them (each swapped for empty) and sends only
+that rectangle -- TRANSFER_TO_HOST_2D with the rectangle and its offset in
+the backing, RESOURCE_FLUSH of that rectangle. The whole screen as before
+while reporting is not complete and on the tick it becomes so, and when it
+took some bounds without the others (the accelerant was widening them):
+nothing is lost, as the sequence moves only after the bounds.
+
+Before upstream had the hooks, this patch carried its own: two ioctls, a
+_FrontChanged() in HWInterface and a count of direct drawing in app_server.
 diff --git a/headers/private/graphics/virtio/virtio_info.h b/headers/private/graphics/virtio/virtio_info.h
-index d8471e73..886d86e8 100644
+index 3528532bed..edf18f7aef 100644
 --- a/headers/private/graphics/virtio/virtio_info.h
 +++ b/headers/private/graphics/virtio/virtio_info.h
-@@ -43,6 +43,27 @@ enum {
- 	VIRTIO_GPU_GET_PREFERRED_SIZE,
- 		// virtio_gpu_preferred_size: the size the host proposes now, e.g.
- 		// the size of the host window showing the display
-+	VIRTIO_GPU_SET_UPDATE_MODE,
-+		// uint32, VIRTIO_GPU_UPDATE_*: how the screen reaches the host
-+	VIRTIO_GPU_DAMAGE,
-+		// virtio_gpu_damage: a part of the screen that changed, in damage
-+		// mode; the handle that set it, closed, ends that mode
-+};
+@@ -34,6 +34,10 @@ struct virtio_gpu_shared_info {
+ 
+ 	int32			damage_reporting;	// set by the accelerant, see
+ 	int32			damage_sequence;	// accelerant_set_damage_reporting
++	int32			damage_left;		// the bounds of what changed since
++	int32			damage_top;			// the update thread last looked,
++	int32			damage_right;		// inclusive; empty while left > right
++	int32			damage_bottom;		// (virtio_gpu_flush_region)
+ 	int32			present_gen;		// seqlock (odd while updating)
+ 	uint64			present_sequence;
+ 	bigtime_t		present_time;
+diff --git a/src/add-ons/accelerants/virtio/accelerant.cpp b/src/add-ons/accelerants/virtio/accelerant.cpp
+index 8d4ab48df0..fb0a7a4d49 100644
+--- a/src/add-ons/accelerants/virtio/accelerant.cpp
++++ b/src/add-ons/accelerants/virtio/accelerant.cpp
+@@ -8,6 +8,7 @@
+ #include "accelerant_protos.h"
+ #include "accelerant.h"
+ 
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -210,15 +211,56 @@ virtio_gpu_accelerant_retrace_semaphore()
+ }
+ 
+ 
+-/*!	The driver copies the whole frame buffer to the host when anything
+-	changed, so only the fact that something did matters here.
++static void
++atomic_min(int32* value, int32 other)
++{
++	int32 current = atomic_get(value);
++	while (other < current) {
++		int32 previous = atomic_test_and_set(value, other, current);
++		if (previous == current)
++			break;
++		current = previous;
++	}
++}
 +
 +
-+enum {
-+	VIRTIO_GPU_UPDATE_ALL = 0,
-+		// the whole screen, 50 times a second (how it starts)
-+	VIRTIO_GPU_UPDATE_DAMAGE = 1
-+		// what VIRTIO_GPU_DAMAGE names, and the whole screen every 2 s
-+};
++static void
++atomic_max(int32* value, int32 other)
++{
++	int32 current = atomic_get(value);
++	while (other > current) {
++		int32 previous = atomic_test_and_set(value, other, current);
++		if (previous == current)
++			break;
++		current = previous;
++	}
++}
 +
 +
-+struct virtio_gpu_damage {
-+	int32			left;			// inclusive, in pixels
-+	int32			top;
-+	int32			right;
-+	int32			bottom;
- };
++/*!	Adds the rectangles' bounds to what changed: the driver copies only that
++	to the host. The bounds go in first, the sequence after, so the update
++	thread does not see a change before what it covers.
+ */
+ void
+ virtio_gpu_flush_region(const fill_rect_params* rects, uint32 count)
+ {
+-	(void)rects;
+-	if (count > 0)
+-		atomic_add(&gInfo->shared_info->damage_sequence, 1);
++	if (count == 0)
++		return;
++
++	int32 left = INT32_MAX, top = INT32_MAX, right = -1, bottom = -1;
++	for (uint32 i = 0; i < count; i++) {
++		left = min_c(left, (int32)rects[i].left);
++		top = min_c(top, (int32)rects[i].top);
++		right = max_c(right, (int32)rects[i].right);
++		bottom = max_c(bottom, (int32)rects[i].bottom);
++	}
++
++	virtio_gpu_shared_info* shared = gInfo->shared_info;
++	atomic_min(&shared->damage_left, left);
++	atomic_min(&shared->damage_top, top);
++	atomic_max(&shared->damage_right, right);
++	atomic_max(&shared->damage_bottom, bottom);
++	atomic_add(&shared->damage_sequence, 1);
+ }
  
  
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index 8eda8da0..e95dce8b 100644
+index 14ba692bda..513e4355fa 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-@@ -52,6 +52,18 @@ typedef struct {
- 	thread_id				updateThread;
- 	bool					updateThreadRunning;
- 
-+	// What app_server changed on the screen (VIRTIO_GPU_SET_UPDATE_MODE,
-+	// VIRTIO_GPU_DAMAGE): in that mode the update thread sends the host only
-+	// that, when there is any, instead of the whole screen 50 times a second.
-+	spinlock				damageLock;
-+	bool					damageMode;
-+	void*					damageOwner;	// the handle that turned it on
-+	int32					damageLeft;		// empty while left > right
-+	int32					damageTop;
-+	int32					damageRight;
-+	int32					damageBottom;
-+	sem_id					damageSem;		// released when there is some
-+
- 	area_id					sharedArea;
- 	virtio_gpu_shared_info* sharedInfo;
- 
-@@ -372,15 +384,19 @@ virtio_gpu_set_scanout(virtio_gpu_driver_info* info, int scanoutId, int resource
+@@ -373,15 +373,19 @@ virtio_gpu_set_scanout(virtio_gpu_driver_info* info, int scanoutId, int resource
  
  status_t
  virtio_gpu_transfer_to_host_2d(virtio_gpu_driver_info* info, int resourceId,
@@ -101,7 +141,7 @@ index 8eda8da0..e95dce8b 100644
  
  	virtio_gpu_send_cmd(info, &transferToHost, sizeof(transferToHost), &response,
  		sizeof(response));
-@@ -396,13 +412,15 @@ virtio_gpu_transfer_to_host_2d(virtio_gpu_driver_info* info, int resourceId,
+@@ -397,13 +401,15 @@ virtio_gpu_transfer_to_host_2d(virtio_gpu_driver_info* info, int resourceId,
  
  status_t
  virtio_gpu_flush_resource(virtio_gpu_driver_info* info, int resourceId, uint32 width,
@@ -118,451 +158,92 @@ index 8eda8da0..e95dce8b 100644
  	resourceFlush.r.width = width;
  	resourceFlush.r.height = height;
  
-@@ -417,6 +435,32 @@ virtio_gpu_flush_resource(virtio_gpu_driver_info* info, int resourceId, uint32 w
+@@ -418,6 +424,35 @@ virtio_gpu_flush_resource(virtio_gpu_driver_info* info, int resourceId, uint32 w
  }
  
  
-+// In damage mode, the whole screen is still sent this often: what was drawn
-+// around app_server (the kernel debugger, a mode change) shows in the end.
-+static const bigtime_t kFullUpdateInterval = 2000000;
++enum virtio_gpu_damage_taken {
++	DAMAGE_NONE,		// nothing since the last look
++	DAMAGE_RECT,		// the bounds of what changed
++	DAMAGE_PARTIAL,		// some bounds without the others: send everything
++};
 +
 +
-+// Takes what was changed since the last look; false when nothing was.
-+static bool
-+virtio_gpu_take_damage(virtio_gpu_driver_info* info, int32& left, int32& top,
-+	int32& right, int32& bottom)
++/*!	Takes the bounds of what the accelerant said changed since the last
++	look (virtio_gpu_flush_region), leaving them empty. Each bound is taken on
++	its own, so one the accelerant was still widening is caught only on the
++	next tick (its sequence moves after it), and some may come without the
++	others.
++*/
++static virtio_gpu_damage_taken
++virtio_gpu_take_damage(virtio_gpu_shared_info* shared, int32& left,
++	int32& top, int32& right, int32& bottom)
 +{
-+	cpu_status state = disable_interrupts();
-+	acquire_spinlock(&info->damageLock);
-+	left = info->damageLeft;
-+	top = info->damageTop;
-+	right = info->damageRight;
-+	bottom = info->damageBottom;
-+	info->damageLeft = INT32_MAX;
-+	info->damageTop = INT32_MAX;
-+	info->damageRight = -1;
-+	info->damageBottom = -1;
-+	release_spinlock(&info->damageLock);
-+	restore_interrupts(state);
-+	return left <= right && top <= bottom;
++	left = atomic_get_and_set(&shared->damage_left, INT32_MAX);
++	top = atomic_get_and_set(&shared->damage_top, INT32_MAX);
++	right = atomic_get_and_set(&shared->damage_right, -1);
++	bottom = atomic_get_and_set(&shared->damage_bottom, -1);
++	if (left <= right && top <= bottom)
++		return DAMAGE_RECT;
++	if (left == INT32_MAX && top == INT32_MAX && right == -1 && bottom == -1)
++		return DAMAGE_NONE;
++	return DAMAGE_PARTIAL;
 +}
 +
 +
  status_t
  virtio_update_thread(void *arg)
  {
-@@ -424,6 +468,49 @@ virtio_update_thread(void *arg)
+@@ -430,13 +465,38 @@ virtio_update_thread(void *arg)
  
  	while (info->updateThreadRunning) {
  		bigtime_t start = system_time();
-+		if (info->damageMode) {
-+			// only what changed, at most 50 times a second: an idle screen
-+			// costs neither the guest nor the host anything
-+			status_t status = acquire_sem_etc(info->damageSem, 1,
-+				B_RELATIVE_TIMEOUT, kFullUpdateInterval);
-+			if (!info->updateThreadRunning)
-+				break;
-+			if (!info->damageMode)
-+				continue;
-+			start = system_time();
-+			int32 count;
-+			if (get_sem_count(info->damageSem, &count) == B_OK && count > 0)
-+				acquire_sem_etc(info->damageSem, count, B_RELATIVE_TIMEOUT, 0);
+-		if (virtio_gpu_should_refresh(atomic_get(&shared->damage_reporting) != 0,
++		const bool complete = atomic_get(&shared->damage_reporting) != 0;
++		const bool wasComplete = damage.was_complete;
++		if (virtio_gpu_should_refresh(complete,
+ 				atomic_get(&shared->damage_sequence), &damage)) {
++			// While app_server reports every change, only what changed: at
++			// 2560x1664 the whole screen is 17 MB, a moving cursor a few KB.
++			// The whole screen when reporting is not complete, or has just
++			// become so. Nothing when the bounds are empty: the last tick
++			// took them before their sequence moved, and sent them.
 +			int32 left, top, right, bottom;
-+			bool damaged = virtio_gpu_take_damage(info, left, top, right, bottom);
-+			MutexLocker commandLocker(&info->commandLock);
-+			int32 width = info->displayWidth, height = info->displayHeight;
-+			if (status == B_TIMED_OUT) {
++			const virtio_gpu_damage_taken taken = virtio_gpu_take_damage(shared,
++				left, top, right, bottom);
+ 			MutexLocker commandLocker(&info->commandLock);
+-			virtio_gpu_transfer_to_host_2d(info, info->displayResourceId,
+-				info->displayWidth, info->displayHeight);
+-			if (virtio_gpu_flush_resource(info, info->displayResourceId,
+-					info->displayWidth, info->displayHeight) == B_OK) {
++			const int32 width = info->displayWidth;
++			const int32 height = info->displayHeight;
++			if (!complete || !wasComplete || taken == DAMAGE_PARTIAL) {
 +				left = top = 0;
 +				right = width - 1;
 +				bottom = height - 1;
-+			} else if (!damaged)
-+				continue;
-+			if (left < 0)
-+				left = 0;
-+			if (top < 0)
-+				top = 0;
-+			if (right >= width)
-+				right = width - 1;
-+			if (bottom >= height)
-+				bottom = height - 1;
++			} else if (taken == DAMAGE_RECT) {
++				left = max_c(left, 0);
++				top = max_c(top, 0);
++				right = min_c(right, width - 1);
++				bottom = min_c(bottom, height - 1);
++			}
 +			if (left <= right && top <= bottom) {
 +				virtio_gpu_transfer_to_host_2d(info, info->displayResourceId,
 +					right - left + 1, bottom - top + 1, left, top);
-+				virtio_gpu_flush_resource(info, info->displayResourceId,
-+					right - left + 1, bottom - top + 1, left, top);
 +			}
-+			commandLocker.Unlock();
-+			bigtime_t delay = system_time() - start;
-+			if (delay < 20000)
-+				snooze(20000 - delay);
-+			continue;
-+		}
++			if (left <= right && top <= bottom
++				&& virtio_gpu_flush_resource(info, info->displayResourceId,
++					right - left + 1, bottom - top + 1, left, top) == B_OK) {
+ 				bigtime_t flipTime = system_time();
+ 				atomic_add(&shared->present_gen, 1);
+ 				shared->present_sequence++;
+@@ -688,6 +748,8 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+ 	if (info->sharedArea < 0)
+ 		return info->sharedArea;
+ 	memset(info->sharedInfo, 0, sizeof(virtio_gpu_shared_info));
++	info->sharedInfo->damage_left = info->sharedInfo->damage_top = INT32_MAX;
++	info->sharedInfo->damage_right = info->sharedInfo->damage_bottom = -1;
+ 
+ 	{
  		MutexLocker commandLocker(&info->commandLock);
- 		virtio_gpu_transfer_to_host_2d(info, info->displayResourceId, info->displayWidth,
- 			info->displayHeight);
-@@ -630,10 +717,18 @@ virtio_gpu_teardown_display(virtio_gpu_driver_info* info)
- 	// stop the update thread first: it uses the resource and the framebuffer
- 	if (info->updateThread >= 0) {
- 		info->updateThreadRunning = false;
-+		if (info->damageSem >= 0)
-+			release_sem(info->damageSem);
- 		status_t result;
- 		wait_for_thread(info->updateThread, &result);
- 		info->updateThread = -1;
- 	}
-+	info->damageMode = false;
-+	info->damageOwner = NULL;
-+	if (info->damageSem >= 0) {
-+		delete_sem(info->damageSem);
-+		info->damageSem = -1;
-+	}
- 
- 	if (info->displayResourceId > 0) {
- 		MutexLocker commandLocker(&info->commandLock);
-@@ -743,6 +838,17 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
- 		sharedInfo.current_mode.space = B_RGB32;
- 	}
- 
-+	B_INITIALIZE_SPINLOCK(&info->damageLock);
-+	info->damageMode = false;
-+	info->damageOwner = NULL;
-+	info->damageLeft = info->damageTop = INT32_MAX;
-+	info->damageRight = info->damageBottom = -1;
-+	info->damageSem = create_sem(0, "virtio_gpu damage");
-+	if (info->damageSem < B_OK) {
-+		status = info->damageSem;
-+		goto error;
-+	}
-+
- 	info->updateThreadRunning = true;
- 	info->updateThread = spawn_kernel_thread(virtio_update_thread,
- 		"virtio_gpu update", B_DISPLAY_PRIORITY, info);
-@@ -808,6 +914,13 @@ virtio_gpu_free(void* cookie)
- 	virtio_gpu_driver_info* info = handle->info;
- 
- 	MutexLocker openLocker(&info->openLock);
-+	// app_server gone: the whole screen again, as nothing says what changes
-+	if (info->damageOwner == handle) {
-+		info->damageMode = false;
-+		info->damageOwner = NULL;
-+		if (info->damageSem >= 0)
-+			release_sem(info->damageSem);
-+	}
- 	if (--info->openCount == 0)
- 		virtio_gpu_teardown_display(info);
- 
-@@ -917,6 +1030,52 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
- 			return user_memcpy(buffer, &size, sizeof(size));
- 		}
- 
-+		case VIRTIO_GPU_SET_UPDATE_MODE:
-+		{
-+			// app_server, when it says what it changes: only that is sent
-+			uint32 mode;
-+			if (length != sizeof(mode))
-+				return B_BAD_VALUE;
-+			if (user_memcpy(&mode, buffer, sizeof(mode)) != B_OK)
-+				return B_BAD_ADDRESS;
-+			if (mode > VIRTIO_GPU_UPDATE_DAMAGE)
-+				return B_BAD_VALUE;
-+			MutexLocker openLocker(&info->openLock);
-+			if (info->damageSem < 0)
-+				return B_NO_INIT;
-+			info->damageMode = mode == VIRTIO_GPU_UPDATE_DAMAGE;
-+			info->damageOwner = info->damageMode ? handle : NULL;
-+			// the whole screen once, in either mode
-+			release_sem(info->damageSem);
-+			return B_OK;
-+		}
-+
-+		case VIRTIO_GPU_DAMAGE:
-+		{
-+			virtio_gpu_damage damage;
-+			if (length != sizeof(damage))
-+				return B_BAD_VALUE;
-+			if (user_memcpy(&damage, buffer, sizeof(damage)) != B_OK)
-+				return B_BAD_ADDRESS;
-+			if (damage.left > damage.right || damage.top > damage.bottom)
-+				return B_OK;
-+			cpu_status state = disable_interrupts();
-+			acquire_spinlock(&info->damageLock);
-+			if (damage.left < info->damageLeft)
-+				info->damageLeft = damage.left;
-+			if (damage.top < info->damageTop)
-+				info->damageTop = damage.top;
-+			if (damage.right > info->damageRight)
-+				info->damageRight = damage.right;
-+			if (damage.bottom > info->damageBottom)
-+				info->damageBottom = damage.bottom;
-+			release_spinlock(&info->damageLock);
-+			restore_interrupts(state);
-+			if (info->damageSem >= 0)
-+				release_sem_etc(info->damageSem, 1, B_DO_NOT_RESCHEDULE);
-+			return B_OK;
-+		}
-+
- 		default:
- 			ERROR("ioctl: unknown message %" B_PRIx32 "\n", op);
- 			break;
-@@ -987,6 +1146,7 @@ virtio_gpu_init_driver(device_node* node, void** cookie)
- 	info->commandArea = -1;
- 	info->commandDone = -1;
- 	info->updateThread = -1;
-+	info->damageSem = -1;
- 	mutex_init(&info->openLock, "virtio_gpu open lock");
- 
- 	info->node = node;
-diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index aedebafb..78ada285 100644
---- a/src/servers/app/Desktop.cpp
-+++ b/src/servers/app/Desktop.cpp
-@@ -1224,6 +1224,7 @@ Desktop::LockDirectScreen(team_id team)
- 	status_t status = fDirectScreenLock.LockWithTimeout(1000000L);
- 	if (status == B_OK) {
- 		fDirectScreenTeam = team;
-+		renku_direct_drawing(true);
- 		if (fCompositor.IsSet())
- 			fCompositor->ScreenTaken();
- 	}
-@@ -1238,6 +1239,7 @@ Desktop::UnlockDirectScreen(team_id team)
- 	if (fDirectScreenTeam == team) {
- 		fDirectScreenLock.Unlock();
- 		fDirectScreenTeam = -1;
-+		renku_direct_drawing(false);
- 		if (fCompositor.IsSet())
- 			fCompositor->ScreenReleased();
- 		return B_OK;
-@@ -4534,6 +4536,7 @@ Desktop::_SetCurrentWorkspaceConfiguration()
- 
- 		debug_thread(fDirectScreenTeam);
- 		fDirectScreenTeam = -1;
-+		renku_direct_drawing(false);
- 	} else
- 		fDirectScreenLock.Unlock();
- 
-diff --git a/src/servers/app/DirectWindowInfo.cpp b/src/servers/app/DirectWindowInfo.cpp
-index 8be42e35..af2aac79 100644
---- a/src/servers/app/DirectWindowInfo.cpp
-+++ b/src/servers/app/DirectWindowInfo.cpp
-@@ -17,6 +17,7 @@
- #include <Autolock.h>
- #include <kernel.h>
- 
-+#include "HWInterface.h"
- #include "RenderingBuffer.h"
- #include "clipping.h"
- 
-@@ -40,6 +41,9 @@ DirectWindowInfo::DirectWindowInfo()
- 
- 	fSem = create_sem(0, "direct sem");
- 	fAcknowledgeSem = create_sem(0, "direct sem ack");
-+
-+	// it draws to the screen itself from now on
-+	renku_direct_drawing(true);
- }
- 
- 
-@@ -52,6 +56,8 @@ DirectWindowInfo::~DirectWindowInfo()
- 	delete_area(fBufferArea);
- 	delete_sem(fSem);
- 	delete_sem(fAcknowledgeSem);
-+
-+	renku_direct_drawing(false);
- }
- 
- 
-diff --git a/src/servers/app/drawing/HWInterface.cpp b/src/servers/app/drawing/HWInterface.cpp
-index dded7e43..cb30da7a 100644
---- a/src/servers/app/drawing/HWInterface.cpp
-+++ b/src/servers/app/drawing/HWInterface.cpp
-@@ -855,6 +855,24 @@ HWInterface::_DrawCursor(IntRect area) const
- void
- HWInterface::_CopyToFront(uint8* src, uint32 srcBPR, int32 x, int32 y,
- 	int32 right, int32 bottom) const
-+{
-+	_CopyToFrontBits(src, srcBPR, x, y, right, bottom);
-+	// the part of the screen that changed, in its own coordinates (a turned
-+	// screen: all of it, rather than turning the rectangle)
-+	if (fRotation != 0) {
-+		RenderingBuffer* frontBuffer = FrontBuffer();
-+		if (frontBuffer != NULL) {
-+			_FrontChanged(0, 0, frontBuffer->Width() - 1,
-+				frontBuffer->Height() - 1);
-+		}
-+	} else
-+		_FrontChanged(x, y, right, bottom);
-+}
-+
-+
-+void
-+HWInterface::_CopyToFrontBits(uint8* src, uint32 srcBPR, int32 x, int32 y,
-+	int32 right, int32 bottom) const
- {
- 	if (fRotation != 0) {
- 		_CopyToFrontRotated(src, srcBPR, x, y, right, bottom);
-diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
-index 3fcfe660..5770a084 100644
---- a/src/servers/app/drawing/HWInterface.h
-+++ b/src/servers/app/drawing/HWInterface.h
-@@ -81,6 +81,11 @@ public:
- };
- 
- 
-+// An application draws to the screen itself (BDirectWindow, BWindowScreen):
-+// app_server no longer knows all that changes on it. Counted.
-+void renku_direct_drawing(bool start);
-+
-+
- class HWInterface : protected MultiLocker {
- public:
- 								HWInterface();
-@@ -266,6 +271,12 @@ protected:
- 	// does the actual transfer and handles color space conversion
- 			void				_CopyToFront(uint8* src, uint32 srcBPR, int32 x,
- 									int32 y, int32 right, int32 bottom) const;
-+			void				_CopyToFrontBits(uint8* src, uint32 srcBPR,
-+									int32 x, int32 y, int32 right,
-+									int32 bottom) const;
-+	// what _CopyToFront() changed on the screen (inclusive)
-+	virtual	void				_FrontChanged(int32 left, int32 top,
-+									int32 right, int32 bottom) const {}
- 			void				_CopyToFrontRotated(const uint8* src,
- 									uint32 srcBPR, int32 x, int32 y,
- 									int32 right, int32 bottom) const;
-diff --git a/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp b/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
-index 62c45924..e0b566dd 100644
---- a/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
-+++ b/src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp
-@@ -44,6 +44,8 @@
- #include <String.h>
- #include <StringList.h>
- 
-+#include <virtio_info.h>
-+
- #include "AccelerantBuffer.h"
- #include "MallocBuffer.h"
- #include "Overlay.h"
-@@ -103,6 +105,7 @@ AccelerantHWInterface::AccelerantHWInterface()
- 	:
- 	HWInterface(),
- 	fCardFD(-1),
-+	fDamageHints(false),
- 	fAccelerantImage(-1),
- 	fAccelerantHook(NULL),
- 	fEngineToken(NULL),
-@@ -214,8 +217,19 @@ AccelerantHWInterface::Initialize()
- 				continue;
- 			}
- 
--			if (_OpenAccelerant(fCardFD) == B_OK)
-+			if (_OpenAccelerant(fCardFD) == B_OK) {
-+				// virtio_gpu sends the whole screen to the host 50 times a
-+				// second unless it is told what changes: told, an idle
-+				// screen costs nothing. Its own ioctls, so only to it.
-+				char signature[B_FILE_NAME_LENGTH];
-+				if (ioctl(fCardFD, B_GET_ACCELERANT_SIGNATURE, signature,
-+						sizeof(signature)) == 0
-+					&& strcmp(signature, "virtio_gpu.accelerant") == 0) {
-+					fDamageHints = true;
-+					_UpdateDamageMode();
-+				}
- 				break;
-+			}
- 
- 			close(fCardFD);
- 			// _OpenAccelerant() failed, try to open next graphics card
-@@ -1723,6 +1737,53 @@ AccelerantHWInterface::_CopyBackToFront(/*const*/ BRegion& region)
- // #pragma mark -
- 
- 
-+// Applications that draw to the screen themselves, and the interface that
-+// sends virtio_gpu what changes (there is one screen).
-+static int32 sDirectDrawers = 0;
-+static AccelerantHWInterface* volatile sDamageInterface = NULL;
-+	// set once, when the screen is opened
-+
-+
-+void
-+renku_direct_drawing(bool start)
-+{
-+	atomic_add(&sDirectDrawers, start ? 1 : -1);
-+	AccelerantHWInterface* interface = sDamageInterface;
-+	if (interface != NULL)
-+		interface->_UpdateDamageMode();
-+}
-+
-+
-+/*!	Damage mode while app_server knows all that changes on the screen:
-+	while nothing draws to it directly.
-+*/
-+void
-+AccelerantHWInterface::_UpdateDamageMode()
-+{
-+	if (!fDamageHints)
-+		return;
-+	sDamageInterface = this;
-+	uint32 mode = atomic_get(&sDirectDrawers) > 0
-+		? VIRTIO_GPU_UPDATE_ALL : VIRTIO_GPU_UPDATE_DAMAGE;
-+	if (ioctl(fCardFD, VIRTIO_GPU_SET_UPDATE_MODE, &mode, sizeof(mode)) != 0) {
-+		// a driver from before it: it sends everything anyway
-+		fDamageHints = false;
-+		sDamageInterface = NULL;
-+	}
-+}
-+
-+
-+void
-+AccelerantHWInterface::_FrontChanged(int32 left, int32 top, int32 right,
-+	int32 bottom) const
-+{
-+	if (!fDamageHints || atomic_get(&sDirectDrawers) > 0)
-+		return;
-+	virtio_gpu_damage damage = { left, top, right, bottom };
-+	ioctl(fCardFD, VIRTIO_GPU_DAMAGE, &damage, sizeof(damage));
-+}
-+
-+
- void
- AccelerantHWInterface::_DrawCursor(IntRect area) const
- {
-diff --git a/src/servers/app/drawing/interface/local/AccelerantHWInterface.h b/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
-index 5158bf71..dd04eeb3 100644
---- a/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
-+++ b/src/servers/app/drawing/interface/local/AccelerantHWInterface.h
-@@ -99,8 +99,13 @@ protected:
- 	virtual	void				_CopyBackToFront(/*const*/ BRegion& region);
- 
- 	virtual	void				_DrawCursor(IntRect area) const;
-+	virtual	void				_FrontChanged(int32 left, int32 top,
-+									int32 right, int32 bottom) const;
- 
- private:
-+	friend void renku_direct_drawing(bool start);
-+
-+			void				_UpdateDamageMode();
- 			int					_OpenGraphicsDevice(int deviceNumber);
- 			bool				_RecursiveScan(const char* directory, int deviceNumber,
- 									int& count, char* _path);
-@@ -126,6 +131,9 @@ private:
- 
- private:
- 			int					fCardFD;
-+			bool				fDamageHints;
-+				// virtio_gpu: told what changes on the screen, it sends the
-+				// host only that (see _FrontChanged())
- 			image_id			fAccelerantImage;
- 			GetAccelerantHook	fAccelerantHook;
- 			engine_token*		fEngineToken;
-diff --git a/src/servers/app/drawing/interface/local/Jamfile b/src/servers/app/drawing/interface/local/Jamfile
-index c8684110..f1c6b034 100644
---- a/src/servers/app/drawing/interface/local/Jamfile
-+++ b/src/servers/app/drawing/interface/local/Jamfile
-@@ -3,6 +3,7 @@ SubDir HAIKU_TOP src servers app drawing interface local ;
- UseLibraryHeaders agg ;
- UsePrivateHeaders app graphics interface shared ;
- UsePrivateHeaders [ FDirName graphics common ] ;
-+UsePrivateHeaders [ FDirName graphics virtio ] ;
- UsePrivateSystemHeaders ;
- 
- UseHeaders [ FDirName $(HAIKU_TOP) src servers app ] ;

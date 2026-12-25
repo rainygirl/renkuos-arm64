@@ -36,10 +36,10 @@ reserved 8K one.
   set_display_mode, with a host size above 8K cut down to it.
 ---
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index e95dce8b..3d71cfa3 100644
+index 513e4355fa..6fc6ba14c1 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-@@ -40,17 +40,16 @@ typedef struct {
+@@ -41,17 +41,16 @@ typedef struct {
  
  	::virtio_queue			cursorQueue;
  
@@ -61,9 +61,9 @@ index e95dce8b..3d71cfa3 100644
 -	bool					updateThreadRunning;
 +	int32					updateThreadRunning;
  
- 	// What app_server changed on the screen (VIRTIO_GPU_SET_UPDATE_MODE,
- 	// VIRTIO_GPU_DAMAGE): in that mode the update thread sends the host only
-@@ -88,6 +87,13 @@ typedef struct {
+ 	area_id					sharedArea;
+ 	virtio_gpu_shared_info* sharedInfo;
+@@ -77,6 +76,13 @@ typedef struct {
  
  #define ROUND_TO_PAGE_SIZE(x) (((x) + (B_PAGE_SIZE) - 1) & ~((B_PAGE_SIZE) - 1))
  
@@ -77,7 +77,7 @@ index e95dce8b..3d71cfa3 100644
  
  #define DEVICE_NAME				"virtio_gpu"
  #define ACCELERANT_NAME	"virtio_gpu.accelerant"
-@@ -137,15 +143,15 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
+@@ -126,15 +132,15 @@ virtio_gpu_drain_queues(virtio_gpu_driver_info* info)
  }
  
  
@@ -99,7 +99,7 @@ index e95dce8b..3d71cfa3 100644
  {
  	struct virtio_gpu_ctrl_hdr *hdr = (struct virtio_gpu_ctrl_hdr *)info->commandBuffer;
  	struct virtio_gpu_ctrl_hdr *responseHdr = (struct virtio_gpu_ctrl_hdr *)response;
-@@ -161,11 +167,9 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
+@@ -150,11 +156,9 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
  		{ 0, 0 },
  	};
  	size_t readCount = 1;
@@ -113,7 +113,7 @@ index e95dce8b..3d71cfa3 100644
  		readCount = 2;
  	}
  	if (!info->virtio->queue_is_empty(info->controlQueue))
-@@ -292,40 +296,99 @@ virtio_gpu_unref(virtio_gpu_driver_info* info, int resourceId)
+@@ -281,40 +285,99 @@ virtio_gpu_unref(virtio_gpu_driver_info* info, int resourceId)
  }
  
  
@@ -201,13 +201,8 @@ index e95dce8b..3d71cfa3 100644
 +	if (listArea < B_OK) {
 +		ERROR("virtio_gpu_attach_backing: no room for %" B_PRIu32 " entries\n", count);
 +		return listArea;
- 	}
- 
--	// Send only the entries in use, in their own descriptor.
--	size_t cmdSize = sizeof(backing.backing)
--		+ backing.backing.nr_entries * sizeof(backing.entries[0]);
--	virtio_gpu_send_cmd(info, &backing, cmdSize, &response, sizeof(response),
--		sizeof(backing.backing));
++	}
++
 +	uint32 listCount;
 +	physical_entry listEntry;
 +	status = virtio_gpu_get_backing_runs(address, size, list, listCount);
@@ -218,11 +213,16 @@ index e95dce8b..3d71cfa3 100644
 +	if (status != B_OK) {
 +		delete_area(listArea);
 +		return status;
-+	}
+ 	}
 +	listEntry.size = count * sizeof(virtio_gpu_mem_entry);
 +	TRACE("virtio_gpu_attach_backing %" B_PRIu32 ": %" B_PRIu32 " runs\n", resourceId,
 +		count);
-+
+ 
+-	// Send only the entries in use, in their own descriptor.
+-	size_t cmdSize = sizeof(backing.backing)
+-		+ backing.backing.nr_entries * sizeof(backing.entries[0]);
+-	virtio_gpu_send_cmd(info, &backing, cmdSize, &response, sizeof(response),
+-		sizeof(backing.backing));
 +	struct virtio_gpu_resource_attach_backing backing = {};
 +	struct virtio_gpu_ctrl_hdr response = {};
 +	backing.hdr.type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
@@ -237,7 +237,7 @@ index e95dce8b..3d71cfa3 100644
  
  	if (response.type != VIRTIO_GPU_RESP_OK_NODATA) {
  		ERROR("virtio_gpu_attach_backing failed: %d\n", response.type);
-@@ -357,6 +420,28 @@ virtio_gpu_detach_backing(virtio_gpu_driver_info* info, int resourceId)
+@@ -346,6 +409,28 @@ virtio_gpu_detach_backing(virtio_gpu_driver_info* info, int resourceId)
  }
  
  
@@ -266,33 +266,16 @@ index e95dce8b..3d71cfa3 100644
  status_t
  virtio_gpu_set_scanout(virtio_gpu_driver_info* info, int scanoutId, int resourceId,
      uint32 width, uint32 height)
-@@ -466,14 +551,14 @@ virtio_update_thread(void *arg)
- {
- 	virtio_gpu_driver_info* info = (virtio_gpu_driver_info*)arg;
+@@ -463,7 +548,7 @@ virtio_update_thread(void *arg)
+ 	const bigtime_t kRefreshInterval = 20000;
+ 	shared->refresh_interval = kRefreshInterval;
  
 -	while (info->updateThreadRunning) {
 +	while (atomic_get(&info->updateThreadRunning) != 0) {
  		bigtime_t start = system_time();
- 		if (info->damageMode) {
- 			// only what changed, at most 50 times a second: an idle screen
- 			// costs neither the guest nor the host anything
- 			status_t status = acquire_sem_etc(info->damageSem, 1,
- 				B_RELATIVE_TIMEOUT, kFullUpdateInterval);
--			if (!info->updateThreadRunning)
-+			if (atomic_get(&info->updateThreadRunning) == 0)
- 				break;
- 			if (!info->damageMode)
- 				continue;
-@@ -515,6 +600,8 @@ virtio_update_thread(void *arg)
- 		virtio_gpu_transfer_to_host_2d(info, info->displayResourceId, info->displayWidth,
- 			info->displayHeight);
- 		virtio_gpu_flush_resource(info, info->displayResourceId, info->displayWidth, info->displayHeight);
-+		// a mode change waits for no more than this frame
-+		commandLocker.Unlock();
- 		bigtime_t delay = system_time() - start;
- 		if (delay < 20000)
- 			snooze(20000 - delay);
-@@ -523,59 +610,73 @@ virtio_update_thread(void *arg)
+ 		const bool complete = atomic_get(&shared->damage_reporting) != 0;
+ 		const bool wasComplete = damage.was_complete;
+@@ -512,59 +597,73 @@ virtio_update_thread(void *arg)
  }
  
  
@@ -399,7 +382,7 @@ index e95dce8b..3d71cfa3 100644
  		sharedInfo.bytes_per_row = width * 4;
  		sharedInfo.current_mode.virtual_width = width;
  		sharedInfo.current_mode.virtual_height = height;
-@@ -585,16 +686,12 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
+@@ -574,16 +673,12 @@ virtio_gpu_set_display_mode(virtio_gpu_driver_info* info, display_mode *mode)
  
  	// failures below only cost host memory or a frame; the update thread
  	// flushes again shortly
@@ -421,17 +404,15 @@ index e95dce8b..3d71cfa3 100644
  }
  
  
-@@ -716,7 +813,7 @@ virtio_gpu_teardown_display(virtio_gpu_driver_info* info)
+@@ -705,24 +800,26 @@ virtio_gpu_teardown_display(virtio_gpu_driver_info* info)
  
  	// stop the update thread first: it uses the resource and the framebuffer
  	if (info->updateThread >= 0) {
 -		info->updateThreadRunning = false;
 +		atomic_set(&info->updateThreadRunning, 0);
- 		if (info->damageSem >= 0)
- 			release_sem(info->damageSem);
  		status_t result;
-@@ -730,18 +827,20 @@ virtio_gpu_teardown_display(virtio_gpu_driver_info* info)
- 		info->damageSem = -1;
+ 		wait_for_thread(info->updateThread, &result);
+ 		info->updateThread = -1;
  	}
  
 -	if (info->displayResourceId > 0) {
@@ -457,7 +438,7 @@ index e95dce8b..3d71cfa3 100644
  	delete_area(info->sharedArea);
  	info->sharedArea = -1;
  	info->sharedInfo = NULL;
-@@ -771,9 +870,6 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+@@ -754,9 +851,6 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
  	{
  		MutexLocker commandLocker(&info->commandLock);
  
@@ -467,7 +448,7 @@ index e95dce8b..3d71cfa3 100644
  		status = virtio_gpu_get_display_info(info, info->displayWidth,
  			info->displayHeight, enabled);
  		if (status == B_OK && !enabled) {
-@@ -786,56 +882,22 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+@@ -769,59 +863,25 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
  		if ((info->features & VIRTIO_GPU_F_EDID) != 0)
  			virtio_gpu_get_edids(info, 0);
  
@@ -496,21 +477,26 @@ index e95dce8b..3d71cfa3 100644
 -		}
 -		info->sharedInfo->max_width = info->framebufferWidth;
 -		info->sharedInfo->max_height = info->framebufferHeight;
-+		info->sharedInfo->max_width = kMaxFramebufferWidth;
-+		info->sharedInfo->max_height = kMaxFramebufferHeight;
- 
+-
 -		status = virtio_gpu_create_2d(info, 1, info->displayWidth,
 -			info->displayHeight);
 -		if (status != B_OK)
 -			goto error;
 -		info->displayResourceId = 1;
++		info->sharedInfo->max_width = kMaxFramebufferWidth;
++		info->sharedInfo->max_height = kMaxFramebufferHeight;
+ 
+-		status = virtio_gpu_attach_backing(info, info->displayResourceId);
+-		if (status != B_OK)
+-			goto error;
 +		// the host's size as the first mode, cut down to the largest one
 +		if (info->displayWidth > kMaxFramebufferWidth)
 +			info->displayWidth = kMaxFramebufferWidth;
 +		if (info->displayHeight > kMaxFramebufferHeight)
 +			info->displayHeight = kMaxFramebufferHeight;
  
--		status = virtio_gpu_attach_backing(info, info->displayResourceId);
+-		status = virtio_gpu_set_scanout(info, 0, info->displayResourceId,
+-			info->displayWidth, info->displayHeight);
 +		display_mode mode = {};
 +		mode.virtual_width = info->displayWidth;
 +		mode.virtual_height = info->displayHeight;
@@ -518,13 +504,8 @@ index e95dce8b..3d71cfa3 100644
 +		status = virtio_gpu_set_display_mode(info, &mode);
  		if (status != B_OK)
  			goto error;
--
--		status = virtio_gpu_set_scanout(info, 0, info->displayResourceId,
--			info->displayWidth, info->displayHeight);
--		if (status != B_OK)
--			goto error;
--	}
--
+ 	}
+ 
 -	{
 -		virtio_gpu_shared_info& sharedInfo = *info->sharedInfo;
 -		sharedInfo.frame_buffer_area = info->framebufferArea;
@@ -533,19 +514,14 @@ index e95dce8b..3d71cfa3 100644
 -		sharedInfo.current_mode.virtual_width = info->displayWidth;
 -		sharedInfo.current_mode.virtual_height = info->displayHeight;
 -		sharedInfo.current_mode.space = B_RGB32;
- 	}
- 
- 	B_INITIALIZE_SPINLOCK(&info->damageLock);
-@@ -849,7 +911,7 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
- 		goto error;
- 	}
- 
+-	}
+-
 -	info->updateThreadRunning = true;
 +	atomic_set(&info->updateThreadRunning, 1);
  	info->updateThread = spawn_kernel_thread(virtio_update_thread,
  		"virtio_gpu update", B_DISPLAY_PRIORITY, info);
  	if (info->updateThread < B_OK) {
-@@ -1025,8 +1087,8 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+@@ -990,8 +1050,8 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  				if ((info->features & VIRTIO_GPU_F_EDID) != 0)
  					virtio_gpu_get_edids(info, 0);
  			}

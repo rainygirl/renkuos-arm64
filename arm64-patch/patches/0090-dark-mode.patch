@@ -35,10 +35,10 @@ Adapted here:
   air/OS, applied to this tree's version of the file.
 ---
 diff --git a/headers/os/interface/InterfaceDefs.h b/headers/os/interface/InterfaceDefs.h
-index a3611b0d..fc05001e 100644
+index 35b40fa28f..cd36214d7f 100644
 --- a/headers/os/interface/InterfaceDefs.h
 +++ b/headers/os/interface/InterfaceDefs.h
-@@ -539,6 +539,14 @@ ui_is_dark()
+@@ -542,6 +542,14 @@ ui_is_dark()
  		> ui_color(B_PANEL_BACKGROUND_COLOR).Brightness();
  }
  
@@ -54,10 +54,10 @@ index a3611b0d..fc05001e 100644
  extern "C" status_t _init_interface_kit_();
  	// for convenience, should be removed including the friend declarations
 diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
-index 91aa3161..5f654cbd 100644
+index 99044a788f..c9368f65ee 100644
 --- a/headers/private/app/ServerProtocol.h
 +++ b/headers/private/app/ServerProtocol.h
-@@ -402,6 +402,10 @@ enum {
+@@ -403,6 +403,10 @@ enum {
  	AS_SET_COMPOSITED_GLASS_OPACITY,
  	AS_GET_COMPOSITED_GLASS_OPACITY,
  
@@ -69,7 +69,7 @@ index 91aa3161..5f654cbd 100644
  };
  
 diff --git a/headers/private/app/ServerReadOnlyMemory.h b/headers/private/app/ServerReadOnlyMemory.h
-index 7170b14d..d8df0b03 100644
+index 7170b14dc7..d8df0b0376 100644
 --- a/headers/private/app/ServerReadOnlyMemory.h
 +++ b/headers/private/app/ServerReadOnlyMemory.h
 @@ -23,6 +23,8 @@ static const int32 kColorWhichCount = kColorWhichLastContinuous + 3;
@@ -82,7 +82,7 @@ index 7170b14d..d8df0b03 100644
  
  
 diff --git a/src/apps/stylededit/StatusView.cpp b/src/apps/stylededit/StatusView.cpp
-index e6daeab4..cd68b521 100644
+index e6daeab4b4..cd68b521ca 100644
 --- a/src/apps/stylededit/StatusView.cpp
 +++ b/src/apps/stylededit/StatusView.cpp
 @@ -75,15 +75,23 @@ StatusView::AttachedToWindow()
@@ -115,7 +115,7 @@ index e6daeab4..cd68b521 100644
  	ResizeToPreferred();
  }
 diff --git a/src/bin/screenmode/screenmode.cpp b/src/bin/screenmode/screenmode.cpp
-index 197b3ce2..3a09b774 100644
+index 197b3ce2b8..3a09b7741a 100644
 --- a/src/bin/screenmode/screenmode.cpp
 +++ b/src/bin/screenmode/screenmode.cpp
 @@ -13,6 +13,7 @@
@@ -228,7 +228,7 @@ index 197b3ce2..3a09b774 100644
  		BPrivate::BPrivateScreen* screen
  			= BPrivate::BPrivateScreen::Get(B_MAIN_SCREEN_ID.id);
 diff --git a/src/kits/interface/HaikuControlLook.cpp b/src/kits/interface/HaikuControlLook.cpp
-index 20eb916d..b0acb463 100644
+index 16f0a5c698..897f4d5121 100644
 --- a/src/kits/interface/HaikuControlLook.cpp
 +++ b/src/kits/interface/HaikuControlLook.cpp
 @@ -43,6 +43,25 @@ static const rgb_color kBlack = { 0, 0, 0, 255 };
@@ -954,7 +954,7 @@ index 20eb916d..b0acb463 100644
  	if (orientation == B_HORIZONTAL)
  		gradient.SetEnd(rect.LeftBottom());
 diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
-index 9dea03be..91bd8788 100644
+index 9dea03bed5..91bd878845 100644
 --- a/src/kits/interface/InterfaceDefs.cpp
 +++ b/src/kits/interface/InterfaceDefs.cpp
 @@ -121,47 +121,51 @@ static const rgb_color _kDefaultColors[kColorWhichCount] = {
@@ -1090,7 +1090,7 @@ index 9dea03be..91bd8788 100644
  BPrivate::GetSystemColor(color_which colorConstant, bool darkVariant)
  {
 diff --git a/src/kits/interface/TextView.cpp b/src/kits/interface/TextView.cpp
-index 5c100ff3..d02fcfdc 100644
+index 4e680d8a47..6e3e96ab5a 100644
 --- a/src/kits/interface/TextView.cpp
 +++ b/src/kits/interface/TextView.cpp
 @@ -912,6 +912,40 @@ BTextView::MessageReceived(BMessage* message)
@@ -1135,7 +1135,7 @@ index 5c100ff3..d02fcfdc 100644
  			if (!IsTypingHidden())
  				Cut(be_clipboard);
 diff --git a/src/kits/interface/textview_support/StyleBuffer.cpp b/src/kits/interface/textview_support/StyleBuffer.cpp
-index 6b08f91b..d05b79f0 100644
+index 6b08f91be1..d05b79f04d 100644
 --- a/src/kits/interface/textview_support/StyleBuffer.cpp
 +++ b/src/kits/interface/textview_support/StyleBuffer.cpp
 @@ -633,3 +633,27 @@ BTextView::StyleBuffer::ContinuousGetStyle(BFont *outFont, uint32* ioMode,
@@ -1167,7 +1167,7 @@ index 6b08f91b..d05b79f0 100644
 +	return replaced;
 +}
 diff --git a/src/kits/interface/textview_support/StyleBuffer.h b/src/kits/interface/textview_support/StyleBuffer.h
-index 6b1064a1..15856c9d 100644
+index 6b1064a1d2..15856c9d31 100644
 --- a/src/kits/interface/textview_support/StyleBuffer.h
 +++ b/src/kits/interface/textview_support/StyleBuffer.h
 @@ -133,6 +133,9 @@ public:
@@ -1181,7 +1181,7 @@ index 6b1064a1..15856c9d 100644
  									InlineInput* input,
  									const BFont** outFont = NULL,
 diff --git a/src/preferences/appearance/Colors.cpp b/src/preferences/appearance/Colors.cpp
-index 7c6e8dc2..167ca22e 100644
+index 7c6e8dc235..167ca22ebe 100644
 --- a/src/preferences/appearance/Colors.cpp
 +++ b/src/preferences/appearance/Colors.cpp
 @@ -103,10 +103,14 @@ get_default_colors(BMessage* message)
@@ -1210,7 +1210,7 @@ index 7c6e8dc2..167ca22e 100644
  	}
  }
 diff --git a/src/preferences/appearance/ColorsView.cpp b/src/preferences/appearance/ColorsView.cpp
-index 625c3e6d..9c2dc5b4 100644
+index 625c3e6d07..9c2dc5b471 100644
 --- a/src/preferences/appearance/ColorsView.cpp
 +++ b/src/preferences/appearance/ColorsView.cpp
 @@ -136,6 +136,23 @@ ColorsView::MessageReceived(BMessage* message)
@@ -1248,7 +1248,7 @@ index 625c3e6d..9c2dc5b4 100644
  	get_current_colors(&fCurrentColors);
  	fPrevColors = fCurrentColors;
 diff --git a/src/preferences/appearance/ColorsView.h b/src/preferences/appearance/ColorsView.h
-index 4e071e8c..53e0d7ed 100644
+index 4e071e8c9f..53e0d7ed20 100644
 --- a/src/preferences/appearance/ColorsView.h
 +++ b/src/preferences/appearance/ColorsView.h
 @@ -72,6 +72,8 @@ private:
@@ -1261,7 +1261,7 @@ index 4e071e8c..53e0d7ed 100644
  
  
 diff --git a/src/preferences/screen/Constants.h b/src/preferences/screen/Constants.h
-index f6df5f59..a750573f 100644
+index f6df5f59e4..a750573f74 100644
 --- a/src/preferences/screen/Constants.h
 +++ b/src/preferences/screen/Constants.h
 @@ -46,6 +46,7 @@ static const uint32 kMsgWorkspaceLayoutChanged = 'wslc';
@@ -1273,7 +1273,7 @@ index f6df5f59..a750573f 100644
  // Constants
  extern const char* kBackgroundsSignature;
 diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
-index 8d43e823..30b24531 100644
+index 666a1fd908..be4a73b355 100644
 --- a/src/preferences/screen/ScreenWindow.cpp
 +++ b/src/preferences/screen/ScreenWindow.cpp
 @@ -29,6 +29,7 @@
@@ -1284,7 +1284,7 @@ index 8d43e823..30b24531 100644
  #include <Catalog.h>
  #include <ControlLook.h>
  #include <Directory.h>
-@@ -751,6 +752,13 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -734,6 +735,13 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		fUIScaleMenu);
  	fUIScaleField->SetAlignment(B_ALIGN_RIGHT);
  
@@ -1298,7 +1298,7 @@ index 8d43e823..30b24531 100644
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -771,6 +779,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -754,6 +762,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
  			.Add(fUIScaleField->CreateLabelLayoutItem(), 0, 8)
  			.Add(fUIScaleField->CreateMenuBarLayoutItem(), 1, 8)
@@ -1306,7 +1306,7 @@ index 8d43e823..30b24531 100644
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -1578,6 +1587,12 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1561,6 +1570,12 @@ ScreenWindow::MessageReceived(BMessage* message)
  			screen.SetBrightness(fOriginalBrightness);
  			fBrightnessSlider->SetValue(fOriginalBrightness * 255);
  
@@ -1319,7 +1319,7 @@ index 8d43e823..30b24531 100644
  			_UpdateActiveMode();
  			break;
  		}
-@@ -1594,6 +1609,20 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1577,6 +1592,20 @@ ScreenWindow::MessageReceived(BMessage* message)
  			break;
  		}
  
@@ -1340,7 +1340,7 @@ index 8d43e823..30b24531 100644
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1710,7 +1739,8 @@ ScreenWindow::_CheckApplyEnabled()
+@@ -1693,7 +1722,8 @@ ScreenWindow::_CheckApplyEnabled()
  	fRevertButton->SetEnabled(columns != fOriginalWorkspacesColumns
  		|| rows != fOriginalWorkspacesRows
  		|| brightness != fOriginalBrightness
@@ -1351,7 +1351,7 @@ index 8d43e823..30b24531 100644
  
  
 diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
-index 9672cd26..8e57dde6 100644
+index acd017c7fc..747ae3e7b1 100644
 --- a/src/preferences/screen/ScreenWindow.h
 +++ b/src/preferences/screen/ScreenWindow.h
 @@ -20,6 +20,7 @@
@@ -1372,10 +1372,10 @@ index 9672cd26..8e57dde6 100644
  			BSlider*		fBrightnessSlider;
  			BMessageRunner*	fBrightnessRunner;
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index f27b642b..bb6ce967 100644
+index d94f266c3f..c3d6758df3 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -3637,6 +3637,30 @@ Desktop::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -3666,6 +3666,30 @@ Desktop::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			break;
  		}
  
@@ -1406,7 +1406,7 @@ index f27b642b..bb6ce967 100644
  		// ToDo: Remove this again. It is a message sent by the
  		// invalidate_on_exit kernel debugger add-on to trigger a redraw
  		// after exiting a kernel debugger session.
-@@ -3709,6 +3733,22 @@ Desktop::_FlushPendingColors()
+@@ -3738,6 +3762,22 @@ Desktop::_FlushPendingColors()
  
  	bool changed[count];
  	LockedDesktopSettings settings(this);
@@ -1429,7 +1429,7 @@ index f27b642b..bb6ce967 100644
  	settings.SetUIColors(fPendingColors, &changed[0]);
  
  	int32 index = 0;
-@@ -3717,6 +3757,7 @@ Desktop::_FlushPendingColors()
+@@ -3746,6 +3786,7 @@ Desktop::_FlushPendingColors()
  	rgb_color color;
  	color_which which = B_NO_COLOR;
  	BMessage clientMessage(B_COLORS_UPDATED);
@@ -1437,7 +1437,7 @@ index f27b642b..bb6ce967 100644
  
  	while (fPendingColors.GetInfo(type, index, &name, &type) == B_OK) {
  		which = which_ui_color(name);
-@@ -3733,8 +3774,13 @@ Desktop::_FlushPendingColors()
+@@ -3762,8 +3803,13 @@ Desktop::_FlushPendingColors()
  
  		// Ensure client only gets list of changed colors
  		clientMessage.AddColor(name, color);
@@ -1452,10 +1452,10 @@ index f27b642b..bb6ce967 100644
  	// Notify client applications
  	BAutolock appListLock(fApplicationsLock);
 diff --git a/src/servers/app/DesktopSettings.cpp b/src/servers/app/DesktopSettings.cpp
-index 8c1bcd22..92310bae 100644
+index eed2b6bf03..ee3171dc8e 100644
 --- a/src/servers/app/DesktopSettings.cpp
 +++ b/src/servers/app/DesktopSettings.cpp
-@@ -86,6 +86,9 @@ DesktopSettingsPrivate::_SetDefaults()
+@@ -122,6 +122,9 @@ DesktopSettingsPrivate::_SetDefaults()
  		sizeof(color_map));
  	memcpy((void*)fShared.colors, BPrivate::kDefaultColors,
  		sizeof(rgb_color) * kColorWhichCount);
@@ -1465,7 +1465,7 @@ index 8c1bcd22..92310bae 100644
  
  	gSubpixelAntialiasing = true;
  	fCompositedDesktop = COMPOSITED_DESKTOP_DEFAULT;
-@@ -381,6 +384,21 @@ DesktopSettingsPrivate::_Load()
+@@ -425,6 +428,21 @@ DesktopSettingsPrivate::_Load()
  					fShared.colors[i] = B_TRANSPARENT_COLOR;
  				}
  			}
@@ -1487,7 +1487,7 @@ index 8c1bcd22..92310bae 100644
  		}
  	}
  
-@@ -542,6 +560,17 @@ DesktopSettingsPrivate::Save(uint32 mask)
+@@ -608,6 +626,17 @@ DesktopSettingsPrivate::Save(uint32 mask)
  				settings.AddInt32(colorName, (const int32&)fShared.colors[i]);
  			}
  
@@ -1505,7 +1505,7 @@ index 8c1bcd22..92310bae 100644
  			BFile file;
  			status = file.SetTo(path.Path(), B_CREATE_FILE | B_ERASE_FILE
  				| B_READ_WRITE);
-@@ -818,6 +847,44 @@ DesktopSettingsPrivate::UIColor(color_which which) const
+@@ -930,6 +959,44 @@ DesktopSettingsPrivate::UIColor(color_which which) const
  }
  
  
@@ -1550,7 +1550,7 @@ index 8c1bcd22..92310bae 100644
  void
  DesktopSettingsPrivate::SetCompositedDesktop(bool composited)
  {
-@@ -1155,6 +1222,13 @@ DesktopSettings::UIColor(color_which which) const
+@@ -1267,6 +1334,13 @@ DesktopSettings::UIColor(color_which which) const
  }
  
  
@@ -1564,7 +1564,7 @@ index 8c1bcd22..92310bae 100644
  bool
  DesktopSettings::CompositedDesktop() const
  {
-@@ -1416,6 +1490,13 @@ LockedDesktopSettings::SetCompositedLampEffect(bool lamp)
+@@ -1541,6 +1615,13 @@ LockedDesktopSettings::SetCompositedLampEffect(bool lamp)
  }
  
  
@@ -1579,10 +1579,10 @@ index 8c1bcd22..92310bae 100644
  LockedDesktopSettings::SetSubpixelAntialiasing(bool subpix)
  {
 diff --git a/src/servers/app/DesktopSettings.h b/src/servers/app/DesktopSettings.h
-index 58ff4511..3c22f50f 100644
+index a845fe0fe5..e70b015b9b 100644
 --- a/src/servers/app/DesktopSettings.h
 +++ b/src/servers/app/DesktopSettings.h
-@@ -70,6 +70,7 @@ public:
+@@ -76,6 +76,7 @@ public:
  			const BMessage*		WorkspacesMessage(int32 index) const;
  
  			rgb_color			UIColor(color_which which) const;
@@ -1590,7 +1590,7 @@ index 58ff4511..3c22f50f 100644
  
  			bool				SubpixelAntialiasing() const;
  			bool				CompositedDesktop() const;
-@@ -113,6 +114,7 @@ public:
+@@ -120,6 +121,7 @@ public:
  
  			void				SetUIColors(const BMessage& colors,
  									bool* changed = NULL);
@@ -1599,7 +1599,7 @@ index 58ff4511..3c22f50f 100644
  			void				SetSubpixelAntialiasing(bool subpix);
  			void				SetCompositedDesktop(bool composited);
 diff --git a/src/servers/app/DesktopSettingsPrivate.h b/src/servers/app/DesktopSettingsPrivate.h
-index 510e7669..03f1c9b8 100644
+index 45ebc65f53..a7e8816bf8 100644
 --- a/src/servers/app/DesktopSettingsPrivate.h
 +++ b/src/servers/app/DesktopSettingsPrivate.h
 @@ -14,6 +14,7 @@
@@ -1610,7 +1610,7 @@ index 510e7669..03f1c9b8 100644
  
  #include "ServerFont.h"
  
-@@ -84,6 +85,11 @@ public:
+@@ -87,6 +88,11 @@ public:
  
  			rgb_color			UIColor(color_which which) const;
  
@@ -1622,7 +1622,7 @@ index 510e7669..03f1c9b8 100644
  			void				SetSubpixelAntialiasing(bool subpix);
  			bool				SubpixelAntialiasing() const;
  			void				SetCompositedDesktop(bool composited);
-@@ -148,6 +154,9 @@ private:
+@@ -156,6 +162,9 @@ private:
  			uint8				fCompositedGlassOpacity;
  			bool				fCompositedLampEffect;
  			BString				fControlLook;
@@ -1633,10 +1633,10 @@ index 510e7669..03f1c9b8 100644
  			server_read_only_memory& fShared;
  };
 diff --git a/src/servers/app/ProfileMessageSupport.cpp b/src/servers/app/ProfileMessageSupport.cpp
-index a390f20a..8731d171 100644
+index 9ee752fb4a..7bcd4a90fa 100644
 --- a/src/servers/app/ProfileMessageSupport.cpp
 +++ b/src/servers/app/ProfileMessageSupport.cpp
-@@ -164,6 +164,7 @@ string_for_message_code(uint32 code)
+@@ -165,6 +165,7 @@ string_for_message_code(uint32 code)
  		// Global function call defs
  		CODE(AS_SET_UI_COLORS);
  		CODE(AS_SET_UI_COLOR);
@@ -1645,7 +1645,7 @@ index a390f20a..8731d171 100644
  		CODE(AS_GET_DECORATOR);
  
 diff --git a/src/servers/app/decorator/DefaultDecorator.cpp b/src/servers/app/decorator/DefaultDecorator.cpp
-index 1aa87494..1e0c898a 100644
+index 112f1735c8..45b4b09b13 100644
 --- a/src/servers/app/decorator/DefaultDecorator.cpp
 +++ b/src/servers/app/decorator/DefaultDecorator.cpp
 @@ -162,7 +162,7 @@ DefaultDecorator::GetComponentColors(Component component, uint8 highlight,
@@ -1666,7 +1666,7 @@ index 1aa87494..1e0c898a 100644
  				_colors[2] = fNonFocusFrameColor;
  				_colors[3] = tint_color(fNonFocusFrameColor,
  					(B_DARKEN_1_TINT + B_NO_TINT) / 2);
-@@ -860,7 +860,7 @@ DefaultDecorator::_DrawBlendedRect(DrawingEngine* engine, const BRect rect,
+@@ -858,7 +858,7 @@ DefaultDecorator::_DrawBlendedRect(DrawingEngine* engine, const BRect rect,
  		startColor = tint_color(colors[COLOR_BUTTON], B_DARKEN_1_TINT);
  		endColor = colors[COLOR_BUTTON_LIGHT];
  	} else {
@@ -1676,7 +1676,7 @@ index 1aa87494..1e0c898a 100644
  	}
  
 diff --git a/src/servers/app/decorator/TabDecorator.cpp b/src/servers/app/decorator/TabDecorator.cpp
-index e5f86135..d3d9efad 100644
+index 736ffec671..4e805a8411 100644
 --- a/src/servers/app/decorator/TabDecorator.cpp
 +++ b/src/servers/app/decorator/TabDecorator.cpp
 @@ -209,24 +209,38 @@ TabDecorator::UpdateColors(DesktopSettings& settings)
@@ -1723,7 +1723,7 @@ index e5f86135..d3d9efad 100644
  TabDecorator::_DoLayout()
  {
 diff --git a/src/servers/app/decorator/TabDecorator.h b/src/servers/app/decorator/TabDecorator.h
-index efb4ef81..55c2ca03 100644
+index 38b37251a5..e6f4ccda97 100644
 --- a/src/servers/app/decorator/TabDecorator.h
 +++ b/src/servers/app/decorator/TabDecorator.h
 @@ -76,6 +76,10 @@ public:

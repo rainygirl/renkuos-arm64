@@ -28,7 +28,7 @@ or fd00:: as the only IPv6 source (and a default route), IPv4 first;
 with 2001:db8:: and a default route, IPv6 first.
 
 diff --git a/src/kits/network/libnetapi/NetworkAddress.cpp b/src/kits/network/libnetapi/NetworkAddress.cpp
-index c3195482..6ef05d5c 100644
+index 41d472d0a3..8840cc1be3 100644
 --- a/src/kits/network/libnetapi/NetworkAddress.cpp
 +++ b/src/kits/network/libnetapi/NetworkAddress.cpp
 @@ -182,16 +182,15 @@ BNetworkAddress::SetTo(const char* host, uint16 port, uint32 flags)
@@ -80,7 +80,7 @@ index c3195482..6ef05d5c 100644
  	fStatus = status;
  	return status;
 diff --git a/src/system/libnetwork/netresolv/net/getaddrinfo.c b/src/system/libnetwork/netresolv/net/getaddrinfo.c
-index b1ad6821..06e94426 100644
+index b1ad68216c..06e9442630 100644
 --- a/src/system/libnetwork/netresolv/net/getaddrinfo.c
 +++ b/src/system/libnetwork/netresolv/net/getaddrinfo.c
 @@ -121,9 +121,23 @@ static const char in6_loopback[] = {

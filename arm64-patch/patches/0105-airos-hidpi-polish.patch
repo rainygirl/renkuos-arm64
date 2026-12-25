@@ -32,7 +32,7 @@ Left out:
   dialogs that dim their parent), which this tree does not have.
 ---
 diff --git a/headers/private/interface/MenuPrivate.h b/headers/private/interface/MenuPrivate.h
-index 1ceb5d34..53f27456 100644
+index 1ceb5d34c8..53f27456e6 100644
 --- a/headers/private/interface/MenuPrivate.h
 +++ b/headers/private/interface/MenuPrivate.h
 @@ -22,7 +22,6 @@ enum menu_states {
@@ -71,7 +71,7 @@ index 1ceb5d34..53f27456 100644
  
  };	// namespace BPrivate
 diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
-index e7ac6fe3..4eb9e263 100644
+index e7ac6fe383..4eb9e26384 100644
 --- a/src/kits/interface/InterfaceDefs.cpp
 +++ b/src/kits/interface/InterfaceDefs.cpp
 @@ -47,7 +47,6 @@
@@ -102,7 +102,7 @@ index e7ac6fe3..4eb9e263 100644
  	BPrivate::gWidthBuffer = NULL;
  
 diff --git a/src/kits/interface/Menu.cpp b/src/kits/interface/Menu.cpp
-index 095bac63..aaf23caa 100644
+index 095bac63b7..aaf23caa87 100644
 --- a/src/kits/interface/Menu.cpp
 +++ b/src/kits/interface/Menu.cpp
 @@ -2700,10 +2700,7 @@ void
@@ -161,7 +161,7 @@ index 095bac63..aaf23caa 100644
  		frame.right += ItemAt(0)->Frame().Height() / 2;
  		fHasSubmenus = true;
 diff --git a/src/kits/interface/MenuItem.cpp b/src/kits/interface/MenuItem.cpp
-index 89020aa9..8037cc2d 100644
+index 89020aa950..8037cc2ddf 100644
 --- a/src/kits/interface/MenuItem.cpp
 +++ b/src/kits/interface/MenuItem.cpp
 @@ -17,7 +17,6 @@
@@ -214,7 +214,7 @@ index 89020aa9..8037cc2d 100644
  
  
 diff --git a/src/kits/interface/MenuPrivate.cpp b/src/kits/interface/MenuPrivate.cpp
-index 4339654f..b1c61ba1 100644
+index 4339654f77..b1c61ba11d 100644
 --- a/src/kits/interface/MenuPrivate.cpp
 +++ b/src/kits/interface/MenuPrivate.cpp
 @@ -8,95 +8,12 @@

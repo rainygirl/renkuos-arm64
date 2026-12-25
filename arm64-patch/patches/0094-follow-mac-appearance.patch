@@ -11,7 +11,7 @@ A dylib from before this sends nothing, and a renku_windows from before
 it ignores the line.
 ---
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index e1e0b26c..548c3479 100644
+index e1e0b26c12..548c3479cf 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -47,6 +47,8 @@

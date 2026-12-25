@@ -192,7 +192,7 @@ Raspberry Pi 5(GICv2), arm64 서버 -- 와 실제 LAN으로의 `--bridged`.
 올라갑니다. MacRenkuOS는 뒤의 것을 이 이름으로 받아가므로 릴리스마다 이
 이름을 유지해야 합니다.
 
-두 ISO 모두 RenkuOS/Source `4e920a21cf` 위에서 빌드합니다. 이 커널은
+두 ISO 모두 RenkuOS/Source `e2d39e62de` 위에서 빌드합니다. 이 커널은
 `madvise(MADV_FREE)`가 잠근 채 두던 캐시를 풀어 주므로, 그 뒤의 `munmap()`이
 더 이상 "double lock" 패닉을 내지 않습니다. 이미지에 들어가는 RENKU Apps
 패키지는 RENKU Apps가 배포하는 바로 그 파일입니다(`0071`; ISO는
@@ -658,8 +658,8 @@ app_server는 그림 확대·축소를 NEON으로 합니다(`0123`). virtio 장�
 폴링하고(`0128`), TCP는 타이머 스레드를 거치지 않고 ACK를 보냅니다(`0129`):
 맥에서 받기 58 -> 약 180 MB/s, 대신 RenkuOS가 쉴 때 맥 코어 하나의 약 1%를 더
 씁니다. 프로그램은 커널처럼 ARMv8.1 원자 명령을 쓰고(`0130`, 원자적 덧셈 두 배),
-libroot는 Arm의 최적화된 문자열 함수를(`0132`, 2~4배), app_server는 알파·단색
-채우기에 NEON을 씁니다(`0131`, 3.2배와 +25%). 작은 파일 만들고 지우기는 14%
+libroot는 Arm의 최적화된 문자열 함수를(`0132`, 2~4배), app_server는 단색
+채우기에 NEON을 씁니다(`0131`, +25%. 알파 채우기는 이제 upstream에 있음). 작은 파일 만들고 지우기는 14%
 빨라졌습니다(`0133`). 이것들은 arm64에서 동작하게 된 `profile`(`0127`)로
 찾았습니다. `tests/perf-bench.sh`가 실행 중인 RenkuOS에서 이것들을 재고, CI는
 그 숫자를 추세에 남깁니다(그리기는 `renku_drawbench`, `0124`, RenkuOS가 쉴 때

@@ -17,7 +17,7 @@ shutdown (seen in CI with renku_windows, and with renku_macfs before 0077).
 
 ---
 diff --git a/headers/private/app/RegistrarDefs.h b/headers/private/app/RegistrarDefs.h
-index 0bb5d854..06ece565 100644
+index 0bb5d8545b..06ece5655a 100644
 --- a/headers/private/app/RegistrarDefs.h
 +++ b/headers/private/app/RegistrarDefs.h
 @@ -32,6 +32,9 @@ extern const char* kRAppLooperPortName;
@@ -31,7 +31,7 @@ index 0bb5d854..06ece565 100644
  
  // message constants
 diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
-index 5ff14e54..061bb9a8 100644
+index 5ff14e5440..061bb9a8e4 100644
 --- a/src/bin/renku_clipboard/renku_clipboard.cpp
 +++ b/src/bin/renku_clipboard/renku_clipboard.cpp
 @@ -788,5 +788,7 @@ main(int argc, char** argv)
@@ -44,7 +44,7 @@ index 5ff14e54..061bb9a8 100644
 +	_exit(0);
  }
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index a41cabcd..71cb73a4 100644
+index a41cabcd83..71cb73a44e 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -435,5 +435,9 @@ main()
@@ -59,7 +59,7 @@ index a41cabcd..71cb73a4 100644
 +	_exit(0);
  }
 diff --git a/src/servers/debug/DebugServer.cpp b/src/servers/debug/DebugServer.cpp
-index b4a09fcc..b988581a 100644
+index b4a09fcc75..b988581a0e 100644
 --- a/src/servers/debug/DebugServer.cpp
 +++ b/src/servers/debug/DebugServer.cpp
 @@ -1041,6 +1041,13 @@ TeamDebugHandler::_HandleMessage(DebugMessage *message)
@@ -77,7 +77,7 @@ index b4a09fcc..b988581a 100644
  		&& _AreGUIServersAlive() && _InitGUI() == B_OK) {
  		// normal app -- tell the user
 diff --git a/src/servers/registrar/TRoster.cpp b/src/servers/registrar/TRoster.cpp
-index 1b1733d0..7b590cab 100644
+index 1b1733d072..7b590cabc3 100644
 --- a/src/servers/registrar/TRoster.cpp
 +++ b/src/servers/registrar/TRoster.cpp
 @@ -136,7 +136,8 @@ TRoster::TRoster()
@@ -108,7 +108,7 @@ index 1b1733d0..7b590cab 100644
  		_SaveRosterSettings();
  }
 diff --git a/src/servers/registrar/TRoster.h b/src/servers/registrar/TRoster.h
-index f0954bc9..c6974bbe 100644
+index f0954bc9a4..c6974bbec7 100644
 --- a/src/servers/registrar/TRoster.h
 +++ b/src/servers/registrar/TRoster.h
 @@ -124,6 +124,7 @@ private:

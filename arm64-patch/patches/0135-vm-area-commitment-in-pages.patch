@@ -30,7 +30,7 @@ then asking for 1 GiB of private RW memory:
   in round 26, where RAM and swap run out.
 
 diff --git a/src/system/kernel/vm/vm.cpp b/src/system/kernel/vm/vm.cpp
-index 370a59d..0bdb1b4 100644
+index 9ecf45dbbd..05872a6043 100644
 --- a/src/system/kernel/vm/vm.cpp
 +++ b/src/system/kernel/vm/vm.cpp
 @@ -590,8 +590,9 @@ get_area_page_protection(VMArea* area, addr_t pageAddress)
@@ -58,7 +58,7 @@ index 370a59d..0bdb1b4 100644
  	}
  
  	const size_t bytes = area_page_protections_size(area->Size());
-@@ -1140,18 +1141,8 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
+@@ -1158,18 +1159,8 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
  		error = cache->Resize(cache->virtual_base + firstNewSize, resizePriority);
  		ASSERT_ALWAYS(error == B_OK);
  
@@ -79,7 +79,7 @@ index 370a59d..0bdb1b4 100644
  	} else {
  		// Reuse the existing cache.
  		error = vm_map_cache(addressSpace, cache, secondCacheOffset,
-@@ -1213,6 +1204,20 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
+@@ -1231,6 +1222,20 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
  		free_etc(areaOldProtections, allocationFlags);
  	}
  

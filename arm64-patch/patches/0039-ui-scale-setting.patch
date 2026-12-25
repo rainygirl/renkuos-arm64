@@ -4,27 +4,29 @@ The UI scale is the default font size: controls, window borders, icons and
 the cursor all follow it. Setting it meant changing four font sizes by hand,
 and once chosen they stuck, whatever display the system booted on.
 
-The Screen preferences get a "UI scale" menu. 100%, 150% and 200% size the
-plain, bold, fixed and menu fonts to 12, 18 and 24 pt. "Automatic" sizes them
-by the display's pixel density, the way app_server does when no sizes were
-chosen, and leaves "auto" in ~/config/settings/system/app_server/ui_scale:
-app_server then picks the scale on every start, ignoring the saved sizes.
-A font size chosen by hand in Appearance shows as "Custom". The choice also
+The Screen preferences get a "UI scale" menu. 100%, 150% and 200% set the
+UI scale Appearance sets too (upstream's set_ui_scale(), 471796f0ea).
+"Automatic" sets it by the display's pixel density, the way app_server does
+when no sizes were chosen (0037), and leaves "auto" in
+~/config/settings/system/app_server/ui_scale: app_server then picks the
+scale on every start, ignoring the saved one. A scale chosen in Appearance
+other than these shows as "Custom". The choice also
 goes to ~/config/settings/rretina_resize as host_scale (1 for Automatic), so
 on QEMU's virtio-gpu the screen follows the host window at that many pixels
-per point - sharp on a Retina Mac. Afterwards Screen offers to restart
-Tracker and Deskbar so the desktop picks the new size up at once.
+per point - sharp on a Retina Mac. Running applications take the new scale
+up at once (B_FONTS_UPDATED); Screen offers to restart Tracker and Deskbar
+so that the desktop is laid out for it.
 The Screen window also follows a mode change it did not make (the resize
 helper following a QEMU window): its resolution menu and monitor view show
 the new mode, which also becomes the one Revert goes back to.
 
 Ported from renkuos-apps/renku-retina (patch 0003), the same project as
 0037-app-server-dpi-ui-scale -- see that patch for why this is baked
-into the image rather than left to a later pkgman install. Applies
-cleanly as-is to this port's pinned commit.
+into the image rather than left to a later pkgman install. Before
+upstream had a UI scale, this set the four font sizes (12, 18, 24 pt).
 
 diff --git a/src/preferences/screen/Constants.h b/src/preferences/screen/Constants.h
-index 4d2f029a..f6df5f59 100644
+index 4d2f029a78..f6df5f59e4 100644
 --- a/src/preferences/screen/Constants.h
 +++ b/src/preferences/screen/Constants.h
 @@ -45,6 +45,7 @@ static const uint32 MAKE_INITIAL_MSG = 'mkin';
@@ -36,7 +38,7 @@ index 4d2f029a..f6df5f59 100644
  // Constants
  extern const char* kBackgroundsSignature;
 diff --git a/src/preferences/screen/ScreenWindow.cpp b/src/preferences/screen/ScreenWindow.cpp
-index 5ad49147..8d43e823 100644
+index 5ad491479b..666a1fd908 100644
 --- a/src/preferences/screen/ScreenWindow.cpp
 +++ b/src/preferences/screen/ScreenWindow.cpp
 @@ -20,6 +20,7 @@
@@ -47,18 +49,11 @@ index 5ad49147..8d43e823 100644
  #include <strings.h>
  
  #include <algorithm>
-@@ -71,6 +72,129 @@
+@@ -71,6 +72,112 @@
  #include "multimon.h"	// the usual: DANGER WILL, ROBINSON!
  
  
-+extern void _set_system_font_(const char* which, font_family family,
-+	font_style style, float size);
-+
-+
 +// #pragma mark - UI scale
-+
-+
-+static const float kDefaultFontSize = 12.0f;
 +
 +
 +/*!	The scale app_server picks when the UI scale is "Automatic": the display's
@@ -101,8 +96,8 @@ index 5ad49147..8d43e823 100644
 +}
 +
 +
-+/*!	app_server reads this file at startup: "auto" makes it size the fonts by
-+	automatic_ui_scale() instead of the saved sizes.
++/*!	app_server reads this file at startup: "auto" makes it pick the scale by
++	automatic_ui_scale() instead of the saved one.
 +*/
 +static bool
 +ui_scale_is_automatic()
@@ -156,16 +151,6 @@ index 5ad49147..8d43e823 100644
 +
 +
 +static void
-+set_system_font_size(const char* which, const BFont* font, float size)
-+{
-+	font_family family;
-+	font_style style;
-+	font->GetFamilyAndStyle(&family, &style);
-+	_set_system_font_(which, family, style, size);
-+}
-+
-+
-+static void
 +restart_desktop()
 +{
 +	// launch_daemon starts them again
@@ -177,7 +162,7 @@ index 5ad49147..8d43e823 100644
  #undef B_TRANSLATION_CONTEXT
  #define B_TRANSLATION_CONTEXT "Screen"
  
-@@ -604,6 +728,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -604,6 +711,29 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			fTVStandardField->Hide();
  	}
  
@@ -207,7 +192,7 @@ index 5ad49147..8d43e823 100644
  	BLayoutBuilder::Group<>(outerControlsView)
  		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
  			.Add(fResolutionField->CreateLabelLayoutItem(), 0, 0)
-@@ -622,6 +769,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -622,6 +752,8 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 6)
  			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 7)
  			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 7)
@@ -216,15 +201,15 @@ index 5ad49147..8d43e823 100644
  		.End();
  
  	// TODO: we don't support getting the screen's preferred settings
-@@ -660,6 +809,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
+@@ -660,6 +792,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
  		.SetInsets(B_USE_WINDOW_SPACING);
  
  	_UpdateControls();
-+	_MarkUIScale();
++	_MarkUIScale(ui_scale());
  	_UpdateMonitor();
  
  	MoveOnScreen();
-@@ -1188,6 +1338,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
+@@ -1188,6 +1321,18 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
  		MoveTo((frame.Width() - Frame().Width()) / 2,
  			(frame.Height() - Frame().Height()) / 2);
  	}
@@ -243,7 +228,7 @@ index 5ad49147..8d43e823 100644
  }
  
  
-@@ -1424,6 +1586,14 @@ ScreenWindow::MessageReceived(BMessage* message)
+@@ -1424,6 +1569,14 @@ ScreenWindow::MessageReceived(BMessage* message)
  			_Apply();
  			break;
  
@@ -258,15 +243,15 @@ index 5ad49147..8d43e823 100644
  		case MAKE_INITIAL_MSG:
  			// user pressed "keep" in confirmation dialog
  			fModified = true;
-@@ -1683,3 +1853,74 @@ ScreenWindow::_Apply()
+@@ -1683,3 +1836,61 @@ ScreenWindow::_Apply()
  		alert->Go();
  	}
  }
 +
 +
-+/*!	Sets the UI scale - the size of the default fonts, which controls,
-+	window borders, icons and the cursor all follow - to \a scale, or to the
-+	automatic one for 0.
++/*!	Sets the UI scale - the one Appearance sets too, which the fonts,
++	controls, window borders, icons and the cursor all follow - to \a scale,
++	or to the automatic one for 0.
 +*/
 +void
 +ScreenWindow::_SetUIScale(float scale)
@@ -275,24 +260,14 @@ index 5ad49147..8d43e823 100644
 +	if (automatic)
 +		scale = automatic_ui_scale();
 +
-+	const float size = roundf(kDefaultFontSize * scale);
-+	set_system_font_size("plain", be_plain_font, size);
-+	set_system_font_size("bold", be_bold_font, size);
-+	set_system_font_size("fixed", be_fixed_font, size);
-+
-+	menu_info info;
-+	if (get_menu_info(&info) == B_OK) {
-+		info.font_size = size;
-+		set_menu_info(&info);
-+	}
-+
++	set_ui_scale(scale);
 +	set_ui_scale_automatic(automatic);
 +	set_host_scale(automatic ? 1.0f : scale);
-+	_MarkUIScale();
++	_MarkUIScale(scale);
 +
 +	BAlert* alert = new BAlert(B_TRANSLATE("UI scale"),
-+		B_TRANSLATE("The new scale applies to applications started from now "
-+			"on. Restart Tracker and Deskbar now to apply it to the desktop?"),
++		B_TRANSLATE("Running applications take the new scale up at once. "
++			"Restart Tracker and Deskbar now to lay the desktop out for it?"),
 +		B_TRANSLATE("Later"), B_TRANSLATE("Restart desktop"));
 +	alert->SetShortcut(0, B_ESCAPE);
 +	if (alert->Go() == 1)
@@ -300,25 +275,22 @@ index 5ad49147..8d43e823 100644
 +}
 +
 +
++/*!	Marks the menu item for \a current, the scale now in use: ui_scale()
++	changes only once B_FONTS_UPDATED has arrived, so after set_ui_scale()
++	the caller passes the scale it asked for.
++*/
 +void
-+ScreenWindow::_MarkUIScale()
++ScreenWindow::_MarkUIScale(float current)
 +{
 +	BMenuItem* marked = NULL;
 +	if (ui_scale_is_automatic())
 +		marked = fUIScaleMenu->ItemAt(0);
 +	else {
-+		// the menu font size is app_server's current one (be_plain_font
-+		// is this application's copy from its start)
-+		menu_info info;
-+		float size = kDefaultFontSize;
-+		if (get_menu_info(&info) == B_OK)
-+			size = info.font_size;
 +		for (int32 i = 0; BMenuItem* item = fUIScaleMenu->ItemAt(i); i++) {
 +			float scale;
 +			if (item->Message() != NULL
 +				&& item->Message()->FindFloat("scale", &scale) == B_OK
-+				&& scale > 0.0f
-+				&& roundf(kDefaultFontSize * scale) == size) {
++				&& scale > 0.0f && scale == current) {
 +				marked = item;
 +				break;
 +			}
@@ -334,7 +306,7 @@ index 5ad49147..8d43e823 100644
 +	}
 +}
 diff --git a/src/preferences/screen/ScreenWindow.h b/src/preferences/screen/ScreenWindow.h
-index dcc4c21c..9672cd26 100644
+index dcc4c21c8b..acd017c7fc 100644
 --- a/src/preferences/screen/ScreenWindow.h
 +++ b/src/preferences/screen/ScreenWindow.h
 @@ -64,6 +64,9 @@ private:
@@ -342,7 +314,7 @@ index dcc4c21c..9672cd26 100644
  			void			_Apply();
  
 +			void			_SetUIScale(float scale);
-+			void			_MarkUIScale();
++			void			_MarkUIScale(float current);
 +
  			status_t		_WriteVesaModeFile(const screen_mode& mode) const;
  			bool			_IsVesa() const { return fIsVesa; }
@@ -357,7 +329,7 @@ index dcc4c21c..9672cd26 100644
  			BSlider*		fBrightnessSlider;
  			BMessageRunner*	fBrightnessRunner;
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 18719560..aedebafb 100644
+index f0cbaf88a2..7bf8f9420d 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -34,6 +34,7 @@
@@ -368,7 +340,7 @@ index 18719560..aedebafb 100644
  #include <FindDirectory.h>
  #include <Message.h>
  #include <MessageFilter.h>
-@@ -549,6 +550,25 @@ Desktop::_AutomaticUIScale(Screen* screen)
+@@ -551,6 +552,25 @@ Desktop::_AutomaticUIScale(Screen* screen)
  }
  
  
@@ -394,31 +366,28 @@ index 18719560..aedebafb 100644
  status_t
  Desktop::Init()
  {
-@@ -639,10 +659,14 @@ Desktop::Init()
+@@ -643,9 +663,12 @@ Desktop::Init()
  			HWInterface()->SetBrightness(stored->brightness);
  	}
  
--	// now that the mode is set, see if we should increase the default font size
+-	// now that the mode is set, pick a scale for high resolution screens
 -	if (fSettings->DefaultPlainFont() == *gFontManager->DefaultPlainFont()
 -			&& !fSettings->DidLoadFontSettings()) {
--		float fontSize = fSettings->DefaultPlainFont().Size();
-+	// now that the mode is set, see if we should increase the default font
-+	// size: when no sizes were chosen, or the UI scale is set to automatic
++	// now that the mode is set, pick a scale for high resolution screens:
++	// when no sizes were chosen, or the UI scale is set to automatic
 +	const bool automaticScale = _UIScaleIsAutomatic();
 +	if (automaticScale
 +		|| (fSettings->DefaultPlainFont() == *gFontManager->DefaultPlainFont()
 +			&& !fSettings->DidLoadFontSettings())) {
-+		float fontSize = automaticScale
-+			? DEFAULT_FONT_SIZE : fSettings->DefaultPlainFont().Size();
+ 		float scale = 1.0f;
  		gScreenManager->Lock();
  		Screen* screen = gScreenManager->ScreenAt(0);
- 		if (screen != NULL)
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 3b8c49f9..f8fa3284 100644
+index 479ffb8756..c4801ff606 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -300,6 +300,7 @@ private:
- 			void				_FlushPendingColors();
+@@ -304,6 +304,7 @@ private:
+ 			void				_UpdateDamageReporting();
  
  	static	float				_AutomaticUIScale(Screen* screen);
 +	static	bool				_UIScaleIsAutomatic();

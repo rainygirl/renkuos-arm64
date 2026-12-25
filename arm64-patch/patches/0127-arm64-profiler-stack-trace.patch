@@ -17,7 +17,7 @@ iframe's ELR, and whether it was an SVC.
 With it `profile -a -k -f` showed what the next patches fix.
 
 diff --git a/src/system/kernel/arch/arm64/arch_debug.cpp b/src/system/kernel/arch/arm64/arch_debug.cpp
-index 1c41e08d..50e8286d 100644
+index 1c41e08db7..50e8286dfa 100644
 --- a/src/system/kernel/arch/arm64/arch_debug.cpp
 +++ b/src/system/kernel/arch/arm64/arch_debug.cpp
 @@ -17,6 +17,8 @@

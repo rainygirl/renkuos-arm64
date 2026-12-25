@@ -19,7 +19,7 @@ size until they start again. Resizing a window changes no density (QEMU's
 EDID size follows the window), so nothing changes then; a scale chosen in
 Screen or Appearance is left alone.
 diff --git a/src/bin/renku_resize.cpp b/src/bin/renku_resize.cpp
-index 5d277253..53d2dd57 100644
+index 5d27725391..53d2dd5708 100644
 --- a/src/bin/renku_resize.cpp
 +++ b/src/bin/renku_resize.cpp
 @@ -16,6 +16,16 @@

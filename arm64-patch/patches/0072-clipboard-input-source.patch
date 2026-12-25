@@ -28,7 +28,7 @@ in the syslog ("renku_clipboard: keymap ...", "... Korean input method").
 Verified against RenkuOS/Source ba4356ca with patches 0001-0071 applied.
 
 diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
-index b6bdeb2b..5ff14e54 100644
+index b6bdeb2b26..5ff14e5440 100644
 --- a/src/bin/renku_clipboard/renku_clipboard.cpp
 +++ b/src/bin/renku_clipboard/renku_clipboard.cpp
 @@ -22,6 +22,21 @@

@@ -13,10 +13,10 @@ output (0123 was checked so).
 	renku_drawbench --check
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index e1a998a2..39025218 100644
+index a2d4139cc2..37abab4c36 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -96,6 +96,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -98,6 +98,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	vm_cliptool
  	renku_grow_boot
  	renku_resize
@@ -25,7 +25,7 @@ index e1a998a2..39025218 100644
  	renku_webdavd
  	resattr
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 8a0bb108..e711162a 100644
+index cc7ad25656..eb868f59c9 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -22,6 +22,7 @@ AddResources mimeset : mimeset.rdef ;
@@ -36,7 +36,7 @@ index 8a0bb108..e711162a 100644
  AddResources renku_drop : renku_drop.rdef ;
  AddResources renku_mac : renku_mac.rdef ;
  AddResources notify : notify.rdef ;
-@@ -188,6 +189,11 @@ StdBinCommands
+@@ -189,6 +190,11 @@ StdBinCommands
  	renku_resize.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  
@@ -50,7 +50,7 @@ index 8a0bb108..e711162a 100644
  StdBinCommands
 diff --git a/src/bin/renku_drawbench.cpp b/src/bin/renku_drawbench.cpp
 new file mode 100644
-index 00000000..00908395
+index 0000000000..0090839555
 --- /dev/null
 +++ b/src/bin/renku_drawbench.cpp
 @@ -0,0 +1,212 @@
@@ -268,7 +268,7 @@ index 00000000..00908395
 +}
 diff --git a/src/bin/renku_drawbench.rdef b/src/bin/renku_drawbench.rdef
 new file mode 100644
-index 00000000..2a173cf2
+index 0000000000..2a173cf270
 --- /dev/null
 +++ b/src/bin/renku_drawbench.rdef
 @@ -0,0 +1 @@

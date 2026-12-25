@@ -23,7 +23,7 @@ Vendor is "Haiku Project", as this build's local repository requires (see
 0020).
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 497b4fd0..f3060456 100644
+index 497b4fd09c..f30604566c 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -311,6 +311,19 @@ rule DefineDefaultBuildProfiles
@@ -47,7 +47,7 @@ index 497b4fd0..f3060456 100644
  
  		case "test-*" : {
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index 37cfcee4..baf2c2fc 100644
+index 37cfcee42f..baf2c2fcac 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
 @@ -353,6 +353,9 @@ RemotePackageRepository HaikuPorts

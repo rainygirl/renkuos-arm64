@@ -36,10 +36,10 @@ left were invalidated.
   are not in this tree.
 ---
 diff --git a/build/jam/ArchitectureRules b/build/jam/ArchitectureRules
-index a203d5bd..2f955b56 100644
+index e37544d58a..1be2d8c76e 100644
 --- a/build/jam/ArchitectureRules
 +++ b/build/jam/ArchitectureRules
-@@ -628,7 +628,8 @@ rule KernelArchitectureSetup architecture
+@@ -630,7 +630,8 @@ rule KernelArchitectureSetup architecture
  
  	# kernel add-on glue code
  	HAIKU_KERNEL_ADDON_BEGIN_GLUE_CODE = <$(architecture)>crtbeginS.o
@@ -50,7 +50,7 @@ index a203d5bd..2f955b56 100644
  }
  
 diff --git a/src/system/glue/Jamfile b/src/system/glue/Jamfile
-index f82649dd..05c08df5 100644
+index f82649ddbf..05c08df589 100644
 --- a/src/system/glue/Jamfile
 +++ b/src/system/glue/Jamfile
 @@ -14,6 +14,9 @@ for architectureObject in [ MultiArchSubDirSetup ] {
@@ -65,7 +65,7 @@ index f82649dd..05c08df5 100644
  			MergeObject <$(architecture)>crtendS.o : crtend.c ;
 diff --git a/src/system/glue/kernel_add_on_glue.c b/src/system/glue/kernel_add_on_glue.c
 new file mode 100644
-index 00000000..7b8c5f82
+index 0000000000..7b8c5f82e6
 --- /dev/null
 +++ b/src/system/glue/kernel_add_on_glue.c
 @@ -0,0 +1,27 @@
@@ -97,7 +97,7 @@ index 00000000..7b8c5f82
 +
 +#endif
 diff --git a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
-index e33c8842..8c91179e 100644
+index e33c884203..8c91179ebd 100644
 --- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
 +++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
 @@ -174,50 +174,56 @@ VMSAv8TranslationMap::SwitchUserMap(VMSAv8TranslationMap *from, VMSAv8Translatio
@@ -190,7 +190,7 @@ index e33c8842..8c91179e 100644
  
  
 diff --git a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
-index 9347b5ad..b7680389 100644
+index 9347b5add4..b7680389df 100644
 --- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
 +++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.h
 @@ -122,6 +122,7 @@ private:
@@ -202,7 +202,7 @@ index 9347b5ad..b7680389 100644
  	void FreeTable(phys_addr_t ptPa, uint64_t va, int level, vm_page_reservation* reservation);
  	phys_addr_t GetOrMakeTable(phys_addr_t ptPa, int level, int index, vm_page_reservation* reservation);
 diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
-index 2e1154b2..a54ffdd8 100644
+index 2e1154b275..a54ffdd8ec 100644
 --- a/src/system/kernel/arch/arm64/arch_cpu.cpp
 +++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
 @@ -33,10 +33,56 @@ read_ctr_el0()
@@ -272,7 +272,7 @@ index 2e1154b2..a54ffdd8 100644
  	for (uint32 i = 0; i < args->num_cpus; i++) {
  		cpu_ent* cpu = &gCPU[i];
 diff --git a/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp b/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
-index e7386a14..7e4a03e4 100644
+index e7386a1463..7e4a03e470 100644
 --- a/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
 +++ b/src/system/kernel/arch/arm64/arch_vm_translation_map.cpp
 @@ -4,6 +4,7 @@
@@ -293,7 +293,7 @@ index e7386a14..7e4a03e4 100644
  
  
 diff --git a/src/system/kernel/elf.cpp b/src/system/kernel/elf.cpp
-index c2d2021e..e4462611 100644
+index 56ab2af27d..ab2809d4bc 100644
 --- a/src/system/kernel/elf.cpp
 +++ b/src/system/kernel/elf.cpp
 @@ -1414,6 +1414,34 @@ error1:
@@ -339,7 +339,7 @@ index c2d2021e..e4462611 100644
  	} else
  		sKernelImage = image;
  
-@@ -2546,6 +2575,7 @@ load_kernel_add_on(const char *path)
+@@ -2553,6 +2582,7 @@ load_kernel_add_on(const char *path)
  	status = elf_relocate(image, sKernelImage);
  	if (status < B_OK)
  		goto error5;

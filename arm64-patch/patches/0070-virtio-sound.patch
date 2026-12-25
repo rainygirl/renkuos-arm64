@@ -35,10 +35,10 @@ The launcher attaches it with RENKU_AUDIO_DEVICE=virtio
 (virtio-sound-pci, disable-legacy=on, a second stream where it would have
 given HDA a line-in); HDA stays the default.
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 3c2eafb9..7608a4b4 100644
+index 9a733e7671..77858dcb98 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -206,7 +206,7 @@ AddNewDriversToPackage display :
+@@ -210,7 +210,7 @@ AddNewDriversToPackage display :
  AddNewDriversToPackage audio hmulti :
  	amd_acp@x86,x86_64
  	intel_lpe@x86,x86_64
@@ -48,7 +48,7 @@ index 3c2eafb9..7608a4b4 100644
  	jh7110_pwmdac@riscv64
  	;
 diff --git a/src/add-ons/kernel/drivers/audio/virtio/Jamfile b/src/add-ons/kernel/drivers/audio/virtio/Jamfile
-index 53fc7791..aba2dafe 100644
+index 53fc77918e..aba2dafe78 100644
 --- a/src/add-ons/kernel/drivers/audio/virtio/Jamfile
 +++ b/src/add-ons/kernel/drivers/audio/virtio/Jamfile
 @@ -1,7 +1,9 @@
@@ -63,7 +63,7 @@ index 53fc7791..aba2dafe 100644
  KernelAddon virtio_sound :
  	virtio_sound.cpp
 diff --git a/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp b/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
-index 21393c2b..2f8910e6 100644
+index 21393c2b17..2f8910e610 100644
 --- a/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
 +++ b/src/add-ons/kernel/drivers/audio/virtio/virtio_sound.cpp
 @@ -1,58 +1,1424 @@

@@ -31,7 +31,7 @@ Under hvf, sending from the guest through QEMU's user network (curl
 uploading 256 MiB to the Mac): 43 -> 67 MB/s.
 
 diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
-index 5823afb7..1eaf7ecc 100644
+index 5823afb707..1eaf7ecc50 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
 +++ b/src/add-ons/kernel/bus_managers/virtio/VirtioPrivate.h
 @@ -141,6 +141,7 @@ public:
@@ -53,7 +53,7 @@ index 5823afb7..1eaf7ecc 100644
  			size_t 				fAreaSize;
  			area_id				fArea;
 diff --git a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
-index 9b1f8f5f..aefd4a3c 100644
+index 9b1f8f5fcb..aefd4a3c05 100644
 --- a/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
 +++ b/src/add-ons/kernel/bus_managers/virtio/VirtioQueue.cpp
 @@ -153,6 +153,7 @@ VirtioQueue::VirtioQueue(VirtioDevice* device, uint16 queueNumber,
@@ -147,7 +147,7 @@ index 9b1f8f5f..aefd4a3c 100644
  VirtioQueue::UpdateAvailable(uint16 index)
  {
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index 2a80b661..79ac713e 100644
+index 2a80b661e7..79ac713e2a 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 @@ -476,7 +476,8 @@ virtio_block_init_device(void* _info, void** _cookie)
@@ -161,7 +161,7 @@ index 2a80b661..79ac713e 100644
  	if (status != B_OK)
  		return status;
 diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
-index 89bac8d3..aa0f5b61 100644
+index 89bac8d3c0..aa0f5b61d7 100644
 --- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 +++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 @@ -322,6 +322,7 @@ virtio_net_init_device(void* _info, void** _cookie)

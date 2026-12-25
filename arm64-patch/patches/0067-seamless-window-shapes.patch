@@ -32,10 +32,10 @@ their decorator's shape included, which nothing told an application.
    as QEMU's Dock icon (Cmd-Tab's too), and RenkuOS's applications and
    their windows, minimized ones included, in QEMU's Dock menu.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 03c84dff..d4fb6ad3 100644
+index ea052651a1..3f04e83d99 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -92,6 +92,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renice
  	renku_clipboard
  	renku_drop
@@ -44,7 +44,7 @@ index 03c84dff..d4fb6ad3 100644
  	renku_resize
  	renku_apps
 diff --git a/data/launch/user b/data/launch/user
-index 833d10a0..435c9aa8 100644
+index 833d10a0bc..435c9aa832 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -28,6 +28,11 @@ target desktop {
@@ -60,10 +60,10 @@ index 833d10a0..435c9aa8 100644
  		launch /bin/renku_drop
  		no_safemode
 diff --git a/headers/private/app/ServerProtocol.h b/headers/private/app/ServerProtocol.h
-index e00462a1..91aa3161 100644
+index 0d23378b0b..99044a788f 100644
 --- a/headers/private/app/ServerProtocol.h
 +++ b/headers/private/app/ServerProtocol.h
-@@ -421,6 +421,12 @@ enum {
+@@ -422,6 +422,12 @@ enum {
  	AS_BEGIN_WINDOW_DRAG		= 'RSwd',
  };
  
@@ -77,7 +77,7 @@ index e00462a1..91aa3161 100644
  enum {
  	kAllocator			= 0x1,
 diff --git a/headers/private/interface/WindowInfo.h b/headers/private/interface/WindowInfo.h
-index afade908..b9e07500 100644
+index afade908f1..b9e0750030 100644
 --- a/headers/private/interface/WindowInfo.h
 +++ b/headers/private/interface/WindowInfo.h
 @@ -13,6 +13,8 @@
@@ -108,10 +108,10 @@ index afade908..b9e07500 100644
  	uint32 flags = 0, BRect* _used = NULL);
  // RenkuOS: while this application wants it, hidden windows and windows on
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 41b528b6..2cbc15d3 100644
+index ab5d05d255..80cc49636f 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
-@@ -304,6 +304,7 @@ SubInclude HAIKU_TOP src bin power ;
+@@ -306,6 +306,7 @@ SubInclude HAIKU_TOP src bin power ;
  SubInclude HAIKU_TOP src bin query ;
  SubInclude HAIKU_TOP src bin rc ;
  SubInclude HAIKU_TOP src bin renku_clipboard ;
@@ -121,7 +121,7 @@ index 41b528b6..2cbc15d3 100644
  SubInclude HAIKU_TOP src bin sonyctl ;
 diff --git a/src/bin/renku_windows/Jamfile b/src/bin/renku_windows/Jamfile
 new file mode 100644
-index 00000000..6d252476
+index 0000000000..6d25247642
 --- /dev/null
 +++ b/src/bin/renku_windows/Jamfile
 @@ -0,0 +1,9 @@
@@ -136,7 +136,7 @@ index 00000000..6d252476
 +;
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
 new file mode 100644
-index 00000000..a41cabcd
+index 0000000000..a41cabcd83
 --- /dev/null
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -0,0 +1,439 @@
@@ -581,7 +581,7 @@ index 00000000..a41cabcd
 +}
 diff --git a/src/bin/renku_windows/renku_windows.rdef b/src/bin/renku_windows/renku_windows.rdef
 new file mode 100644
-index 00000000..1c3ff9f4
+index 0000000000..1c3ff9f48b
 --- /dev/null
 +++ b/src/bin/renku_windows/renku_windows.rdef
 @@ -0,0 +1,3 @@
@@ -589,7 +589,7 @@ index 00000000..1c3ff9f4
 +
 +resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
 diff --git a/src/kits/interface/InterfaceDefs.cpp b/src/kits/interface/InterfaceDefs.cpp
-index 98b434be..9dea03be 100644
+index 98b434be9a..9dea03bed5 100644
 --- a/src/kits/interface/InterfaceDefs.cpp
 +++ b/src/kits/interface/InterfaceDefs.cpp
 @@ -54,6 +54,7 @@
@@ -651,10 +651,10 @@ index 98b434be..9dea03be 100644
  	hidden or leave the current workspace, so that get_window_preview() can
  	still show it, until this application takes it back or quits. Windows
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 78ada285..f27b642b 100644
+index 7bf8f9420d..d94f266c3f 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
-@@ -2906,6 +2906,45 @@ Desktop::WriteWindowInfo(int32 serverToken, BPrivate::LinkSender& sender)
+@@ -2935,6 +2935,45 @@ Desktop::WriteWindowInfo(int32 serverToken, BPrivate::LinkSender& sender)
  }
  
  
@@ -701,10 +701,10 @@ index 78ada285..f27b642b 100644
  Desktop::WriteWindowOrder(int32 workspace, BPrivate::LinkSender& sender)
  {
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index f8fa3284..0ca9e064 100644
+index c4801ff606..5a8250feda 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -274,6 +274,8 @@ public:
+@@ -277,6 +277,8 @@ public:
  
  			void				WriteWindowList(team_id team,
  									BPrivate::LinkSender& sender);
@@ -714,10 +714,10 @@ index f8fa3284..0ca9e064 100644
  									BPrivate::LinkSender& sender);
  			void				WriteApplicationOrder(int32 workspace,
 diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
-index 61266bcd..2c70b22c 100644
+index 96537d035e..9efdd07033 100644
 --- a/src/servers/app/ServerApp.cpp
 +++ b/src/servers/app/ServerApp.cpp
-@@ -3664,6 +3664,19 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -3690,6 +3690,19 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			break;
  		}
  

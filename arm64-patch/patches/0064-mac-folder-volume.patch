@@ -29,7 +29,7 @@ mounts it (mount -t userlandfs -p renku_macfs /Mac); with nothing offered
 at that address the mount fails at once (3 s at most to connect) and /Mac
 is removed again.
 diff --git a/build/jam/images/HaikuImage b/build/jam/images/HaikuImage
-index e4f0b513..65e30488 100644
+index e4f0b51302..65e304888e 100644
 --- a/build/jam/images/HaikuImage
 +++ b/build/jam/images/HaikuImage
 @@ -39,6 +39,13 @@ if $(HAIKU_BUILD_TYPE) = test {
@@ -47,10 +47,10 @@ index e4f0b513..65e30488 100644
  	if $(TARGET_ARCH) = x86_64 {
  		AddPackageFilesToHaikuImage system packages
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 85c6c075..3c2eafb9 100644
+index c5b36d7272..9a733e7671 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -331,7 +331,7 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
+@@ -336,7 +336,7 @@ local bootScripts = PostInstallScript SetupEnvironment SshdKeygen
  	# (the printers of the Mac running this guest, set up at every boot by
  	# data/launch/user's renku-mac-printers job)
  if $(architecture) = arm64 {
@@ -60,7 +60,7 @@ index 85c6c075..3c2eafb9 100644
  		# renku-install-rchromium job. In the package, not added to the
  		# image's /boot/system/boot: packagefs is mounted over /boot/system
 diff --git a/build/jam/packages/UserlandFS b/build/jam/packages/UserlandFS
-index a5c6d59c..4f44cf5e 100644
+index a5c6d59ca6..4f44cf5e1d 100644
 --- a/build/jam/packages/UserlandFS
 +++ b/build/jam/packages/UserlandFS
 @@ -9,6 +9,9 @@ AddFilesToPackage add-ons kernel file_systems : userlandfs ;
@@ -74,7 +74,7 @@ index a5c6d59c..4f44cf5e 100644
  # libs
  local userlandfsLibs = [ FFilterByBuildFeatures
 diff --git a/build/jam/repositories/Renku b/build/jam/repositories/Renku
-index 431e04f1..92d1b76f 100644
+index 431e04f16a..92d1b76f7c 100644
 --- a/build/jam/repositories/Renku
 +++ b/build/jam/repositories/Renku
 @@ -37,6 +37,12 @@ if $(HAIKU_IS_BOOTSTRAP) != 1
@@ -91,7 +91,7 @@ index 431e04f1..92d1b76f 100644
  	packages += haiku_unittests ;
  }
 diff --git a/data/launch/user b/data/launch/user
-index a42620f7..f3267ec9 100644
+index a42620f7e1..f3267ec9ba 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -102,6 +102,13 @@ target desktop {
@@ -110,7 +110,7 @@ index a42620f7..f3267ec9 100644
  		# virtual disk: give its boot volume the rest (renku_grow_boot does
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
 new file mode 100755
-index 00000000..594d7fe5
+index 0000000000..594d7fe5b3
 --- /dev/null
 +++ b/data/system/boot/renku-mac-folder
 @@ -0,0 +1,20 @@
@@ -135,7 +135,7 @@ index 00000000..594d7fe5
 +rmdir "$mountPoint" 2>/dev/null
 +exit 0
 diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
-index fa3f42af..04c3929b 100644
+index fa3f42af23..04c3929b57 100644
 --- a/src/add-ons/kernel/file_systems/Jamfile
 +++ b/src/add-ons/kernel/file_systems/Jamfile
 @@ -17,6 +17,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems packagefs ;
@@ -148,7 +148,7 @@ index fa3f42af..04c3929b 100644
  SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/Jamfile b/src/add-ons/kernel/file_systems/renku_macfs/Jamfile
 new file mode 100644
-index 00000000..957e3d96
+index 0000000000..957e3d963f
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/Jamfile
 @@ -0,0 +1,12 @@
@@ -166,7 +166,7 @@ index 00000000..957e3d96
 +;
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 new file mode 100644
-index 00000000..7ca552fc
+index 0000000000..7ca552fcb9
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -0,0 +1,703 @@

@@ -18,7 +18,7 @@ back when the Mac runs short of it, as far as RenkuOS can spare it.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0072 applied.
 
 diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
-index 7bd273f5..89c3c18a 100644
+index 7bd273f599..89c3c18af1 100644
 --- a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonDevice.cpp
 @@ -62,6 +62,9 @@ VirtioBalloonDevice::VirtioBalloonDevice(device_node* node)
@@ -169,7 +169,7 @@ index 7bd273f5..89c3c18a 100644
  }
  
 diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
-index d7962b24..0a195cb2 100644
+index d7962b249b..0a195cb22d 100644
 --- a/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/VirtioBalloonPrivate.h
 @@ -11,6 +11,8 @@
@@ -204,7 +204,7 @@ index d7962b24..0a195cb2 100644
  			bool				fReported;
  
 diff --git a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
-index 93d1da7d..13b9f9b8 100644
+index 93d1da7d1f..13b9f9b883 100644
 --- a/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
 +++ b/src/add-ons/kernel/busses/virtio/virtio_balloon/virtio_balloon.h
 @@ -56,11 +56,13 @@ struct virtio_balloon_config {

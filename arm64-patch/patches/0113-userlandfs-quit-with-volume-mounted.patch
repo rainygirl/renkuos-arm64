@@ -31,7 +31,7 @@ never cleared, and that thread ended at once, hearing nothing of the Mac.
 
 ---
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-index e9ca7458..5052e5b4 100644
+index e9ca7458a5..5052e5b4f1 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -662,6 +662,10 @@ hear_changes(void*)
@@ -61,7 +61,7 @@ index e9ca7458..5052e5b4 100644
  		sEventThreadStarted = true;
  	return NULL;
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
-index 838ccbc9..3ac7ef29 100644
+index 838ccbc93b..3ac7ef294e 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/UserlandFSServer.cpp
 @@ -54,11 +54,22 @@ UserlandFSServer::~UserlandFSServer()

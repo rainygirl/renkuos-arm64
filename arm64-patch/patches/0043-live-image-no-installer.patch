@@ -14,10 +14,10 @@ Installer`, so dropping the binary here is enough on its own to stop that
 shortcut from appearing too -- no change needed there.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 7940ee9f..78f9dc2a 100644
+index de77dad29b..ec5bb21d85 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -163,6 +163,31 @@ DESKBAR_APPLICATIONS =
+@@ -166,6 +166,31 @@ DESKBAR_APPLICATIONS =
  	Terminal
  ;
  

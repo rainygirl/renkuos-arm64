@@ -20,7 +20,7 @@ for it. The launcher's dylib puts the menus in the Mac's menu bar.
 
 ---
 diff --git a/src/bin/renku_windows/Jamfile b/src/bin/renku_windows/Jamfile
-index 6d252476..cc40712a 100644
+index 6d25247642..cc40712a19 100644
 --- a/src/bin/renku_windows/Jamfile
 +++ b/src/bin/renku_windows/Jamfile
 @@ -1,6 +1,6 @@
@@ -32,7 +32,7 @@ index 6d252476..cc40712a 100644
  Application renku_windows :
  	renku_windows.cpp
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index 71cb73a4..e54d7ce4 100644
+index 71cb73a44e..e54d7ce405 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -29,6 +29,15 @@

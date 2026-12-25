@@ -18,7 +18,7 @@ before vm_agent's bridge was up set the address to the launcher's
 answers under UTM. main() now starts from 127.0.0.1 each time.
 ---
 diff --git a/data/system/boot/renku-mac-folder b/data/system/boot/renku-mac-folder
-index 1fc96914..4121c7b4 100755
+index 1fc96914c6..4121c7b4d2 100755
 --- a/data/system/boot/renku-mac-folder
 +++ b/data/system/boot/renku-mac-folder
 @@ -16,13 +16,30 @@ mountPoint=/Mac
@@ -55,7 +55,7 @@ index 1fc96914..4121c7b4 100755
 +mounted || rmdir "$mountPoint" 2>/dev/null
  exit 0
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-index dca32a32..e9ca7458 100644
+index dca32a3213..e9ca7458a5 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -1014,6 +1014,10 @@ main(int argc, char* argv[])

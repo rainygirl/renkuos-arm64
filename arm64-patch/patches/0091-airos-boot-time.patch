@@ -59,10 +59,10 @@ Left out:
   code; boots are timed by this repository's own tests.
 ---
 diff --git a/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp b/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
-index f6484436..f20634c5 100644
+index fffc2bc048..54348d0949 100644
 --- a/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
 +++ b/src/add-ons/kernel/file_systems/bfs/BPlusTree.cpp
-@@ -475,13 +475,14 @@ CachedNode::InternalSetTo(Transaction* transaction, off_t offset)
+@@ -495,13 +495,14 @@ CachedNode::InternalSetTo(Transaction* transaction, off_t offset)
  		}
  		fNode = NULL;
  
@@ -85,7 +85,7 @@ index f6484436..f20634c5 100644
  		block = fBlock;
  		fWritable = false;
 diff --git a/src/servers/app/font/GlobalFontManager.cpp b/src/servers/app/font/GlobalFontManager.cpp
-index 594a3854..c6631a99 100644
+index 594a385469..c6631a9910 100644
 --- a/src/servers/app/font/GlobalFontManager.cpp
 +++ b/src/servers/app/font/GlobalFontManager.cpp
 @@ -716,39 +716,43 @@ GlobalFontManager::_AddFont(font_directory& directory, BEntry& entry)
@@ -158,10 +158,10 @@ index 594a3854..c6631a99 100644
  
  	return B_OK;
 diff --git a/src/servers/package/CommitTransactionHandler.cpp b/src/servers/package/CommitTransactionHandler.cpp
-index 2c1a0ee2..764a3919 100644
+index 8b50e6cda1..409a5d31b7 100644
 --- a/src/servers/package/CommitTransactionHandler.cpp
 +++ b/src/servers/package/CommitTransactionHandler.cpp
-@@ -732,7 +732,14 @@ CommitTransactionHandler::_PrepareFirstBootPackages()
+@@ -800,7 +800,14 @@ CommitTransactionHandler::_PrepareFirstBootPackages()
  	int32 failedCount = 0;
  	for (int32 i = 0; i < count; i++) {
  		Package* package = fPackagesToActivate.ItemAt(i);
@@ -177,7 +177,7 @@ index 2c1a0ee2..764a3919 100644
  			(int) i, package->FileName().String());
  		// One broken package must not stop first boot processing of the
 diff --git a/src/system/boot/loader/file_systems/bfs/Jamfile b/src/system/boot/loader/file_systems/bfs/Jamfile
-index c6f49b42..678c4d8c 100644
+index c6f49b42c4..678c4d8cd1 100644
 --- a/src/system/boot/loader/file_systems/bfs/Jamfile
 +++ b/src/system/boot/loader/file_systems/bfs/Jamfile
 @@ -7,9 +7,15 @@ SubDirHdrs $(HAIKU_TOP) src add-ons kernel file_systems bfs ;
@@ -197,7 +197,7 @@ index c6f49b42..678c4d8c 100644
  			bfs.cpp
  			Directory.cpp
 diff --git a/src/system/boot/loader/file_systems/bfs/Stream.cpp b/src/system/boot/loader/file_systems/bfs/Stream.cpp
-index 6f9f6c8c..7a0e1049 100644
+index 6f9f6c8c7f..7a0e1049a9 100644
 --- a/src/system/boot/loader/file_systems/bfs/Stream.cpp
 +++ b/src/system/boot/loader/file_systems/bfs/Stream.cpp
 @@ -80,6 +80,8 @@ CachedBlock::Unset()
@@ -275,7 +275,7 @@ index 6f9f6c8c..7a0e1049 100644
  		bytesRead += bytes;
  		if (length == 0)
 diff --git a/src/system/boot/loader/file_systems/bfs/Volume.h b/src/system/boot/loader/file_systems/bfs/Volume.h
-index d7de60d3..7649e531 100644
+index d7de60d399..7649e531c3 100644
 --- a/src/system/boot/loader/file_systems/bfs/Volume.h
 +++ b/src/system/boot/loader/file_systems/bfs/Volume.h
 @@ -33,6 +33,7 @@ class Volume {
@@ -302,7 +302,7 @@ index d7de60d3..7649e531 100644
  
  }	// namespace BFS
 diff --git a/src/system/boot/loader/file_systems/bfs/bfs.cpp b/src/system/boot/loader/file_systems/bfs/bfs.cpp
-index 2ef73ee0..89c83592 100644
+index 2ef73ee03d..89c835925f 100644
 --- a/src/system/boot/loader/file_systems/bfs/bfs.cpp
 +++ b/src/system/boot/loader/file_systems/bfs/bfs.cpp
 @@ -5,6 +5,7 @@
@@ -372,7 +372,7 @@ index 2ef73ee0..89c83592 100644
  {
 diff --git a/src/system/kernel/device_manager/DriverList.cpp b/src/system/kernel/device_manager/DriverList.cpp
 new file mode 100644
-index 00000000..741e4a8e
+index 0000000000..741e4a8ebe
 --- /dev/null
 +++ b/src/system/kernel/device_manager/DriverList.cpp
 @@ -0,0 +1,161 @@
@@ -539,7 +539,7 @@ index 00000000..741e4a8e
 +}
 diff --git a/src/system/kernel/device_manager/DriverList.h b/src/system/kernel/device_manager/DriverList.h
 new file mode 100644
-index 00000000..d2d9c175
+index 0000000000..d2d9c175fc
 --- /dev/null
 +++ b/src/system/kernel/device_manager/DriverList.h
 @@ -0,0 +1,56 @@
@@ -600,7 +600,7 @@ index 00000000..d2d9c175
 +
 +#endif	// DEVICE_MANAGER_DRIVER_LIST_H
 diff --git a/src/system/kernel/device_manager/Jamfile b/src/system/kernel/device_manager/Jamfile
-index 52f5e0d9..4a32fb1e 100644
+index 52f5e0d90b..4a32fb1e02 100644
 --- a/src/system/kernel/device_manager/Jamfile
 +++ b/src/system/kernel/device_manager/Jamfile
 @@ -7,6 +7,7 @@ KernelMergeObject kernel_device_manager.o :
@@ -612,10 +612,10 @@ index 52f5e0d9..4a32fb1e 100644
  	id_generator.cpp
  	io_resources.cpp
 diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
-index 51dbd339..87d9893e 100644
+index 85e526d763..f64beb8682 100644
 --- a/src/system/kernel/device_manager/device_manager.cpp
 +++ b/src/system/kernel/device_manager/device_manager.cpp
-@@ -28,6 +28,7 @@
+@@ -31,6 +31,7 @@
  
  #include "AbstractModuleDevice.h"
  #include "devfs_private.h"
@@ -623,7 +623,7 @@ index 51dbd339..87d9893e 100644
  #include "id_generator.h"
  #include "io_resources.h"
  #include "IOSchedulerRoster.h"
-@@ -136,7 +137,7 @@ struct device_node : DoublyLinkedListLinkImpl<device_node> {
+@@ -139,7 +140,7 @@ struct device_node : DoublyLinkedListLinkImpl<device_node> {
  
  			status_t		Register(device_node* parent);
  			status_t		Probe(const char* devicePath, uint32 updateCycle);
@@ -632,7 +632,7 @@ index 51dbd339..87d9893e 100644
  			status_t		Rescan();
  
  			bool			IsRegistered() const { return fRegistered; }
-@@ -165,17 +166,16 @@ private:
+@@ -168,17 +169,16 @@ private:
  			status_t		_AddPath(Stack<KPath*>& stack, const char* path,
  								const char* subPath = NULL);
  			status_t		_GetNextDriverPath(void*& cookie, KPath& _path);
@@ -655,7 +655,7 @@ index 51dbd339..87d9893e 100644
  			void			_ReleaseWaiting();
  
  	device_node*			fParent;
-@@ -1825,43 +1825,14 @@ device_node::_GetNextDriverPath(void*& cookie, KPath& _path)
+@@ -1837,43 +1837,14 @@ device_node::_GetNextDriverPath(void*& cookie, KPath& _path)
  
  
  status_t
@@ -702,7 +702,7 @@ index 51dbd339..87d9893e 100644
  		if (previous != NULL && driver == previous->DriverModule()) {
  			put_module(driver->info.name);
  			continue;
-@@ -1880,20 +1851,18 @@ device_node::_FindBestDriver(const char* path, driver_module_info*& bestDriver,
+@@ -1892,20 +1863,18 @@ device_node::_FindBestDriver(const char* path, driver_module_info*& bestDriver,
  
  		put_module(driver->info.name);
  	}
@@ -725,7 +725,7 @@ index 51dbd339..87d9893e 100644
  		float support = driver->supports_device(this);
  		if (support > 0.0) {
  			TRACE(("  register module \"%s\", support %f\n", driver->info.name,
-@@ -1904,7 +1873,6 @@ device_node::_RegisterPath(const char* path)
+@@ -1916,7 +1885,6 @@ device_node::_RegisterPath(const char* path)
  
  		put_module(driver->info.name);
  	}
@@ -733,7 +733,7 @@ index 51dbd339..87d9893e 100644
  
  	return count > 0 ? B_OK : B_ENTRY_NOT_FOUND;
  }
-@@ -1931,7 +1899,7 @@ device_node::_AlwaysRegisterDynamic()
+@@ -1943,7 +1911,7 @@ device_node::_AlwaysRegisterDynamic()
  
  
  status_t
@@ -742,7 +742,7 @@ index 51dbd339..87d9893e 100644
  {
  	// If this is not a bus, we don't have to scan it
  	if (find_attr(this, B_DEVICE_BUS, false, B_STRING_TYPE) == NULL)
-@@ -1952,7 +1920,8 @@ device_node::_RegisterDynamic(device_node* previous)
+@@ -1964,7 +1932,8 @@ device_node::_RegisterDynamic(device_node* previous)
  		void* cookie = NULL;
  
  		while (_GetNextDriverPath(cookie, path) == B_OK) {
@@ -752,7 +752,7 @@ index 51dbd339..87d9893e 100644
  		}
  
  		if (bestDriver != NULL) {
-@@ -1980,7 +1949,8 @@ device_node::_RegisterDynamic(device_node* previous)
+@@ -1992,7 +1961,8 @@ device_node::_RegisterDynamic(device_node* previous)
  		// register all drivers that match
  		void* cookie = NULL;
  		while (_GetNextDriverPath(cookie, path) == B_OK) {
@@ -762,7 +762,7 @@ index 51dbd339..87d9893e 100644
  		}
  	}
  
-@@ -2029,7 +1999,7 @@ device_node::_FindCurrentChild()
+@@ -2041,7 +2011,7 @@ device_node::_FindCurrentChild()
  
  
  status_t
@@ -771,7 +771,7 @@ index 51dbd339..87d9893e 100644
  {
  	device_node* previous = NULL;
  
-@@ -2049,7 +2019,7 @@ device_node::_Probe()
+@@ -2061,7 +2031,7 @@ device_node::_Probe()
  		}
  	}
  
@@ -780,7 +780,7 @@ index 51dbd339..87d9893e 100644
  }
  
  
-@@ -2132,7 +2102,7 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+@@ -2146,7 +2116,7 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
  
  
  status_t
@@ -789,7 +789,7 @@ index 51dbd339..87d9893e 100644
  {
  	status_t status = InitDriver();
  	if (status < B_OK)
-@@ -2141,7 +2111,7 @@ device_node::Reprobe()
+@@ -2155,7 +2125,7 @@ device_node::Reprobe()
  	MethodDeleter<device_node, bool, &device_node::UninitDriver> uninit(this);
  
  	// If this child has been probed already, probe it again
@@ -798,7 +798,7 @@ index 51dbd339..87d9893e 100644
  	if (status != B_OK)
  		return status;
  
-@@ -2149,7 +2119,7 @@ device_node::Reprobe()
+@@ -2163,7 +2133,7 @@ device_node::Reprobe()
  	while (iterator.HasNext()) {
  		device_node* child = iterator.Next();
  
@@ -807,7 +807,7 @@ index 51dbd339..87d9893e 100644
  		if (status != B_OK)
  			return status;
  	}
-@@ -2522,7 +2492,12 @@ status_t
+@@ -2536,7 +2506,12 @@ status_t
  device_manager_init_post_modules(struct kernel_args* args)
  {
  	RecursiveLocker _(sLock);

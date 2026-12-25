@@ -35,10 +35,10 @@ keeps the session while Deskbar's Shutdown shuts RenkuOS down.
 The icon is FirstBootPrompt's "Desktop" (Haiku, MIT).
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 396a72d0..4209705f 100644
+index cfde9c0770..1dbcaef98d 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -159,6 +159,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
+@@ -162,6 +162,7 @@ SYSTEM_APPS = [ FFilterByBuildFeatures
  	StyledEdit
  	Terminal
  	TextSearch
@@ -46,7 +46,7 @@ index 396a72d0..4209705f 100644
  	Workspaces
  ] ;
  
-@@ -175,6 +176,7 @@ DESKBAR_APPLICATIONS =
+@@ -178,6 +179,7 @@ DESKBAR_APPLICATIONS =
  	Installer
  	StyledEdit
  	Terminal
@@ -55,7 +55,7 @@ index 396a72d0..4209705f 100644
  
  # The live medium (RENKU_LIVE_BUILD=1, set by build-renku-arm64-iso.sh) is
 diff --git a/data/launch/user b/data/launch/user
-index bde68604..338dee70 100644
+index bde6860481..338dee7095 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -45,6 +45,19 @@ target desktop {
@@ -79,7 +79,7 @@ index bde68604..338dee70 100644
  		launch /bin/renku_resize
  		no_safemode
 diff --git a/src/apps/Jamfile b/src/apps/Jamfile
-index 0c5bc9c6..19785df4 100644
+index 0c5bc9c6a4..19785df4e4 100644
 --- a/src/apps/Jamfile
 +++ b/src/apps/Jamfile
 @@ -60,4 +60,5 @@ HaikuSubInclude text_search ;
@@ -90,7 +90,7 @@ index 0c5bc9c6..19785df4 100644
  HaikuSubInclude workspaces ;
 diff --git a/src/apps/welcome/Jamfile b/src/apps/welcome/Jamfile
 new file mode 100644
-index 00000000..db812471
+index 0000000000..db8124714c
 --- /dev/null
 +++ b/src/apps/welcome/Jamfile
 @@ -0,0 +1,13 @@
@@ -109,7 +109,7 @@ index 00000000..db812471
 +;
 diff --git a/src/apps/welcome/Welcome.cpp b/src/apps/welcome/Welcome.cpp
 new file mode 100644
-index 00000000..45e10751
+index 0000000000..45e1075171
 --- /dev/null
 +++ b/src/apps/welcome/Welcome.cpp
 @@ -0,0 +1,700 @@
@@ -815,7 +815,7 @@ index 00000000..45e10751
 +}
 diff --git a/src/apps/welcome/Welcome.rdef b/src/apps/welcome/Welcome.rdef
 new file mode 100644
-index 00000000..36a3f703
+index 0000000000..36a3f70372
 --- /dev/null
 +++ b/src/apps/welcome/Welcome.rdef
 @@ -0,0 +1,48 @@
@@ -868,7 +868,7 @@ index 00000000..36a3f703
 +	$"00"
 +};
 diff --git a/src/bin/renku_mac.cpp b/src/bin/renku_mac.cpp
-index d65a781d..944759ac 100644
+index d65a781da4..944759ac01 100644
 --- a/src/bin/renku_mac.cpp
 +++ b/src/bin/renku_mac.cpp
 @@ -15,6 +15,9 @@

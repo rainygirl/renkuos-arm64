@@ -35,7 +35,7 @@ A Mac shares a folder over SMB (System Settings > General > Sharing > File
 Sharing): from QEMU's user network the Mac is 10.0.2.2.
 ---
 diff --git a/build/jam/packages/UserlandFS b/build/jam/packages/UserlandFS
-index 4f44cf5e..de6bc64e 100644
+index 4f44cf5e1d..de6bc64ebc 100644
 --- a/build/jam/packages/UserlandFS
 +++ b/build/jam/packages/UserlandFS
 @@ -9,8 +9,9 @@ AddFilesToPackage add-ons kernel file_systems : userlandfs ;
@@ -52,7 +52,7 @@ index 4f44cf5e..de6bc64e 100644
  # libs
 diff --git a/headers/libs/libsmb2/smb2/libsmb2-dcerpc-lsa.h b/headers/libs/libsmb2/smb2/libsmb2-dcerpc-lsa.h
 new file mode 100644
-index 00000000..26d7f3cc
+index 0000000000..26d7f3ccf6
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/libsmb2-dcerpc-lsa.h
 @@ -0,0 +1,172 @@
@@ -230,7 +230,7 @@ index 00000000..26d7f3cc
 +#endif /* !_LIBSMB2_DCERPC_LSA_H_ */
 diff --git a/headers/libs/libsmb2/smb2/libsmb2-dcerpc-srvsvc.h b/headers/libs/libsmb2/smb2/libsmb2-dcerpc-srvsvc.h
 new file mode 100644
-index 00000000..8ddcb4d5
+index 0000000000..8ddcb4d52f
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/libsmb2-dcerpc-srvsvc.h
 @@ -0,0 +1,180 @@
@@ -416,7 +416,7 @@ index 00000000..8ddcb4d5
 +#endif /* !_LIBSMB2_DCERPC_SRVSVC_H_ */
 diff --git a/headers/libs/libsmb2/smb2/libsmb2-dcerpc.h b/headers/libs/libsmb2/smb2/libsmb2-dcerpc.h
 new file mode 100644
-index 00000000..5eed72cb
+index 0000000000..5eed72cb12
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/libsmb2-dcerpc.h
 @@ -0,0 +1,154 @@
@@ -576,7 +576,7 @@ index 00000000..5eed72cb
 +#endif /* !_LIBSMB2_DCERPC_H_ */
 diff --git a/headers/libs/libsmb2/smb2/libsmb2-raw.h b/headers/libs/libsmb2/smb2/libsmb2-raw.h
 new file mode 100644
-index 00000000..eaacd18f
+index 0000000000..eaacd18f13
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/libsmb2-raw.h
 @@ -0,0 +1,497 @@
@@ -1079,7 +1079,7 @@ index 00000000..eaacd18f
 +#endif /* !_LIBSMB2_RAW_H_ */
 diff --git a/headers/libs/libsmb2/smb2/libsmb2.h b/headers/libs/libsmb2/smb2/libsmb2.h
 new file mode 100644
-index 00000000..51a62704
+index 0000000000..51a62704e6
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/libsmb2.h
 @@ -0,0 +1,1332 @@
@@ -2417,7 +2417,7 @@ index 00000000..51a62704
 +#endif /* !_LIBSMB2_H_ */
 diff --git a/headers/libs/libsmb2/smb2/smb2-errors.h b/headers/libs/libsmb2/smb2/smb2-errors.h
 new file mode 100644
-index 00000000..0c8c4449
+index 0000000000..0c8c444914
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/smb2-errors.h
 @@ -0,0 +1,547 @@
@@ -2970,7 +2970,7 @@ index 00000000..0c8c4449
 +#define SMB2_STATUS_STOPPED_ON_SYMLINK  0x8000002d
 diff --git a/headers/libs/libsmb2/smb2/smb2.h b/headers/libs/libsmb2/smb2/smb2.h
 new file mode 100644
-index 00000000..1c349cf9
+index 0000000000..1c349cf9b3
 --- /dev/null
 +++ b/headers/libs/libsmb2/smb2/smb2.h
 @@ -0,0 +1,1208 @@
@@ -4183,7 +4183,7 @@ index 00000000..1c349cf9
 +
 +#endif /* !_SMB2_H_ */
 diff --git a/headers/private/mount/MountServer.h b/headers/private/mount/MountServer.h
-index 254c54e5..e7d6228a 100644
+index 254c54e56b..e7d6228aa9 100644
 --- a/headers/private/mount/MountServer.h
 +++ b/headers/private/mount/MountServer.h
 @@ -15,6 +15,48 @@ const uint32 kGetAutomounterParams 	= 'gpms';
@@ -4236,7 +4236,7 @@ index 254c54e5..e7d6228a 100644
  
  
 diff --git a/headers/private/userlandfs/fuse/fuse_common.h b/headers/private/userlandfs/fuse/fuse_common.h
-index 87fca441..a5c49237 100644
+index 87fca44159..a5c49237c7 100644
 --- a/headers/private/userlandfs/fuse/fuse_common.h
 +++ b/headers/private/userlandfs/fuse/fuse_common.h
 @@ -119,6 +119,37 @@ struct fuse_file_info {
@@ -4278,7 +4278,7 @@ index 87fca441..a5c49237 100644
   * Ioctl flags
   *
 diff --git a/src/add-ons/kernel/file_systems/Jamfile b/src/add-ons/kernel/file_systems/Jamfile
-index 04c3929b..1c259714 100644
+index 04c3929b57..1c25971462 100644
 --- a/src/add-ons/kernel/file_systems/Jamfile
 +++ b/src/add-ons/kernel/file_systems/Jamfile
 @@ -18,6 +18,7 @@ SubInclude HAIKU_TOP src add-ons kernel file_systems ramfs ;
@@ -4291,7 +4291,7 @@ index 04c3929b..1c259714 100644
  SubInclude HAIKU_TOP src add-ons kernel file_systems userlandfs ;
 diff --git a/src/add-ons/kernel/file_systems/smbfs/Connection.cpp b/src/add-ons/kernel/file_systems/smbfs/Connection.cpp
 new file mode 100644
-index 00000000..3d38aa24
+index 0000000000..3d38aa24af
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/Connection.cpp
 @@ -0,0 +1,346 @@
@@ -4643,7 +4643,7 @@ index 00000000..3d38aa24
 +}
 diff --git a/src/add-ons/kernel/file_systems/smbfs/Connection.h b/src/add-ons/kernel/file_systems/smbfs/Connection.h
 new file mode 100644
-index 00000000..724d6b99
+index 0000000000..724d6b998e
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/Connection.h
 @@ -0,0 +1,135 @@
@@ -4784,7 +4784,7 @@ index 00000000..724d6b99
 +#endif	// SMBFS_CONNECTION_H
 diff --git a/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp
 new file mode 100644
-index 00000000..d80ebc61
+index 0000000000..d80ebc610a
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.cpp
 @@ -0,0 +1,807 @@
@@ -5597,7 +5597,7 @@ index 00000000..d80ebc61
 +}
 diff --git a/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.h b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.h
 new file mode 100644
-index 00000000..4dff9d27
+index 0000000000..4dff9d2767
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/DirectoryWatcher.h
 @@ -0,0 +1,120 @@
@@ -5723,7 +5723,7 @@ index 00000000..4dff9d27
 +#endif	// SMBFS_DIRECTORY_WATCHER_H
 diff --git a/src/add-ons/kernel/file_systems/smbfs/Jamfile b/src/add-ons/kernel/file_systems/smbfs/Jamfile
 new file mode 100644
-index 00000000..b6fe62c6
+index 0000000000..b6fe62c6c2
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/Jamfile
 @@ -0,0 +1,24 @@
@@ -5753,7 +5753,7 @@ index 00000000..b6fe62c6
 +;
 diff --git a/src/add-ons/kernel/file_systems/smbfs/StatCache.cpp b/src/add-ons/kernel/file_systems/smbfs/StatCache.cpp
 new file mode 100644
-index 00000000..aae3cd12
+index 0000000000..aae3cd12a7
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/StatCache.cpp
 @@ -0,0 +1,110 @@
@@ -5869,7 +5869,7 @@ index 00000000..aae3cd12
 +}
 diff --git a/src/add-ons/kernel/file_systems/smbfs/StatCache.h b/src/add-ons/kernel/file_systems/smbfs/StatCache.h
 new file mode 100644
-index 00000000..574ccbc5
+index 0000000000..574ccbc5d0
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/StatCache.h
 @@ -0,0 +1,50 @@
@@ -5925,7 +5925,7 @@ index 00000000..574ccbc5
 +#endif	// SMBFS_STAT_CACHE_H
 diff --git a/src/add-ons/kernel/file_systems/smbfs/smbfs.cpp b/src/add-ons/kernel/file_systems/smbfs/smbfs.cpp
 new file mode 100644
-index 00000000..553d05d7
+index 0000000000..553d05d798
 --- /dev/null
 +++ b/src/add-ons/kernel/file_systems/smbfs/smbfs.cpp
 @@ -0,0 +1,1450 @@
@@ -7380,7 +7380,7 @@ index 00000000..553d05d7
 +	return result;
 +}
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.cpp
-index 12f44244..469c4f9a 100644
+index 12f44244b7..469c4f9ada 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.cpp
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.cpp
 @@ -184,6 +184,25 @@ FUSEFileSystem::DeleteVolume(Volume* volume)
@@ -7410,7 +7410,7 @@ index 12f44244..469c4f9a 100644
  FUSEFileSystem::InitRequestThreadContext(RequestThreadContext* context)
  {
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.h b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.h
-index 1997fd12..04236f1f 100644
+index 1997fd12d2..04236f1faf 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.h
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEFileSystem.h
 @@ -50,6 +50,9 @@ public:
@@ -7424,7 +7424,7 @@ index 1997fd12..04236f1f 100644
  									RequestThreadContext* context);
  
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
-index 24e3aa2c..8eecddd5 100644
+index 24e3aa2c28..8eecddd58a 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
 @@ -9,6 +9,9 @@
@@ -8101,7 +8101,7 @@ index 24e3aa2c..8eecddd5 100644
  
  		if (write)
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
-index b8b6af11..78a49776 100644
+index b8b6af11aa..78a4977640 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
 @@ -126,6 +126,10 @@ public:
@@ -8138,7 +8138,7 @@ index b8b6af11..78a49776 100644
  	static	int					_AddReadDirEntryLowLevel(void* buffer, char* buf, size_t bufsize,
  									const char* name, const struct stat* st, off_t offset);
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/fuse_main.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/fuse_main.cpp
-index 08ce2538..35e09b47 100644
+index 08ce25384f..35e09b47e5 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/fuse_main.cpp
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/fuse_main.cpp
 @@ -59,6 +59,16 @@ fuse_version(void)
@@ -8159,7 +8159,7 @@ index 08ce2538..35e09b47 100644
  fuse_get_context(void)
  {
 diff --git a/src/kits/tracker/Jamfile b/src/kits/tracker/Jamfile
-index b60d3458..ea031afc 100644
+index b60d34589b..ea031afc98 100644
 --- a/src/kits/tracker/Jamfile
 +++ b/src/kits/tracker/Jamfile
 @@ -59,6 +59,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
@@ -8179,7 +8179,7 @@ index b60d3458..ea031afc 100644
  	PoseView.cpp
  	QueryContainerWindow.cpp
 diff --git a/src/kits/tracker/MountMenu.cpp b/src/kits/tracker/MountMenu.cpp
-index f496a820..c71631e1 100644
+index f496a820c1..c71631e174 100644
 --- a/src/kits/tracker/MountMenu.cpp
 +++ b/src/kits/tracker/MountMenu.cpp
 @@ -49,6 +49,8 @@ All rights reserved.
@@ -8232,7 +8232,7 @@ index f496a820..c71631e1 100644
  	AddSeparatorItem();
 diff --git a/src/kits/tracker/NetworkSharesSettings.cpp b/src/kits/tracker/NetworkSharesSettings.cpp
 new file mode 100644
-index 00000000..8039bbe6
+index 0000000000..8039bbe6b0
 --- /dev/null
 +++ b/src/kits/tracker/NetworkSharesSettings.cpp
 @@ -0,0 +1,816 @@
@@ -9054,7 +9054,7 @@ index 00000000..8039bbe6
 +}
 diff --git a/src/kits/tracker/NetworkSharesSettings.h b/src/kits/tracker/NetworkSharesSettings.h
 new file mode 100644
-index 00000000..5935538f
+index 0000000000..5935538fbe
 --- /dev/null
 +++ b/src/kits/tracker/NetworkSharesSettings.h
 @@ -0,0 +1,124 @@
@@ -9183,7 +9183,7 @@ index 00000000..5935538f
 +
 +#endif	// _NETWORK_SHARES_SETTINGS_H
 diff --git a/src/kits/tracker/Tracker.cpp b/src/kits/tracker/Tracker.cpp
-index d4cbca0f..05debd60 100644
+index d4cbca0f71..05debd60e0 100644
 --- a/src/kits/tracker/Tracker.cpp
 +++ b/src/kits/tracker/Tracker.cpp
 @@ -90,6 +90,8 @@ All rights reserved.
@@ -9237,7 +9237,7 @@ index d4cbca0f..05debd60 100644
  		{
  			BDeskWindow* desktop = GetDeskWindow();
 diff --git a/src/kits/tracker/TrackerSettingsWindow.cpp b/src/kits/tracker/TrackerSettingsWindow.cpp
-index eb72193f..01bb92ac 100644
+index eb72193fc8..01bb92ac6e 100644
 --- a/src/kits/tracker/TrackerSettingsWindow.cpp
 +++ b/src/kits/tracker/TrackerSettingsWindow.cpp
 @@ -40,6 +40,7 @@ All rights reserved.
@@ -9259,7 +9259,7 @@ index eb72193f..01bb92ac 100644
  	// constraint the listview width so that the longest item fits
  	float width = 0;
 diff --git a/src/kits/tracker/TrackerSettingsWindow.h b/src/kits/tracker/TrackerSettingsWindow.h
-index 3f8cbef6..9b8dc0af 100644
+index 3f8cbef610..9b8dc0af25 100644
 --- a/src/kits/tracker/TrackerSettingsWindow.h
 +++ b/src/kits/tracker/TrackerSettingsWindow.h
 @@ -58,7 +58,8 @@ public:
@@ -9273,11 +9273,11 @@ index 3f8cbef6..9b8dc0af 100644
  
  	void ShowPage(SettingsPage page);
 diff --git a/src/libs/Jamfile b/src/libs/Jamfile
-index b8baae51..1cd342d8 100644
+index 10b3624e00..e1cac51eaf 100644
 --- a/src/libs/Jamfile
 +++ b/src/libs/Jamfile
-@@ -8,6 +8,7 @@ SubInclude HAIKU_TOP src libs glut ;
- SubInclude HAIKU_TOP src libs gnu ;
+@@ -9,6 +9,7 @@ SubInclude HAIKU_TOP src libs gnu ;
+ SubInclude HAIKU_TOP src libs hevc ;
  SubInclude HAIKU_TOP src libs icon ;
  SubInclude HAIKU_TOP src libs iconv ;
 +SubInclude HAIKU_TOP src libs libsmb2 ;
@@ -9286,7 +9286,7 @@ index b8baae51..1cd342d8 100644
  SubInclude HAIKU_TOP src libs linprog ;
 diff --git a/src/libs/libsmb2/Jamfile b/src/libs/libsmb2/Jamfile
 new file mode 100644
-index 00000000..bcfc91b2
+index 0000000000..bcfc91b2db
 --- /dev/null
 +++ b/src/libs/libsmb2/Jamfile
 @@ -0,0 +1,75 @@
@@ -9367,7 +9367,7 @@ index 00000000..bcfc91b2
 +;
 diff --git a/src/libs/libsmb2/LICENCE-LGPL-2.1.txt b/src/libs/libsmb2/LICENCE-LGPL-2.1.txt
 new file mode 100644
-index 00000000..4362b491
+index 0000000000..4362b49151
 --- /dev/null
 +++ b/src/libs/libsmb2/LICENCE-LGPL-2.1.txt
 @@ -0,0 +1,502 @@
@@ -9875,7 +9875,7 @@ index 00000000..4362b491
 +That's all there is to it!
 diff --git a/src/libs/libsmb2/README.haiku b/src/libs/libsmb2/README.haiku
 new file mode 100644
-index 00000000..ca8ce38f
+index 0000000000..ca8ce38fe0
 --- /dev/null
 +++ b/src/libs/libsmb2/README.haiku
 @@ -0,0 +1,35 @@
@@ -9916,7 +9916,7 @@ index 00000000..ca8ce38f
 +lib/CMakeLists.txt.
 diff --git a/src/libs/libsmb2/aes.c b/src/libs/libsmb2/aes.c
 new file mode 100644
-index 00000000..ebe841a1
+index 0000000000..ebe841a140
 --- /dev/null
 +++ b/src/libs/libsmb2/aes.c
 @@ -0,0 +1,561 @@
@@ -10483,7 +10483,7 @@ index 00000000..ebe841a1
 +
 diff --git a/src/libs/libsmb2/aes.h b/src/libs/libsmb2/aes.h
 new file mode 100644
-index 00000000..660edc3d
+index 0000000000..660edc3d30
 --- /dev/null
 +++ b/src/libs/libsmb2/aes.h
 @@ -0,0 +1,49 @@
@@ -10538,7 +10538,7 @@ index 00000000..660edc3d
 +#endif //_AES_H_
 diff --git a/src/libs/libsmb2/aes128ccm.c b/src/libs/libsmb2/aes128ccm.c
 new file mode 100644
-index 00000000..126318f2
+index 0000000000..126318f243
 --- /dev/null
 +++ b/src/libs/libsmb2/aes128ccm.c
 @@ -0,0 +1,185 @@
@@ -10729,7 +10729,7 @@ index 00000000..126318f2
 +}
 diff --git a/src/libs/libsmb2/aes128ccm.h b/src/libs/libsmb2/aes128ccm.h
 new file mode 100644
-index 00000000..557506e9
+index 0000000000..557506e9ca
 --- /dev/null
 +++ b/src/libs/libsmb2/aes128ccm.h
 @@ -0,0 +1,28 @@
@@ -10763,7 +10763,7 @@ index 00000000..557506e9
 +		      unsigned char *m, size_t mlen);
 diff --git a/src/libs/libsmb2/alloc.c b/src/libs/libsmb2/alloc.c
 new file mode 100644
-index 00000000..bd5c8aa2
+index 0000000000..bd5c8aa24a
 --- /dev/null
 +++ b/src/libs/libsmb2/alloc.c
 @@ -0,0 +1,154 @@
@@ -10923,7 +10923,7 @@ index 00000000..bd5c8aa2
 +}
 diff --git a/src/libs/libsmb2/asn1-ber.c b/src/libs/libsmb2/asn1-ber.c
 new file mode 100644
-index 00000000..b5912e9b
+index 0000000000..b5912e9b87
 --- /dev/null
 +++ b/src/libs/libsmb2/asn1-ber.c
 @@ -0,0 +1,1077 @@
@@ -12006,7 +12006,7 @@ index 00000000..b5912e9b
 +
 diff --git a/src/libs/libsmb2/asn1-ber.h b/src/libs/libsmb2/asn1-ber.h
 new file mode 100644
-index 00000000..4d080b87
+index 0000000000..4d080b87df
 --- /dev/null
 +++ b/src/libs/libsmb2/asn1-ber.h
 @@ -0,0 +1,161 @@
@@ -12173,7 +12173,7 @@ index 00000000..4d080b87
 +
 diff --git a/src/libs/libsmb2/compat.c b/src/libs/libsmb2/compat.c
 new file mode 100644
-index 00000000..b99606bb
+index 0000000000..b99606bb97
 --- /dev/null
 +++ b/src/libs/libsmb2/compat.c
 @@ -0,0 +1,598 @@
@@ -12777,7 +12777,7 @@ index 00000000..b99606bb
 +#endif /* NEED_BE64TOH */
 diff --git a/src/libs/libsmb2/compat.h b/src/libs/libsmb2/compat.h
 new file mode 100644
-index 00000000..825a4617
+index 0000000000..825a46170f
 --- /dev/null
 +++ b/src/libs/libsmb2/compat.h
 @@ -0,0 +1,812 @@
@@ -13595,7 +13595,7 @@ index 00000000..825a4617
 +#endif /* _COMPAT_H_ */
 diff --git a/src/libs/libsmb2/config.h b/src/libs/libsmb2/config.h
 new file mode 100644
-index 00000000..305b527f
+index 0000000000..305b527f0a
 --- /dev/null
 +++ b/src/libs/libsmb2/config.h
 @@ -0,0 +1,45 @@
@@ -13646,7 +13646,7 @@ index 00000000..305b527f
 +#endif	/* _LIBSMB2_CONFIG_H */
 diff --git a/src/libs/libsmb2/dcerpc-lsa.c b/src/libs/libsmb2/dcerpc-lsa.c
 new file mode 100644
-index 00000000..8a87df14
+index 0000000000..8a87df143c
 --- /dev/null
 +++ b/src/libs/libsmb2/dcerpc-lsa.c
 @@ -0,0 +1,641 @@
@@ -14293,7 +14293,7 @@ index 00000000..8a87df14
 +}
 diff --git a/src/libs/libsmb2/dcerpc-srvsvc.c b/src/libs/libsmb2/dcerpc-srvsvc.c
 new file mode 100644
-index 00000000..46f057aa
+index 0000000000..46f057aab1
 --- /dev/null
 +++ b/src/libs/libsmb2/dcerpc-srvsvc.c
 @@ -0,0 +1,451 @@
@@ -14750,7 +14750,7 @@ index 00000000..46f057aa
 +}
 diff --git a/src/libs/libsmb2/dcerpc.c b/src/libs/libsmb2/dcerpc.c
 new file mode 100644
-index 00000000..8799ca0f
+index 0000000000..8799ca0f19
 --- /dev/null
 +++ b/src/libs/libsmb2/dcerpc.c
 @@ -0,0 +1,1937 @@
@@ -16693,7 +16693,7 @@ index 00000000..8799ca0f
 +                                                 
 diff --git a/src/libs/libsmb2/errors.c b/src/libs/libsmb2/errors.c
 new file mode 100644
-index 00000000..ca66eb69
+index 0000000000..ca66eb69c4
 --- /dev/null
 +++ b/src/libs/libsmb2/errors.c
 @@ -0,0 +1,1192 @@
@@ -17891,7 +17891,7 @@ index 00000000..ca66eb69
 +}
 diff --git a/src/libs/libsmb2/hmac-md5.c b/src/libs/libsmb2/hmac-md5.c
 new file mode 100644
-index 00000000..6b196f32
+index 0000000000..6b196f32fd
 --- /dev/null
 +++ b/src/libs/libsmb2/hmac-md5.c
 @@ -0,0 +1,84 @@
@@ -17981,7 +17981,7 @@ index 00000000..6b196f32
 +}
 diff --git a/src/libs/libsmb2/hmac-md5.h b/src/libs/libsmb2/hmac-md5.h
 new file mode 100644
-index 00000000..dfae8bec
+index 0000000000..dfae8bec2f
 --- /dev/null
 +++ b/src/libs/libsmb2/hmac-md5.h
 @@ -0,0 +1,38 @@
@@ -18025,7 +18025,7 @@ index 00000000..dfae8bec
 +#endif /* !HMAC_MD5_H */
 diff --git a/src/libs/libsmb2/hmac.c b/src/libs/libsmb2/hmac.c
 new file mode 100644
-index 00000000..f381c0bd
+index 0000000000..f381c0bd83
 --- /dev/null
 +++ b/src/libs/libsmb2/hmac.c
 @@ -0,0 +1,245 @@
@@ -18276,7 +18276,7 @@ index 00000000..f381c0bd
 +}
 diff --git a/src/libs/libsmb2/init.c b/src/libs/libsmb2/init.c
 new file mode 100644
-index 00000000..5438452b
+index 0000000000..5438452be6
 --- /dev/null
 +++ b/src/libs/libsmb2/init.c
 @@ -0,0 +1,764 @@
@@ -19046,7 +19046,7 @@ index 00000000..5438452b
 +
 diff --git a/src/libs/libsmb2/libsmb2-private.h b/src/libs/libsmb2/libsmb2-private.h
 new file mode 100644
-index 00000000..1aa95cca
+index 0000000000..1aa95ccaaa
 --- /dev/null
 +++ b/src/libs/libsmb2/libsmb2-private.h
 @@ -0,0 +1,648 @@
@@ -19700,7 +19700,7 @@ index 00000000..1aa95cca
 +#endif /* !_LIBSMB2_PRIVATE_H_ */
 diff --git a/src/libs/libsmb2/libsmb2.c b/src/libs/libsmb2/libsmb2.c
 new file mode 100644
-index 00000000..20d97b09
+index 0000000000..20d97b098f
 --- /dev/null
 +++ b/src/libs/libsmb2/libsmb2.c
 @@ -0,0 +1,3962 @@
@@ -23668,7 +23668,7 @@ index 00000000..20d97b09
 +
 diff --git a/src/libs/libsmb2/md4.h b/src/libs/libsmb2/md4.h
 new file mode 100644
-index 00000000..5770e7e9
+index 0000000000..5770e7e93e
 --- /dev/null
 +++ b/src/libs/libsmb2/md4.h
 @@ -0,0 +1,43 @@
@@ -23717,7 +23717,7 @@ index 00000000..5770e7e9
 +#endif /* _MD4_H_ */
 diff --git a/src/libs/libsmb2/md4c.c b/src/libs/libsmb2/md4c.c
 new file mode 100644
-index 00000000..0ffd0e69
+index 0000000000..0ffd0e6962
 --- /dev/null
 +++ b/src/libs/libsmb2/md4c.c
 @@ -0,0 +1,289 @@
@@ -24012,7 +24012,7 @@ index 00000000..0ffd0e69
 +}
 diff --git a/src/libs/libsmb2/md5.c b/src/libs/libsmb2/md5.c
 new file mode 100644
-index 00000000..5c18c513
+index 0000000000..5c18c51321
 --- /dev/null
 +++ b/src/libs/libsmb2/md5.c
 @@ -0,0 +1,249 @@
@@ -24267,7 +24267,7 @@ index 00000000..5c18c513
 +#endif
 diff --git a/src/libs/libsmb2/md5.h b/src/libs/libsmb2/md5.h
 new file mode 100644
-index 00000000..03dd7cbb
+index 0000000000..03dd7cbb3a
 --- /dev/null
 +++ b/src/libs/libsmb2/md5.h
 @@ -0,0 +1,72 @@
@@ -24345,7 +24345,7 @@ index 00000000..03dd7cbb
 +#endif /* !MD5_H */
 diff --git a/src/libs/libsmb2/ntlmssp.c b/src/libs/libsmb2/ntlmssp.c
 new file mode 100644
-index 00000000..d309362d
+index 0000000000..d309362d45
 --- /dev/null
 +++ b/src/libs/libsmb2/ntlmssp.c
 @@ -0,0 +1,1212 @@
@@ -25563,7 +25563,7 @@ index 00000000..d309362d
 +
 diff --git a/src/libs/libsmb2/ntlmssp.h b/src/libs/libsmb2/ntlmssp.h
 new file mode 100644
-index 00000000..8c50e41f
+index 0000000000..8c50e41f3e
 --- /dev/null
 +++ b/src/libs/libsmb2/ntlmssp.h
 @@ -0,0 +1,83 @@
@@ -25652,7 +25652,7 @@ index 00000000..8c50e41f
 +#endif /* _GSSAPI_WRAPPER_H_ */
 diff --git a/src/libs/libsmb2/pdu.c b/src/libs/libsmb2/pdu.c
 new file mode 100644
-index 00000000..7144b7f4
+index 0000000000..7144b7f470
 --- /dev/null
 +++ b/src/libs/libsmb2/pdu.c
 @@ -0,0 +1,1038 @@
@@ -26696,7 +26696,7 @@ index 00000000..7144b7f4
 +
 diff --git a/src/libs/libsmb2/portable-endian.h b/src/libs/libsmb2/portable-endian.h
 new file mode 100644
-index 00000000..8e927638
+index 0000000000..8e92763870
 --- /dev/null
 +++ b/src/libs/libsmb2/portable-endian.h
 @@ -0,0 +1,381 @@
@@ -27083,7 +27083,7 @@ index 00000000..8e927638
 +#endif
 diff --git a/src/libs/libsmb2/sha-private.h b/src/libs/libsmb2/sha-private.h
 new file mode 100644
-index 00000000..5304bd0b
+index 0000000000..5304bd0bee
 --- /dev/null
 +++ b/src/libs/libsmb2/sha-private.h
 @@ -0,0 +1,28 @@
@@ -27117,7 +27117,7 @@ index 00000000..5304bd0b
 +#endif /* _SHA_PRIVATE__H */
 diff --git a/src/libs/libsmb2/sha.h b/src/libs/libsmb2/sha.h
 new file mode 100644
-index 00000000..b979ecc2
+index 0000000000..b979ecc234
 --- /dev/null
 +++ b/src/libs/libsmb2/sha.h
 @@ -0,0 +1,334 @@
@@ -27457,7 +27457,7 @@ index 00000000..b979ecc2
 +#endif /* _SHA_H_ */
 diff --git a/src/libs/libsmb2/sha1.c b/src/libs/libsmb2/sha1.c
 new file mode 100644
-index 00000000..f380bc94
+index 0000000000..f380bc9453
 --- /dev/null
 +++ b/src/libs/libsmb2/sha1.c
 @@ -0,0 +1,450 @@
@@ -27913,7 +27913,7 @@ index 00000000..f380bc94
 +#endif /* defined(USE_SHA1) && USE_SHA1 */
 diff --git a/src/libs/libsmb2/sha224-256.c b/src/libs/libsmb2/sha224-256.c
 new file mode 100644
-index 00000000..0b202503
+index 0000000000..0b20250392
 --- /dev/null
 +++ b/src/libs/libsmb2/sha224-256.c
 @@ -0,0 +1,611 @@
@@ -28530,7 +28530,7 @@ index 00000000..0b202503
 +}
 diff --git a/src/libs/libsmb2/sha384-512.c b/src/libs/libsmb2/sha384-512.c
 new file mode 100644
-index 00000000..3b0a074a
+index 0000000000..3b0a074acd
 --- /dev/null
 +++ b/src/libs/libsmb2/sha384-512.c
 @@ -0,0 +1,1059 @@
@@ -29595,7 +29595,7 @@ index 00000000..3b0a074a
 +#endif
 diff --git a/src/libs/libsmb2/slist.h b/src/libs/libsmb2/slist.h
 new file mode 100644
-index 00000000..8762c0d3
+index 0000000000..8762c0d33c
 --- /dev/null
 +++ b/src/libs/libsmb2/slist.h
 @@ -0,0 +1,63 @@
@@ -29664,7 +29664,7 @@ index 00000000..8762c0d3
 +#endif /* __smb2_slist_h__ */
 diff --git a/src/libs/libsmb2/smb2-cmd-close.c b/src/libs/libsmb2/smb2-cmd-close.c
 new file mode 100644
-index 00000000..fb2996e2
+index 0000000000..fb2996e2cd
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-close.c
 @@ -0,0 +1,231 @@
@@ -29901,7 +29901,7 @@ index 00000000..fb2996e2
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-create.c b/src/libs/libsmb2/smb2-cmd-create.c
 new file mode 100644
-index 00000000..9748634f
+index 0000000000..9748634f57
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-create.c
 @@ -0,0 +1,484 @@
@@ -30391,7 +30391,7 @@ index 00000000..9748634f
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-echo.c b/src/libs/libsmb2/smb2-cmd-echo.c
 new file mode 100644
-index 00000000..68669a56
+index 0000000000..68669a5657
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-echo.c
 @@ -0,0 +1,194 @@
@@ -30591,7 +30591,7 @@ index 00000000..68669a56
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-error.c b/src/libs/libsmb2/smb2-cmd-error.c
 new file mode 100644
-index 00000000..ed798e35
+index 0000000000..ed798e35de
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-error.c
 @@ -0,0 +1,153 @@
@@ -30750,7 +30750,7 @@ index 00000000..ed798e35
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-flush.c b/src/libs/libsmb2/smb2-cmd-flush.c
 new file mode 100644
-index 00000000..9f1597d7
+index 0000000000..9f1597d72f
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-flush.c
 @@ -0,0 +1,198 @@
@@ -30954,7 +30954,7 @@ index 00000000..9f1597d7
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-ioctl.c b/src/libs/libsmb2/smb2-cmd-ioctl.c
 new file mode 100644
-index 00000000..b6a2f3fd
+index 0000000000..b6a2f3fd8f
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-ioctl.c
 @@ -0,0 +1,426 @@
@@ -31386,7 +31386,7 @@ index 00000000..b6a2f3fd
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-lock.c b/src/libs/libsmb2/smb2-cmd-lock.c
 new file mode 100644
-index 00000000..61a9ea29
+index 0000000000..61a9ea293e
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-lock.c
 @@ -0,0 +1,301 @@
@@ -31693,7 +31693,7 @@ index 00000000..61a9ea29
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-logoff.c b/src/libs/libsmb2/smb2-cmd-logoff.c
 new file mode 100644
-index 00000000..2ddc2699
+index 0000000000..2ddc26990a
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-logoff.c
 @@ -0,0 +1,182 @@
@@ -31881,7 +31881,7 @@ index 00000000..2ddc2699
 +}
 diff --git a/src/libs/libsmb2/smb2-cmd-negotiate.c b/src/libs/libsmb2/smb2-cmd-negotiate.c
 new file mode 100644
-index 00000000..e4eeee10
+index 0000000000..e4eeee105e
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-negotiate.c
 @@ -0,0 +1,630 @@
@@ -32517,7 +32517,7 @@ index 00000000..e4eeee10
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-notify-change.c b/src/libs/libsmb2/smb2-cmd-notify-change.c
 new file mode 100644
-index 00000000..875d9339
+index 0000000000..875d93394d
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-notify-change.c
 @@ -0,0 +1,266 @@
@@ -32789,7 +32789,7 @@ index 00000000..875d9339
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-oplock-break.c b/src/libs/libsmb2/smb2-cmd-oplock-break.c
 new file mode 100644
-index 00000000..1c22e395
+index 0000000000..1c22e395f7
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-oplock-break.c
 @@ -0,0 +1,519 @@
@@ -33314,7 +33314,7 @@ index 00000000..1c22e395
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-query-directory.c b/src/libs/libsmb2/smb2-cmd-query-directory.c
 new file mode 100644
-index 00000000..3dbd2f46
+index 0000000000..3dbd2f4695
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-query-directory.c
 @@ -0,0 +1,567 @@
@@ -33887,7 +33887,7 @@ index 00000000..3dbd2f46
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-query-info.c b/src/libs/libsmb2/smb2-cmd-query-info.c
 new file mode 100644
-index 00000000..0cef94d1
+index 0000000000..0cef94d1a2
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-query-info.c
 @@ -0,0 +1,712 @@
@@ -34605,7 +34605,7 @@ index 00000000..0cef94d1
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-read.c b/src/libs/libsmb2/smb2-cmd-read.c
 new file mode 100644
-index 00000000..598060bd
+index 0000000000..598060bd02
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-read.c
 @@ -0,0 +1,377 @@
@@ -34988,7 +34988,7 @@ index 00000000..598060bd
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-session-setup.c b/src/libs/libsmb2/smb2-cmd-session-setup.c
 new file mode 100644
-index 00000000..f58edf54
+index 0000000000..f58edf540d
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-session-setup.c
 @@ -0,0 +1,315 @@
@@ -35309,7 +35309,7 @@ index 00000000..f58edf54
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-set-info.c b/src/libs/libsmb2/smb2-cmd-set-info.c
 new file mode 100644
-index 00000000..3ff81b5d
+index 0000000000..3ff81b5dca
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-set-info.c
 @@ -0,0 +1,334 @@
@@ -35649,7 +35649,7 @@ index 00000000..3ff81b5d
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-tree-connect.c b/src/libs/libsmb2/smb2-cmd-tree-connect.c
 new file mode 100644
-index 00000000..15d5b143
+index 0000000000..15d5b14352
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-tree-connect.c
 @@ -0,0 +1,266 @@
@@ -35921,7 +35921,7 @@ index 00000000..15d5b143
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-tree-disconnect.c b/src/libs/libsmb2/smb2-cmd-tree-disconnect.c
 new file mode 100644
-index 00000000..85417424
+index 0000000000..8541742479
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-tree-disconnect.c
 @@ -0,0 +1,163 @@
@@ -36090,7 +36090,7 @@ index 00000000..85417424
 +
 diff --git a/src/libs/libsmb2/smb2-cmd-write.c b/src/libs/libsmb2/smb2-cmd-write.c
 new file mode 100644
-index 00000000..25988c6a
+index 0000000000..25988c6a15
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-cmd-write.c
 @@ -0,0 +1,306 @@
@@ -36402,7 +36402,7 @@ index 00000000..25988c6a
 +
 diff --git a/src/libs/libsmb2/smb2-data-file-info.c b/src/libs/libsmb2/smb2-data-file-info.c
 new file mode 100644
-index 00000000..7b921ffa
+index 0000000000..7b921ffa52
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-data-file-info.c
 @@ -0,0 +1,322 @@
@@ -36730,7 +36730,7 @@ index 00000000..7b921ffa
 +
 diff --git a/src/libs/libsmb2/smb2-data-filesystem-info.c b/src/libs/libsmb2/smb2-data-filesystem-info.c
 new file mode 100644
-index 00000000..962437f3
+index 0000000000..962437f394
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-data-filesystem-info.c
 @@ -0,0 +1,382 @@
@@ -37118,7 +37118,7 @@ index 00000000..962437f3
 +
 diff --git a/src/libs/libsmb2/smb2-data-reparse-point.c b/src/libs/libsmb2/smb2-data-reparse-point.c
 new file mode 100644
-index 00000000..b53c7117
+index 0000000000..b53c71174c
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-data-reparse-point.c
 @@ -0,0 +1,117 @@
@@ -37241,7 +37241,7 @@ index 00000000..b53c7117
 +}
 diff --git a/src/libs/libsmb2/smb2-data-security-descriptor.c b/src/libs/libsmb2/smb2-data-security-descriptor.c
 new file mode 100644
-index 00000000..2e34df01
+index 0000000000..2e34df01c1
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-data-security-descriptor.c
 @@ -0,0 +1,361 @@
@@ -37608,7 +37608,7 @@ index 00000000..2e34df01
 +}
 diff --git a/src/libs/libsmb2/smb2-share-enum.c b/src/libs/libsmb2/smb2-share-enum.c
 new file mode 100644
-index 00000000..ff37b8ab
+index 0000000000..ff37b8ab13
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-share-enum.c
 @@ -0,0 +1,194 @@
@@ -37808,7 +37808,7 @@ index 00000000..ff37b8ab
 +}
 diff --git a/src/libs/libsmb2/smb2-signing.c b/src/libs/libsmb2/smb2-signing.c
 new file mode 100644
-index 00000000..61de979a
+index 0000000000..61de979a4f
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-signing.c
 @@ -0,0 +1,276 @@
@@ -38090,7 +38090,7 @@ index 00000000..61de979a
 +}
 diff --git a/src/libs/libsmb2/smb2-signing.h b/src/libs/libsmb2/smb2-signing.h
 new file mode 100644
-index 00000000..a6f6aff8
+index 0000000000..a6f6aff8d1
 --- /dev/null
 +++ b/src/libs/libsmb2/smb2-signing.h
 @@ -0,0 +1,51 @@
@@ -38147,7 +38147,7 @@ index 00000000..a6f6aff8
 +#endif /* _SMB2_SIGNING_H_ */
 diff --git a/src/libs/libsmb2/smb3-seal.c b/src/libs/libsmb2/smb3-seal.c
 new file mode 100644
-index 00000000..056df0b2
+index 0000000000..056df0b231
 --- /dev/null
 +++ b/src/libs/libsmb2/smb3-seal.c
 @@ -0,0 +1,160 @@
@@ -38313,7 +38313,7 @@ index 00000000..056df0b2
 +}
 diff --git a/src/libs/libsmb2/smb3-seal.h b/src/libs/libsmb2/smb3-seal.h
 new file mode 100644
-index 00000000..69a98fca
+index 0000000000..69a98fca8e
 --- /dev/null
 +++ b/src/libs/libsmb2/smb3-seal.h
 @@ -0,0 +1,43 @@
@@ -38362,7 +38362,7 @@ index 00000000..69a98fca
 +#endif /* _SMB3_SEAL_H_ */
 diff --git a/src/libs/libsmb2/socket.c b/src/libs/libsmb2/socket.c
 new file mode 100644
-index 00000000..8d2f3810
+index 0000000000..8d2f38100c
 --- /dev/null
 +++ b/src/libs/libsmb2/socket.c
 @@ -0,0 +1,1371 @@
@@ -39739,7 +39739,7 @@ index 00000000..8d2f3810
 +}
 diff --git a/src/libs/libsmb2/spnego-wrapper.c b/src/libs/libsmb2/spnego-wrapper.c
 new file mode 100644
-index 00000000..c8787e6d
+index 0000000000..c8787e6db4
 --- /dev/null
 +++ b/src/libs/libsmb2/spnego-wrapper.c
 @@ -0,0 +1,549 @@
@@ -40294,7 +40294,7 @@ index 00000000..c8787e6d
 +
 diff --git a/src/libs/libsmb2/spnego-wrapper.h b/src/libs/libsmb2/spnego-wrapper.h
 new file mode 100644
-index 00000000..96c92701
+index 0000000000..96c9270111
 --- /dev/null
 +++ b/src/libs/libsmb2/spnego-wrapper.h
 @@ -0,0 +1,61 @@
@@ -40361,7 +40361,7 @@ index 00000000..96c92701
 +
 diff --git a/src/libs/libsmb2/sync.c b/src/libs/libsmb2/sync.c
 new file mode 100644
-index 00000000..74b79e3c
+index 0000000000..74b79e3ce9
 --- /dev/null
 +++ b/src/libs/libsmb2/sync.c
 @@ -0,0 +1,890 @@
@@ -41257,7 +41257,7 @@ index 00000000..74b79e3c
 +
 diff --git a/src/libs/libsmb2/timestamps.c b/src/libs/libsmb2/timestamps.c
 new file mode 100644
-index 00000000..de5dad5e
+index 0000000000..de5dad5e62
 --- /dev/null
 +++ b/src/libs/libsmb2/timestamps.c
 @@ -0,0 +1,70 @@
@@ -41333,7 +41333,7 @@ index 00000000..de5dad5e
 +}
 diff --git a/src/libs/libsmb2/unicode.c b/src/libs/libsmb2/unicode.c
 new file mode 100644
-index 00000000..78fa7f09
+index 0000000000..78fa7f092f
 --- /dev/null
 +++ b/src/libs/libsmb2/unicode.c
 @@ -0,0 +1,307 @@
@@ -41646,7 +41646,7 @@ index 00000000..78fa7f09
 +}
 diff --git a/src/libs/libsmb2/usha.c b/src/libs/libsmb2/usha.c
 new file mode 100644
-index 00000000..4b249d02
+index 0000000000..4b249d0227
 --- /dev/null
 +++ b/src/libs/libsmb2/usha.c
 @@ -0,0 +1,345 @@
@@ -41996,7 +41996,7 @@ index 00000000..4b249d02
 +    }
 +}
 diff --git a/src/servers/mount/AutoMounter.cpp b/src/servers/mount/AutoMounter.cpp
-index 68007f3b..f622a40d 100644
+index 68007f3b65..f622a40da6 100644
 --- a/src/servers/mount/AutoMounter.cpp
 +++ b/src/servers/mount/AutoMounter.cpp
 @@ -38,7 +38,10 @@
@@ -42082,7 +42082,7 @@ index 68007f3b..f622a40d 100644
  		status_t status = volume.InitCheck();
  
 diff --git a/src/servers/mount/AutoMounter.h b/src/servers/mount/AutoMounter.h
-index 05cc406b..06fe1533 100644
+index 05cc406b75..06fe1533b7 100644
 --- a/src/servers/mount/AutoMounter.h
 +++ b/src/servers/mount/AutoMounter.h
 @@ -14,6 +14,7 @@
@@ -42103,7 +42103,7 @@ index 05cc406b..06fe1533 100644
  
  
 diff --git a/src/servers/mount/Jamfile b/src/servers/mount/Jamfile
-index d3aa5671..ed5eb16a 100644
+index d3aa5671a8..ed5eb16ab5 100644
 --- a/src/servers/mount/Jamfile
 +++ b/src/servers/mount/Jamfile
 @@ -6,8 +6,9 @@ SubDirHdrs $(HAIKU_TOP) src kits tracker ;
@@ -42125,7 +42125,7 @@ index d3aa5671..ed5eb16a 100644
  ;
 diff --git a/src/servers/mount/NetworkShares.cpp b/src/servers/mount/NetworkShares.cpp
 new file mode 100644
-index 00000000..9561bebb
+index 0000000000..9561bebb8f
 --- /dev/null
 +++ b/src/servers/mount/NetworkShares.cpp
 @@ -0,0 +1,1164 @@
@@ -43295,7 +43295,7 @@ index 00000000..9561bebb
 +}
 diff --git a/src/servers/mount/NetworkShares.h b/src/servers/mount/NetworkShares.h
 new file mode 100644
-index 00000000..5cb8cbfc
+index 0000000000..5cb8cbfca1
 --- /dev/null
 +++ b/src/servers/mount/NetworkShares.h
 @@ -0,0 +1,86 @@

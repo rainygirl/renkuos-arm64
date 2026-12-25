@@ -26,7 +26,7 @@ haiku-boot-cd.iso first (jam -q @minimum-anyboot haiku-boot-cd.iso): the
 anyboot rule reads it but did not rebuild it after it went missing.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 22b85547..fbf70b73 100644
+index 22b85547d0..fbf70b73fe 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -255,6 +255,24 @@ rule DefineDefaultBuildProfiles

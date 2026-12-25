@@ -27,7 +27,7 @@ fails and nothing changes.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0053 applied.
 
 diff --git a/data/launch/system b/data/launch/system
-index de967a68..4a66d115 100644
+index de967a68a3..4a66d115c9 100644
 --- a/data/launch/system
 +++ b/data/launch/system
 @@ -71,6 +71,19 @@ service x-vnd.Renku-webdavd {
@@ -51,7 +51,7 @@ index de967a68..4a66d115 100644
  	launch /system/bin/cddb_lookup
  	no_safemode
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
-index dde8e6b8..91df59f4 100644
+index dde8e6b8e1..91df59f4c2 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_blk.h
 @@ -42,6 +42,7 @@
@@ -99,7 +99,7 @@ index dde8e6b8..91df59f4 100644
  struct virtio_blk_outhdr {
  	/* VIRTIO_BLK_T* */
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index c0db50dd..aba83da8 100644
+index c0db50ddbe..aba83da884 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 @@ -69,6 +69,10 @@ typedef struct {

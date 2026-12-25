@@ -22,10 +22,10 @@ at its desktop: 1.3% -> 2.6% of a core (a fixed 100 us poll: 130 MB/s
 but 5.5%; never WFI: 95 MB/s).
 
 diff --git a/headers/private/kernel/arch/arm64/arch_cpu.h b/headers/private/kernel/arch/arm64/arch_cpu.h
-index fb14648b..4c3d55e4 100644
+index 8abc318e6d..e78b683eb8 100644
 --- a/headers/private/kernel/arch/arm64/arch_cpu.h
 +++ b/headers/private/kernel/arch/arm64/arch_cpu.h
-@@ -188,10 +188,7 @@ static inline void arch_cpu_pause(void)
+@@ -200,10 +200,7 @@ static inline void arch_cpu_pause(void)
  }
  
  
@@ -36,9 +36,9 @@ index fb14648b..4c3d55e4 100644
 +void arch_cpu_idle(void);
  
  
- extern addr_t arm64_get_fp(void);
+ /*!	Waits for an interrupt with interrupts disabled: returns once one is
 diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
-index a54ffdd8..4b6b3f1d 100644
+index a54ffdd8ec..4b6b3f1d7c 100644
 --- a/src/system/kernel/arch/arm64/arch_cpu.cpp
 +++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
 @@ -11,11 +11,90 @@

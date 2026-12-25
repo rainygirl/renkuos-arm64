@@ -26,10 +26,10 @@ listens to, was only built for x86.
 run-qemu-renku-arm64.sh keeps asking renku_webdavd for the shutdown as well:
 images from before this patch need it.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 2bd2599a..305b0e18 100644
+index 8cad18fe31..5a6c489ede 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -409,6 +409,8 @@ SYSTEM_ADD_ONS_DRIVERS_POWER = [ FFilterByBuildFeatures
+@@ -412,6 +412,8 @@ SYSTEM_ADD_ONS_DRIVERS_POWER = [ FFilterByBuildFeatures
  		amd_thermal
  		pch_thermal
  	}@ # x86,x86_64
@@ -39,7 +39,7 @@ index 2bd2599a..305b0e18 100644
  	jh7110_thermal@riscv64
  ] ;
 diff --git a/src/add-ons/kernel/drivers/power/acpi_button/Jamfile b/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
-index bd3bc83f..2b5456fa 100644
+index bd3bc83f35..2b5456fa82 100644
 --- a/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
 +++ b/src/add-ons/kernel/drivers/power/acpi_button/Jamfile
 @@ -1,6 +1,9 @@
@@ -53,7 +53,7 @@ index bd3bc83f..2b5456fa 100644
  KernelAddon acpi_button :
  	acpi_button.cpp
 diff --git a/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp b/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
-index d18890ae..7a8b5d9b 100644
+index d18890ae73..7a8b5d9b1f 100644
 --- a/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
 +++ b/src/add-ons/kernel/drivers/power/acpi_button/acpi_button.cpp
 @@ -9,7 +9,10 @@
@@ -228,10 +228,10 @@ index d18890ae..7a8b5d9b 100644
  			ACPI_DEVICE_NOTIFY, acpi_button_notify_handler);
  	}
 diff --git a/src/system/kernel/arch/arm/arch_int_gicv2.cpp b/src/system/kernel/arch/arm/arch_int_gicv2.cpp
-index 66f2bd80..63a4e0d2 100644
+index 9a6a292af3..89c38f1c31 100644
 --- a/src/system/kernel/arch/arm/arch_int_gicv2.cpp
 +++ b/src/system/kernel/arch/arm/arch_int_gicv2.cpp
-@@ -120,6 +120,22 @@ GICv2InterruptController::DisableInterrupt(int32 irq)
+@@ -134,6 +134,22 @@ GICv2InterruptController::AssignToCpu(int32 irq, int32 cpu)
  }
  
  
@@ -255,7 +255,7 @@ index 66f2bd80..63a4e0d2 100644
  {
  	uint32_t iar = fGiccRegs[GICC_REG_IAR];
 diff --git a/src/system/kernel/arch/arm/arch_int_gicv2.h b/src/system/kernel/arch/arm/arch_int_gicv2.h
-index 40e2c3bc..69829c5d 100644
+index 7ce6c1c53d..22fa0e0e04 100644
 --- a/src/system/kernel/arch/arm/arch_int_gicv2.h
 +++ b/src/system/kernel/arch/arm/arch_int_gicv2.h
 @@ -14,6 +14,7 @@ public:
@@ -267,7 +267,7 @@ index 40e2c3bc..69829c5d 100644
  	void SendMulticastIci(CPUSet& cpuSet);
  	void SendBroadcastIci();
 diff --git a/src/system/kernel/arch/arm/soc.h b/src/system/kernel/arch/arm/soc.h
-index b89294d7..fc3be7bc 100644
+index fa5bfdd8f8..03cd068ec6 100644
 --- a/src/system/kernel/arch/arm/soc.h
 +++ b/src/system/kernel/arch/arm/soc.h
 @@ -16,6 +16,10 @@ public:
@@ -282,7 +282,7 @@ index b89294d7..fc3be7bc 100644
  		panic("SendMulticastIci unimplemented");
  	}
 diff --git a/src/system/kernel/arch/arm64/arch_int.cpp b/src/system/kernel/arch/arm64/arch_int.cpp
-index 7d23b9c6..35b4bc61 100644
+index 7d23b9c6a4..35b4bc618a 100644
 --- a/src/system/kernel/arch/arm64/arch_int.cpp
 +++ b/src/system/kernel/arch/arm64/arch_int.cpp
 @@ -59,6 +59,17 @@ arch_int_disable_io_interrupt(int32 irq)
@@ -304,7 +304,7 @@ index 7d23b9c6..35b4bc61 100644
  arch_int_assign_to_cpu(int32 irq, int32 cpu)
  {
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
-index 31dbf8bd..96100790 100644
+index 31dbf8bdd0..9610079053 100644
 --- a/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv3.cpp
 @@ -352,6 +352,24 @@ GICv3InterruptController::DisableInterrupt(int32_t vector)
@@ -333,7 +333,7 @@ index 31dbf8bd..96100790 100644
  GICv3InterruptController::HandleInterrupt()
  {
 diff --git a/src/system/kernel/arch/arm64/arch_int_gicv3.h b/src/system/kernel/arch/arm64/arch_int_gicv3.h
-index 53caacb7..92c1b731 100644
+index 53caacb7a2..92c1b7319b 100644
 --- a/src/system/kernel/arch/arm64/arch_int_gicv3.h
 +++ b/src/system/kernel/arch/arm64/arch_int_gicv3.h
 @@ -19,6 +19,7 @@ public:

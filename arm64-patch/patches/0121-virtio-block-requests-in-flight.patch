@@ -20,7 +20,7 @@ own.
 Verified against RenkuOS/Source ba4356ca with patches 0001-0120 applied.
 
 diff --git a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
-index aba83da8..2a80b661 100644
+index aba83da884..2a80b661e7 100644
 --- a/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 +++ b/src/add-ons/kernel/drivers/disk/virtual/virtio_block/virtio_block.cpp
 @@ -14,9 +14,29 @@

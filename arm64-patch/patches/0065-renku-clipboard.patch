@@ -28,10 +28,10 @@ types: text/plain (UTF-8), text/rtf, image/png.
 
 `renku_clipboard --copy` and `--paste` are a Terminal's pbcopy and pbpaste.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 01bcb2e6..03c84dff 100644
+index 74940cb8ea..ea052651a1 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	reindex
  	release
  	renice
@@ -40,7 +40,7 @@ index 01bcb2e6..03c84dff 100644
  	renku_grow_boot
  	renku_resize
 diff --git a/data/launch/user b/data/launch/user
-index f3267ec9..833d10a0 100644
+index f3267ec9ba..833d10a0bc 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -21,6 +21,13 @@ target desktop {
@@ -58,10 +58,10 @@ index f3267ec9..833d10a0 100644
  		launch /bin/renku_drop
  		no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 0f038e24..41b528b6 100644
+index 1951010cdf..ab5d05d255 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
-@@ -303,6 +303,7 @@ SubInclude HAIKU_TOP src bin pkgman ;
+@@ -305,6 +305,7 @@ SubInclude HAIKU_TOP src bin pkgman ;
  SubInclude HAIKU_TOP src bin power ;
  SubInclude HAIKU_TOP src bin query ;
  SubInclude HAIKU_TOP src bin rc ;
@@ -71,7 +71,7 @@ index 0f038e24..41b528b6 100644
  SubInclude HAIKU_TOP src bin sonyctl ;
 diff --git a/src/bin/renku_clipboard/Jamfile b/src/bin/renku_clipboard/Jamfile
 new file mode 100644
-index 00000000..48c6a8fd
+index 0000000000..48c6a8fdb7
 --- /dev/null
 +++ b/src/bin/renku_clipboard/Jamfile
 @@ -0,0 +1,17 @@
@@ -94,7 +94,7 @@ index 00000000..48c6a8fd
 +;
 diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
 new file mode 100644
-index 00000000..b6bdeb2b
+index 0000000000..b6bdeb2b26
 --- /dev/null
 +++ b/src/bin/renku_clipboard/renku_clipboard.cpp
 @@ -0,0 +1,622 @@
@@ -722,7 +722,7 @@ index 00000000..b6bdeb2b
 +}
 diff --git a/src/bin/renku_clipboard/renku_clipboard.rdef b/src/bin/renku_clipboard/renku_clipboard.rdef
 new file mode 100644
-index 00000000..7d0a1041
+index 0000000000..7d0a10419e
 --- /dev/null
 +++ b/src/bin/renku_clipboard/renku_clipboard.rdef
 @@ -0,0 +1,3 @@

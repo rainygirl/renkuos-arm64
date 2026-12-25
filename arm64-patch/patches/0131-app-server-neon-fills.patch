@@ -1,28 +1,23 @@
 From: RENKU arm64
-Subject: [PATCH] app_server: NEON alpha blending of fills, and wider solid fills
-
-blend_line32(), which blends a color with alpha over a line (FillRect()
-with B_OP_ALPHA and a constant alpha, and the alpha drawing modes'
-solid spans), did a pixel at a time through a buffer on the stack, and
-left the alpha bytes of that buffer, uninitialized, in the destination.
-On arm64 it now does 4 pixels at a time with NEON -- the same
-arithmetic, ((d * (255 - a)) >> 8) + ((c * a) >> 8) truncated to 8 bits
--- and keeps the destination's alpha, as the plain loop now does too.
+Subject: [PATCH] app_server: wider solid fills on arm64
 
 gfxset32(), which fills a row with a color (solid FillRect()), stores 32
-bytes at a time on arm64 instead of 8.
+bytes at a time on arm64 instead of 8. As in 0123, GCC's vector types:
+the build's arm_neon.h did not compile with -Werror.
 
-As in 0123, GCC's vector types and a few instructions in asm: the build's
-arm_neon.h does not compile with -Werror.
+renku_drawbench: fill 846,001 -> 1,059,220 ops/s; --check gives the same
+checksums as before.
 
-renku_drawbench: fill_alpha 307,799 -> 992,130 ops/s, fill 846,001 ->
-1,059,220 ops/s; --check gives the same checksums as before.
+This patch also had blend_line32() with NEON (FillRect() with B_OP_ALPHA,
+fill_alpha 307,799 -> 992,130 ops/s). Upstream has done the same since
+(3a2a6f84b8: in place, NEON, its alpha set to 255), so its version is the
+one built now.
 
 diff --git a/src/servers/app/drawing/drawing_support.h b/src/servers/app/drawing/drawing_support.h
-index e387bf65..396cffc6 100644
+index 03660e980b..30cd4cc8f9 100644
 --- a/src/servers/app/drawing/drawing_support.h
 +++ b/src/servers/app/drawing/drawing_support.h
-@@ -20,6 +20,17 @@ class BRect;
+@@ -28,6 +28,17 @@ class BRect;
  static inline void
  gfxset32(uint8* dst, uint32 color, int32 numBytes)
  {
@@ -40,71 +35,3 @@ index e387bf65..396cffc6 100644
  	uint64 s64 = ((uint64)color << 32) | color;
  	while (numBytes >= 8) {
  		*(uint64*)dst = s64;
-@@ -37,33 +48,51 @@ union pixel32 {
- };
- 
- // blend_line32
-+// Blends a color with alpha a over a line of 32 bit pixels: each color
-+// channel becomes ((d * (255 - a)) >> 8) + ((c * a) >> 8), truncated to 8
-+// bits; the alpha channel is kept.
- static inline void
- blend_line32(uint8* buffer, int32 pixels, uint8 r, uint8 g, uint8 b, uint8 a)
- {
--	pixel32 p;
--
- 	r = (r * a) >> 8;
- 	g = (g * a) >> 8;
- 	b = (b * a) >> 8;
- 	a = 255 - a;
- 
--	uint8 tempBuffer[pixels * 4];
--
--	uint8* t = tempBuffer;
- 	uint8* s = buffer;
--
--	for (int32 i = 0; i < pixels; i++) {
--		p.data32 = *(uint32*)s;
--
--		t[0] = ((p.data8[0] * a) >> 8) + b;
--		t[1] = ((p.data8[1] * a) >> 8) + g;
--		t[2] = ((p.data8[2] * a) >> 8) + r;
--
--		t += 4;
--		s += 4;
-+	int32 i = 0;
-+
-+#ifdef __aarch64__
-+	// 4 pixels at a time, the same arithmetic on 16 bytes in a NEON register
-+	// (GCC's vector types: the build's arm_neon.h does not compile with
-+	// -Werror, see DrawBitmapBilinear.h)
-+	typedef uint8 U8x16 __attribute__((vector_size(16)));
-+	typedef uint32 U32x4 __attribute__((vector_size(16)));
-+	const U8x16 factor = (U8x16)(U32x4){ 0, 0, 0, 0 } + a;
-+	const uint32 c = (uint32)b | ((uint32)g << 8) | ((uint32)r << 16);
-+	const U8x16 color = (U8x16)(U32x4){ c, c, c, c };
-+	const U8x16 alphaMask = (U8x16)(U32x4){ 0xff000000, 0xff000000,
-+		0xff000000, 0xff000000 };
-+	for (; i + 4 <= pixels; i += 4, s += 16) {
-+		U8x16 d, low, high, result;
-+		memcpy(&d, s, sizeof(d));
-+		asm("umull %1.8h, %3.8b, %4.8b\n\t"
-+			"umull2 %2.8h, %3.16b, %4.16b\n\t"
-+			"shrn %0.8b, %1.8h, #8\n\t"
-+			"shrn2 %0.16b, %2.8h, #8\n\t"
-+			"add %0.16b, %0.16b, %5.16b\n\t"
-+			"bit %0.16b, %3.16b, %6.16b"
-+			: "=&w"(result), "=&w"(low), "=&w"(high)
-+			: "w"(d), "w"(factor), "w"(color), "w"(alphaMask));
-+		memcpy(s, &result, sizeof(result));
- 	}
-+#endif
- 
--	memcpy(buffer, tempBuffer, pixels * 4);
-+	for (; i < pixels; i++, s += 4) {
-+		s[0] = ((s[0] * a) >> 8) + b;
-+		s[1] = ((s[1] * a) >> 8) + g;
-+		s[2] = ((s[2] * a) >> 8) + r;
-+	}
- }
- 
- void align_rect_to_pixels(BRect* rect);

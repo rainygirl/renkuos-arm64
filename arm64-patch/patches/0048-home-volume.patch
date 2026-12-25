@@ -31,7 +31,7 @@ in user space runs before the home packagefs is mounted inside /boot/home,
 and mounting over /boot/home later would hide that mount and the files
 already open in it.
 diff --git a/src/system/kernel/fs/vfs_boot.cpp b/src/system/kernel/fs/vfs_boot.cpp
-index d7bcfafc..922ce68a 100644
+index d7bcfafc6f..922ce68a6f 100644
 --- a/src/system/kernel/fs/vfs_boot.cpp
 +++ b/src/system/kernel/fs/vfs_boot.cpp
 @@ -13,7 +13,14 @@

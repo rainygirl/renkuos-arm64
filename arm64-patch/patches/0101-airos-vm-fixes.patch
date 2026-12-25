@@ -1,26 +1,12 @@
 From: RENKU arm64
-Subject: [PATCH] VM from air/OS: page writer completion synchronized; page run searches let the free queues go
+Subject: [PATCH] VM from air/OS: page run searches let the free queues go
 
 From air/OS (https://github.com/airos-works/haiku), MIT License,
-Copyright 2026 air/OS. This guest's vCPUs are host threads that macOS can
-preempt at any instruction, even one with interrupts disabled inside the
-guest, so a notifier still holding a condition variable's spinlock can
-stall for a host time slice while the woken page writer goes on and
-re-initializes that lock; and a page run search (B_CONTIGUOUS areas,
-DMA buffers of virtio and USB drivers) that fails walks every page of
-the guest with the free page queues write-locked, stalling all other
-page allocations of the guest meanwhile.
+Copyright 2026 air/OS. A page run search (B_CONTIGUOUS areas, DMA buffers
+of virtio and USB drivers) that fails walks every page of the guest with
+the free page queues write-locked, stalling all other page allocations of
+the guest meanwhile.
 
-- 12c3b12979 "kernel/vm: Synchronize page writer completion under the
-  condition lock (#146)": ConditionVariable::WaitForNotifications()
-  (takes and drops the variable's spinlock), which the page writer calls
-  after its wait returns, so that the next run does not re-initialize
-  the variable while NotifyAll() still uses it. Ported by hand: this
-  tree has upstream's PageWriterRun::Go() with a local wait entry, not
-  air/OS's Start()/Finish() split and the fNotified spin flag the commit
-  replaces (from air/OS's asynchronous page writer, efe75687b7 and
-  ce775960ec, not ported); the call goes after waitEntry.Wait() in Go().
-  condition_variable.h/.cpp applied unchanged.
 - 0f9e2fc46b "kernel/vm: page run searches let go of the free page
   queues (#287)": vm_page_allocate_page_run() unlocks and relocks
   sFreePageQueuesLock every 8192 pages it looks at; searches are
@@ -30,45 +16,16 @@ page allocations of the guest meanwhile.
   so only the unlock/relock and the mutex are taken. The new
   page_run_search_test (needs a fragmenting tool of air/OS's M1 driver)
   is left out.
+
+This patch also had air/OS's 12c3b12979, "Synchronize page writer
+completion under the condition lock": the page writer re-initialized its
+condition variable while NotifyAll() could still hold its lock. Upstream
+fixed that at the root (3bfe317f, the variable is initialized once), so
+it is gone from here.
 ---
-diff --git a/headers/private/kernel/condition_variable.h b/headers/private/kernel/condition_variable.h
-index d7c4121a..ef9980f0 100644
---- a/headers/private/kernel/condition_variable.h
-+++ b/headers/private/kernel/condition_variable.h
-@@ -65,6 +65,7 @@ public:
- 	static	int32				NotifyAll(const void* object, status_t result);
- 
- 			void				Add(ConditionVariableEntry* entry);
-+			void				WaitForNotifications();
- 			int32				EntriesCount()		{ return atomic_get(&fEntriesCount); }
- 
- 	// Convenience methods, no ConditionVariableEntry required.
-diff --git a/src/system/kernel/condition_variable.cpp b/src/system/kernel/condition_variable.cpp
-index e7e516ae..b549ffbe 100644
---- a/src/system/kernel/condition_variable.cpp
-+++ b/src/system/kernel/condition_variable.cpp
-@@ -292,6 +292,19 @@ ConditionVariable::Add(ConditionVariableEntry* entry)
- }
- 
- 
-+/*! After the last waiter wakes, wait for the notifier to finish accessing
-+    this anonymous condition variable before reinitializing or freeing it.
-+    The caller must ensure that no new notifications can start.
-+*/
-+void
-+ConditionVariable::WaitForNotifications()
-+{
-+	// _NotifyLocked() holds this lock with interrupts disabled across
-+	// unblocking the waiter and the last access to the entry list.
-+	InterruptsSpinLocker locker(fLock);
-+}
-+
-+
- status_t
- ConditionVariable::Wait(uint32 flags, bigtime_t timeout)
- {
+
 diff --git a/src/system/kernel/vm/vm_page.cpp b/src/system/kernel/vm/vm_page.cpp
-index 16dbb3e4..db9d7876 100644
+index f022c55739..a435fba102 100644
 --- a/src/system/kernel/vm/vm_page.cpp
 +++ b/src/system/kernel/vm/vm_page.cpp
 @@ -126,6 +126,18 @@ static mutex sPageDeficitLock = MUTEX_INITIALIZER("page deficit");
@@ -90,7 +47,7 @@ index 16dbb3e4..db9d7876 100644
  #ifdef TRACK_PAGE_USAGE_STATS
  static page_num_t sPageUsageArrays[512];
  static page_num_t* sPageUsage = sPageUsageArrays;
-@@ -3238,6 +3250,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3245,6 +3257,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  	vm_page_reservation reservation;
  	vm_page_reserve_pages(&reservation, length, priority);
  
@@ -98,7 +55,7 @@ index 16dbb3e4..db9d7876 100644
  	WriteLocker freeClearQueueLocker(sFreePageQueuesLock);
  
  	// First we try to get a run with free pages only. If that fails, we also
-@@ -3247,7 +3260,18 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3254,7 +3267,18 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  	int32 freePages = sUnreservedFreePages;
  	bool useCached = (freePages <= 0) || ((page_num_t)freePages < (length * 2));
  
@@ -117,7 +74,7 @@ index 16dbb3e4..db9d7876 100644
  		if (alignmentMask != 0 || boundaryMask != 0) {
  			page_num_t offsetStart = start + sPhysicalPageOffset;
  
-@@ -3297,6 +3321,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3304,6 +3328,7 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  		}
  
  		if (foundRun) {
@@ -125,7 +82,7 @@ index 16dbb3e4..db9d7876 100644
  			i = allocate_page_run(start, length, flags, freeClearQueueLocker);
  			if (i == length) {
  				reservation.count = 0;
-@@ -3304,10 +3329,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
+@@ -3311,10 +3336,14 @@ vm_page_allocate_page_run(uint32 flags, page_num_t length,
  			}
  
  			// apparently a cached page couldn't be allocated -- skip it and
@@ -141,18 +98,3 @@ index 16dbb3e4..db9d7876 100644
  		start += i + 1;
  	}
  }
-diff --git a/src/system/kernel/vm/vm_page_writer.cpp b/src/system/kernel/vm/vm_page_writer.cpp
-index 8d2e1f3b..0be86312 100644
---- a/src/system/kernel/vm/vm_page_writer.cpp
-+++ b/src/system/kernel/vm/vm_page_writer.cpp
-@@ -479,6 +479,10 @@ PageWriterRun::Go()
- 	// wait until all pages have been written
- 	waitEntry.Wait();
- 
-+	// A woken waiter can run before NotifyAll() has finished with the
-+	// condition variable. The next Go() re-initializes it at once.
-+	fAllFinishedCondition.WaitForNotifications();
-+
- 	// mark pages depending on whether they could be written or not
- 
- 	uint32 failedPages = 0;

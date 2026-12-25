@@ -20,7 +20,7 @@ file under HAIKU_NO_DOWNLOADS=1) and the package is not on the image
 twice. A pinned version RENKU Apps no longer publishes goes the old way.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 001fc5a6..b54f7f4b 100644
+index 001fc5a6e9..b54f7f4b1d 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -360,6 +360,25 @@ rule DefineDefaultBuildProfiles

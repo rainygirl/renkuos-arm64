@@ -23,7 +23,7 @@ the Mac's dylib does, from 10.0.2.2. What stays here:
   waited for, without looking at its listener.
 ---
 diff --git a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
-index 2b851324..4c0315b8 100644
+index 2b8513249d..4c0315b823 100644
 --- a/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 +++ b/src/add-ons/input_server/devices/renku_scroll/RenkuScrollDevice.cpp
 @@ -26,8 +26,10 @@

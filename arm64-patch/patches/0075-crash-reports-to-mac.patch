@@ -15,7 +15,7 @@ to that.
 
 ---
 diff --git a/src/servers/debug/DebugServer.cpp b/src/servers/debug/DebugServer.cpp
-index c80b8db3..b4a09fcc 100644
+index c80b8db3fe..b4a09fcc75 100644
 --- a/src/servers/debug/DebugServer.cpp
 +++ b/src/servers/debug/DebugServer.cpp
 @@ -23,6 +23,7 @@

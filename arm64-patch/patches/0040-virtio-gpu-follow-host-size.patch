@@ -42,10 +42,10 @@ cascade and boot-testing at the same 6720x2836 resolution that crashed
 every time before.
 
 diff --git a/headers/private/graphics/virtio/virtio_info.h b/headers/private/graphics/virtio/virtio_info.h
-index f62285d1..d8471e73 100644
+index 8ecab27f8f..3528532bed 100644
 --- a/headers/private/graphics/virtio/virtio_info.h
 +++ b/headers/private/graphics/virtio/virtio_info.h
-@@ -40,6 +40,17 @@ enum {
+@@ -47,6 +47,17 @@ enum {
  	VIRTIO_GPU_GET_PRIVATE_DATA = B_DEVICE_OP_CODES_END + 1,
  	VIRTIO_GPU_GET_DEVICE_NAME,
  	VIRTIO_GPU_SET_DISPLAY_MODE,
@@ -64,10 +64,10 @@ index f62285d1..d8471e73 100644
  
  
 diff --git a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-index 9c07dcf3..8eda8da0 100644
+index b5bde55a46..14ba692bda 100644
 --- a/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
 +++ b/src/add-ons/kernel/drivers/graphics/virtio/virtio_gpu.cpp
-@@ -164,10 +164,13 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
+@@ -165,10 +165,13 @@ virtio_gpu_send_cmd(virtio_gpu_driver_info* info, void *cmd, size_t cmdSize, voi
  	if (status != B_OK)
  		return status;
  
@@ -84,7 +84,7 @@ index 9c07dcf3..8eda8da0 100644
  
  	memcpy(response, (void*)(info->commandBuffer + cmdSize), responseSize);
  
-@@ -673,11 +676,8 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+@@ -689,11 +692,8 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
  	{
  		MutexLocker commandLocker(&info->commandLock);
  
@@ -98,7 +98,7 @@ index 9c07dcf3..8eda8da0 100644
  
  		status = virtio_gpu_get_display_info(info, info->displayWidth,
  			info->displayHeight, enabled);
-@@ -691,15 +691,31 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
+@@ -707,15 +707,31 @@ virtio_gpu_setup_display(virtio_gpu_driver_info* info)
  		if ((info->features & VIRTIO_GPU_F_EDID) != 0)
  			virtio_gpu_get_edids(info, 0);
  
@@ -135,7 +135,7 @@ index 9c07dcf3..8eda8da0 100644
  
  		status = virtio_gpu_create_2d(info, 1, info->displayWidth,
  			info->displayHeight);
-@@ -869,6 +885,38 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
+@@ -885,6 +901,38 @@ virtio_gpu_ioctl(void* cookie, uint32 op, void* buffer, size_t length)
  
  			return virtio_gpu_set_display_mode(info, &mode);
  		}

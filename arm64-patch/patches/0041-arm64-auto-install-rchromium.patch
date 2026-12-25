@@ -32,10 +32,10 @@ or not, so a script dropped in there gets exactly one try, ever, with no
 way to retry a transient failure.
 
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 41177b52..7940ee9f 100644
+index 3c4daf028b..de77dad29b 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -499,3 +499,12 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
+@@ -502,3 +502,12 @@ if $(HAIKU_PACKAGING_ARCHS[1]) = arm64 {
  	AddFilesToHaikuImage system settings package-repositories
  		: $(renkuApps) : "RENKU Apps" ;
  }
@@ -49,7 +49,7 @@ index 41177b52..7940ee9f 100644
 +	AddFilesToHaikuImage system boot : $(renkuInstallRChromium) ;
 +}
 diff --git a/data/launch/user b/data/launch/user
-index a57256b1..7a3d9c75 100644
+index a57256b156..7a3d9c75fd 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -59,6 +59,21 @@ target desktop {
@@ -76,7 +76,7 @@ index a57256b1..7a3d9c75 100644
  		if {
 diff --git a/data/system/boot/renku-install-rchromium b/data/system/boot/renku-install-rchromium
 new file mode 100755
-index 00000000..eec98f42
+index 0000000000..eec98f4243
 --- /dev/null
 +++ b/data/system/boot/renku-install-rchromium
 @@ -0,0 +1,13 @@

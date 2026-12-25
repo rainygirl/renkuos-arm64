@@ -19,11 +19,16 @@ sibling project that packages this as rretina for pkgman install after
 boot. Folding it into arm64-patch bakes it into the image itself, so
 the correct scale is already picked by app_server's own first
 Desktop::Init() -- during the live ISO boot, before Installer ever
-opens, not only after a later pkgman install. Applies cleanly as-is to
-this port's pinned commit.
+opens, not only after a later pkgman install.
+
+Upstream has since given app_server a UI scale of its own (471796f0ea,
+#1235): the fonts are their 100% sizes times the scale, which Appearance
+sets, and Desktop::Init() picks one by resolution when there are no font
+settings. Here _AutomaticUIScale() picks it, and it goes to upstream's
+SetAutoUIScale() in place of the enlarged font sizes.
 
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 8f5209ef..18719560 100644
+index e15f99543e..f0cbaf88a2 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -21,12 +21,14 @@
@@ -41,7 +46,7 @@ index 8f5209ef..18719560 100644
  
  #include <Debug.h>
  #include <debugger.h>
-@@ -504,6 +506,49 @@ Desktop::RegisterListener(DesktopListener* listener)
+@@ -506,6 +508,49 @@ Desktop::RegisterListener(DesktopListener* listener)
  
  /*!	This method is allowed to throw exceptions.
  */
@@ -91,8 +96,8 @@ index 8f5209ef..18719560 100644
  status_t
  Desktop::Init()
  {
-@@ -600,15 +645,8 @@ Desktop::Init()
- 		float fontSize = fSettings->DefaultPlainFont().Size();
+@@ -604,15 +649,8 @@ Desktop::Init()
+ 		float scale = 1.0f;
  		gScreenManager->Lock();
  		Screen* screen = gScreenManager->ScreenAt(0);
 -		if (screen != NULL) {
@@ -100,22 +105,22 @@ index 8f5209ef..18719560 100644
 -			screen->GetMode(mode);
 -
 -			if (mode.virtual_width > 3840 && mode.virtual_height > 2160)
--				fontSize *= 2.0f;
+-				scale = 2.0f;
 -			else if (mode.virtual_width > 1920 && mode.virtual_height > 1080)
--				fontSize *= 1.5f;
+-				scale = 1.5f;
 -		}
 +		if (screen != NULL)
-+			fontSize *= _AutomaticUIScale(screen);
++			scale = _AutomaticUIScale(screen);
  		gScreenManager->Unlock();
  
- 		// modify settings without saving them
+ 		fSettings->SetAutoUIScale(scale);
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index c276da29..3b8c49f9 100644
+index 9e4da72f7a..479ffb8756 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -299,6 +299,7 @@ private:
- 
+@@ -303,6 +303,7 @@ private:
  			void				_FlushPendingColors();
+ 			void				_UpdateDamageReporting();
  
 +	static	float				_AutomaticUIScale(Screen* screen);
  			void				_LaunchInputServer();

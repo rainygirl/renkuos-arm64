@@ -21,10 +21,10 @@ What was dropped is moved there, a name already taken getting " 2", " 3"
 where it cannot go (a read-only folder), the Desktop. A guest without it
 leaves no .ready, and the dylib copies onto the Desktop as before.
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index e135f04c..01bcb2e6 100644
+index b613366b81..74940cb8ea 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -88,6 +88,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	reindex
  	release
  	renice
@@ -33,7 +33,7 @@ index e135f04c..01bcb2e6 100644
  	renku_resize
  	renku_apps
 diff --git a/data/launch/user b/data/launch/user
-index 78c9b9a4..a42620f7 100644
+index 78c9b9a4c1..a42620f7e1 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -19,6 +19,13 @@ target desktop {
@@ -51,7 +51,7 @@ index 78c9b9a4..a42620f7 100644
  		launch /bin/renku_resize
  		no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 11c10a1e..0f038e24 100644
+index ba18908fb2..1951010cdf 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -21,6 +21,7 @@ AddResources mimeset : mimeset.rdef ;
@@ -62,7 +62,7 @@ index 11c10a1e..0f038e24 100644
  AddResources notify : notify.rdef ;
  AddResources setmime : setmime.rdef ;
  AddResources urlwrapper : urlwrapper.rdef ;
-@@ -184,6 +185,12 @@ StdBinCommands
+@@ -185,6 +186,12 @@ StdBinCommands
  	renku_resize.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  
@@ -77,7 +77,7 @@ index 11c10a1e..0f038e24 100644
  StdBinCommands
 diff --git a/src/bin/renku_drop.cpp b/src/bin/renku_drop.cpp
 new file mode 100644
-index 00000000..173c8e9a
+index 0000000000..173c8e9a17
 --- /dev/null
 +++ b/src/bin/renku_drop.cpp
 @@ -0,0 +1,365 @@
@@ -448,7 +448,7 @@ index 00000000..173c8e9a
 +}
 diff --git a/src/bin/renku_drop.rdef b/src/bin/renku_drop.rdef
 new file mode 100644
-index 00000000..9d053757
+index 0000000000..9d05375756
 --- /dev/null
 +++ b/src/bin/renku_drop.rdef
 @@ -0,0 +1,3 @@

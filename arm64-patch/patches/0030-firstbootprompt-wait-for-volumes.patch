@@ -31,7 +31,7 @@ target's own services, so it doesn't start before volumes are mounted
 either.
 
 diff --git a/data/launch/user b/data/launch/user
-index 132dd6a2..a57256b1 100644
+index 132dd6a257..a57256b156 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -70,7 +70,11 @@ target desktop {

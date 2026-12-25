@@ -1,10 +1,11 @@
 From: RENKU arm64
-Subject: [PATCH] Kernel fixes from air/OS: the arm64 timer tick, virtio_net, packagefs
+Subject: [PATCH] Kernel fixes from air/OS: the arm64 timer tick, virtio_net
 
 From air/OS (https://github.com/airos-works/haiku), MIT License,
 Copyright 2026 air/OS; each applied unchanged but the first, whose file
 differs here. (Its 8d1ca6e9b5, packagefs fstat() after a package change,
-is 0036 now: RenkuOS/Source#1675.)
+was 0036, and its two packagefs fixes were here; all three are upstream
+now: RenkuOS/Source#1675, #1676 and #1677.)
 
 - 3968416c85 "arm64: take each CPU's timer tick without the vector's
   lock": the generic timer is a per-CPU interrupt, installed with no
@@ -18,14 +19,9 @@ is 0036 now: RenkuOS/Source#1675.)
 - 25d0b572fa "virtio_net: Use the negotiated packet header size on both
   queues" (#257): a VirtIO 1 device's header has num_buffers even without
   mergeable buffers; legacy devices keep the 10-byte header.
-- beae149fff "packagefs: a deactivated package's memory is freed again"
-  (#263): every package update or removal (pkgman, R AppMarket) kept the
-  old package, its nodes and its open file until the volume was unmounted.
-- 11316e58f9 "packagefs: last_modified queries find every entry again"
-  (#261): the index was declared int32 with 8-byte keys.
 ---
 diff --git a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
-index d0b5aad4..89bac8d3 100644
+index d0b5aad48c..89bac8d3c0 100644
 --- a/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 +++ b/src/add-ons/kernel/drivers/network/ether/virtio/virtio_net.cpp
 @@ -221,7 +221,7 @@ virtio_net_rx_enqueue_buf(virtio_net_driver_info* info, BufInfo* buf)
@@ -119,124 +115,11 @@ index d0b5aad4..89bac8d3 100644
  	entries[1] = buf->entry;
  	entries[1].size = size;
  
-diff --git a/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp b/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
-index 9cd64486..b3bbc660 100644
---- a/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
-+++ b/src/add-ons/kernel/file_systems/packagefs/indices/LastModifiedIndex.cpp
-@@ -22,9 +22,15 @@
- // #pragma mark - LastModifiedIndexPrimaryKey
- 
- 
-+/*!	The keys are 64 bit seconds on every architecture, as in BFS: the query
-+	code converts a query's value to the index type and positions the index
-+	with KeyLength() bytes of it, and it reads the time of a node that is not
-+	in the index as a B_INT64_TYPE. With 32 bit keys, or with 64 bit keys
-+	declared as B_INT32_TYPE, a query would start at a random place.
-+*/
- class LastModifiedIndexPrimaryKey {
- public:
--	LastModifiedIndexPrimaryKey(Node* node, time_t modified)
-+	LastModifiedIndexPrimaryKey(Node* node, int64 modified)
- 		:
- 		node(node),
- 		modified(modified)
-@@ -38,7 +44,7 @@ public:
- 	{
- 	}
- 
--	LastModifiedIndexPrimaryKey(time_t modified)
-+	LastModifiedIndexPrimaryKey(int64 modified)
- 		:
- 		node(NULL),
- 		modified(modified)
-@@ -46,7 +52,7 @@ public:
- 	}
- 
- 	Node*	node;
--	time_t	modified;
-+	int64	modified;
- };
- 
- 
-@@ -106,7 +112,7 @@ class LastModifiedIndex::IteratorList : public SinglyLinkedList<Iterator> {};
- 
- struct LastModifiedIndex::IteratorPolicy {
- 	typedef LastModifiedIndex								Index;
--	typedef time_t											Value;
-+	typedef int64											Value;
- 	typedef LastModifiedIndex::NodeTree						NodeTree;
- 	typedef GenericIndexIteratorTreePolicy<IteratorPolicy>	TreePolicy;
- 
-@@ -117,8 +123,8 @@ struct LastModifiedIndex::IteratorPolicy {
- 
- 	static void GetNodeValue(Node* node, void* buffer, size_t* _keyLength)
- 	{
--		*(time_t*)buffer = node->ModifiedTime().tv_sec;
--		*_keyLength = sizeof(time_t);
-+		*(int64*)buffer = node->ModifiedTime().tv_sec;
-+		*_keyLength = sizeof(int64);
- 	}
- };
- 
-@@ -158,8 +164,8 @@ LastModifiedIndex::~LastModifiedIndex()
- status_t
- LastModifiedIndex::Init(Volume* volume)
- {
--	status_t error = Index::Init(volume, "last_modified", B_INT32_TYPE, true,
--		sizeof(time_t));
-+	status_t error = Index::Init(volume, "last_modified", B_INT64_TYPE, true,
-+		sizeof(int64));
- 	if (error != B_OK)
- 		return error;
- 
-@@ -202,8 +208,8 @@ LastModifiedIndex::NodeChanged(Node* node, uint32 statFields,
- 	IteratorList iterators;
- 	iterators.TakeFrom(fIteratorsToUpdate);
- 
--	time_t oldLastModified = oldAttributes.ModifiedTime().tv_sec;
--	time_t newLastModified = node->ModifiedTime().tv_sec;
-+	int64 oldLastModified = oldAttributes.ModifiedTime().tv_sec;
-+	int64 newLastModified = node->ModifiedTime().tv_sec;
- 	if (newLastModified == oldLastModified)
- 		return;
- 
-@@ -260,11 +266,11 @@ LastModifiedIndex::InternalGetIterator()
- AbstractIndexIterator*
- LastModifiedIndex::InternalFind(const void* key, size_t length)
- {
--	if (length != sizeof(time_t))
-+	if (length != sizeof(int64))
- 		return NULL;
- 	Iterator* iterator = new(std::nothrow) Iterator;
- 	if (iterator != NULL) {
--		if (!iterator->SetTo(this, *(const time_t*)key)) {
-+		if (!iterator->SetTo(this, *(const int64*)key)) {
- 			delete iterator;
- 			iterator = NULL;
- 		}
-diff --git a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp b/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
-index 45281692..259d83d7 100644
---- a/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
-+++ b/src/add-ons/kernel/file_systems/packagefs/nodes/UnpackingDirectory.cpp
-@@ -182,6 +182,13 @@ UnpackingDirectory::WillBeFirstPackageNode(PackageNode* packageNode) const
- void
- UnpackingDirectory::PrepareForRemoval()
- {
-+	// VFSUninit() won't find the package directory anymore: give back now
-+	// what VFSInit() took for it, a reference to its package and an open of
-+	// the package file. Otherwise the package, with all its nodes, would
-+	// stay as long as the volume is mounted.
-+	if (IsKnownToVFS())
-+		NodeUninitVFS(fPackageDirectories.Head(), fFlags);
-+
- 	fPackageDirectories.MakeEmpty();
- }
- 
 diff --git a/src/system/kernel/arch/arm64/arch_timer.cpp b/src/system/kernel/arch/arm64/arch_timer.cpp
-index 48f24be9..61685215 100644
+index 3a13496ea5..1d11a4c9e5 100644
 --- a/src/system/kernel/arch/arm64/arch_timer.cpp
 +++ b/src/system/kernel/arch/arm64/arch_timer.cpp
-@@ -68,7 +68,10 @@ arch_init_timer(kernel_args *args)
+@@ -70,7 +70,10 @@ arch_init_timer(kernel_args *args)
  	dprintf("arm64 timer: virtual timer interrupt %" B_PRId32 "\n", sTimerIrq);
  
  	WRITE_SPECIALREG(CNTV_CTL_EL0, TIMER_DISABLED);

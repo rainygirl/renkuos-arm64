@@ -31,7 +31,7 @@ system has no way to tell the node monitor of changes it did not make.
    size and time stay as they were; writes and changes forget them. Reading
    a 50 MB file 4 KB at a time took 3.1 s and takes 1.8 s.
 diff --git a/headers/private/userlandfs/fuse/fuse.h b/headers/private/userlandfs/fuse/fuse.h
-index affb46c7..e2794c2e 100644
+index affb46c7b0..e2794c2e2b 100644
 --- a/headers/private/userlandfs/fuse/fuse.h
 +++ b/headers/private/userlandfs/fuse/fuse.h
 @@ -722,6 +722,23 @@ int fuse_loop_mt(struct fuse *f);
@@ -59,7 +59,7 @@ index affb46c7..e2794c2e 100644
   * Get the current supplementary group IDs for the current request
   *
 diff --git a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
-index 7ca552fc..1be41048 100644
+index 7ca552fcb9..1be41048f7 100644
 --- a/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 +++ b/src/add-ons/kernel/file_systems/renku_macfs/renku_macfs.cpp
 @@ -15,8 +15,15 @@
@@ -667,7 +667,7 @@ index 7ca552fc..1be41048 100644
  	operations.readdir = macfs_readdir;
  	operations.open = macfs_open;
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
-index f9bebcc2..24e3aa2c 100644
+index f9bebcc2c2..24e3aa2c28 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.cpp
 @@ -593,6 +593,11 @@ struct FUSEVolume::RWLockableWriteLocker
@@ -827,7 +827,7 @@ index f9bebcc2..24e3aa2c 100644
 +	return error == B_OK ? 0 : error;
 +}
 diff --git a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
-index b8122529..b8b6af11 100644
+index b812252988..b8b6af11aa 100644
 --- a/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
 +++ b/src/add-ons/kernel/file_systems/userlandfs/server/fuse/FUSEVolume.h
 @@ -36,6 +36,8 @@ public:

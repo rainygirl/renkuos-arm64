@@ -29,7 +29,7 @@ saves its settings with "renku:rate chosen", and a rate chosen in Media
 preferences from then on is kept.
 
 diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
-index ed5e8f37..05c448e6 100644
+index ed5e8f3714..05c448e65a 100644
 --- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
 +++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioNode.cpp
 @@ -38,6 +38,9 @@
@@ -68,7 +68,7 @@ index ed5e8f37..05c448e6 100644
  	return B_OK;
  }
 diff --git a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
-index 999a9421..ecb8971e 100644
+index 999a942133..ecb8971eb5 100644
 --- a/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
 +++ b/src/add-ons/media/media-add-ons/multi_audio/MultiAudioUtility.cpp
 @@ -126,7 +126,14 @@ convert_from_media_format(uint32 format)

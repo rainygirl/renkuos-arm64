@@ -15,7 +15,7 @@ Subject: [PATCH] minimum image: root certificates, and only repositories that fi
   be installed with pkgman straight away.
 
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index 4f725135..22b85547 100644
+index 4f72513550..22b85547d0 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -248,7 +248,11 @@ rule DefineDefaultBuildProfiles
@@ -31,10 +31,10 @@ index 4f725135..22b85547 100644
  				;
  		}
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index 03a3c024..b019d78c 100644
+index 11177d1339..828d436fad 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -454,6 +454,17 @@ AddFilesToHaikuImage system settings network : $(networkSettingsFiles) ;
+@@ -457,6 +457,17 @@ AddFilesToHaikuImage system settings network : $(networkSettingsFiles) ;
  # repository config and cache files
  local repository ;
  for repository in $(HAIKU_REPOSITORIES) {
@@ -52,7 +52,7 @@ index 03a3c024..b019d78c 100644
  	local config = [ on $(repository) return $(HAIKU_REPOSITORY_CONFIG_FILE) ] ;
  	local cache = [ on $(repository) return $(HAIKU_REPOSITORY_CACHE_FILE) ] ;
  	if $(HAIKU_UPDATE_ALL_PACKAGES) {
-@@ -477,3 +488,13 @@ if $(HAIKU_IS_BOOTSTRAP) != 1 {
+@@ -480,3 +491,13 @@ if $(HAIKU_IS_BOOTSTRAP) != 1 {
  	AddFilesToHaikuImage system settings package-repositories
  		: $(thirdPartyRepositoryConfigs) ;
  }
@@ -68,7 +68,7 @@ index 03a3c024..b019d78c 100644
 +}
 diff --git a/data/settings/package-repositories/renku-apps b/data/settings/package-repositories/renku-apps
 new file mode 100644
-index 00000000..7d5fe511
+index 0000000000..7d5fe511a9
 --- /dev/null
 +++ b/data/settings/package-repositories/renku-apps
 @@ -0,0 +1,12 @@

@@ -23,10 +23,10 @@ writes of up to 64 KiB at a time.
 (AGENTS.md's "no virtio-console exists in Haiku" is no longer so.)
 ---
 diff --git a/build/jam/packages/Haiku b/build/jam/packages/Haiku
-index 7608a4b4..28652e26 100644
+index 77858dcb98..e1fce3ee05 100644
 --- a/build/jam/packages/Haiku
 +++ b/build/jam/packages/Haiku
-@@ -213,6 +213,11 @@ AddNewDriversToPackage audio hmulti :
+@@ -217,6 +217,11 @@ AddNewDriversToPackage audio hmulti :
  AddNewDriversToPackage hyperv :
  	hyperv_ic@x86,x86_64,arm64
  	;
@@ -40,7 +40,7 @@ index 7608a4b4..28652e26 100644
  AddDriversToPackage :
 diff --git a/headers/private/drivers/virtio_console_driver.h b/headers/private/drivers/virtio_console_driver.h
 new file mode 100644
-index 00000000..d6fef283
+index 0000000000..d6fef283c9
 --- /dev/null
 +++ b/headers/private/drivers/virtio_console_driver.h
 @@ -0,0 +1,35 @@
@@ -80,7 +80,7 @@ index 00000000..d6fef283
 +
 +#endif	// _VIRTIO_CONSOLE_DRIVER_H
 diff --git a/headers/private/virtio/virtio.h b/headers/private/virtio/virtio.h
-index 6131a152..c02df0a9 100644
+index 6131a1520b..c02df0a93a 100644
 --- a/headers/private/virtio/virtio.h
 +++ b/headers/private/virtio/virtio.h
 @@ -36,7 +36,7 @@
@@ -93,7 +93,7 @@ index 6131a152..c02df0a9 100644
  #define VIRTIO_CONFIG_STATUS_RESET	0x00
  #define VIRTIO_CONFIG_STATUS_ACK	0x01
 diff --git a/src/add-ons/kernel/drivers/misc/Jamfile b/src/add-ons/kernel/drivers/misc/Jamfile
-index b6ecbaf1..ccec77f5 100644
+index b6ecbaf1e1..ccec77f50d 100644
 --- a/src/add-ons/kernel/drivers/misc/Jamfile
 +++ b/src/add-ons/kernel/drivers/misc/Jamfile
 @@ -18,3 +18,7 @@ KernelAddon <driver>kdl :
@@ -106,7 +106,7 @@ index b6ecbaf1..ccec77f5 100644
 +SubInclude HAIKU_TOP src add-ons kernel drivers misc virtio_console ;
 diff --git a/src/add-ons/kernel/drivers/misc/virtio_console/Jamfile b/src/add-ons/kernel/drivers/misc/virtio_console/Jamfile
 new file mode 100644
-index 00000000..1c63b7bd
+index 0000000000..1c63b7bdb3
 --- /dev/null
 +++ b/src/add-ons/kernel/drivers/misc/virtio_console/Jamfile
 @@ -0,0 +1,8 @@
@@ -120,7 +120,7 @@ index 00000000..1c63b7bd
 +	;
 diff --git a/src/add-ons/kernel/drivers/misc/virtio_console/virtio_console.cpp b/src/add-ons/kernel/drivers/misc/virtio_console/virtio_console.cpp
 new file mode 100644
-index 00000000..31308198
+index 0000000000..3130819807
 --- /dev/null
 +++ b/src/add-ons/kernel/drivers/misc/virtio_console/virtio_console.cpp
 @@ -0,0 +1,1271 @@
@@ -1396,10 +1396,10 @@ index 00000000..31308198
 +	NULL
 +};
 diff --git a/src/system/kernel/device_manager/device_manager.cpp b/src/system/kernel/device_manager/device_manager.cpp
-index cfbfc1c0..51dbd339 100644
+index fc64dfc483..85e526d763 100644
 --- a/src/system/kernel/device_manager/device_manager.cpp
 +++ b/src/system/kernel/device_manager/device_manager.cpp
-@@ -1749,6 +1749,17 @@ device_node::_GetNextDriverPath(void*& cookie, KPath& _path)
+@@ -1761,6 +1761,17 @@ device_node::_GetNextDriverPath(void*& cookie, KPath& _path)
  						break;
  				}
  				break;
@@ -1417,7 +1417,7 @@ index cfbfc1c0..51dbd339 100644
  			case PCI_data_acquisition:
  				switch (subType) {
  					case PCI_data_acquisition_other:
-@@ -2082,6 +2093,10 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
+@@ -2096,6 +2107,10 @@ device_node::Probe(const char* devicePath, uint32 updateCycle)
  			} else if (!strcmp(devicePath, "input")) {
  				matches = type == PCI_input
  					|| (type == PCI_data_acquisition && subType == PCI_data_acquisition_other);

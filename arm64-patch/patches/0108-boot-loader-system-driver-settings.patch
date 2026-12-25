@@ -25,7 +25,7 @@ large packages.
   folder before is removed too.
 ---
 diff --git a/src/bin/renku_grow_boot.cpp b/src/bin/renku_grow_boot.cpp
-index ab7a164b..9afeee29 100644
+index ab7a164b05..9afeee29c1 100644
 --- a/src/bin/renku_grow_boot.cpp
 +++ b/src/bin/renku_grow_boot.cpp
 @@ -13,6 +13,12 @@
@@ -132,7 +132,7 @@ index ab7a164b..9afeee29 100644
  	}
  
 diff --git a/src/system/boot/loader/load_driver_settings.cpp b/src/system/boot/loader/load_driver_settings.cpp
-index 963cebe1..bcc29805 100644
+index 963cebe1d1..bcc2980599 100644
 --- a/src/system/boot/loader/load_driver_settings.cpp
 +++ b/src/system/boot/loader/load_driver_settings.cpp
 @@ -30,14 +30,20 @@ load_driver_settings_file(Directory* directory, const char* name)

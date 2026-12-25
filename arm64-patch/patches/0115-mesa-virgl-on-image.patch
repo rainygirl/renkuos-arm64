@@ -13,7 +13,7 @@ system's "Software Pipe" first when one is installed. glprobe, which
 checks it, comes with it.
 ---
 diff --git a/build/jam/DefaultBuildProfiles b/build/jam/DefaultBuildProfiles
-index b54f7f4b..613e86e1 100644
+index b54f7f4b1d..613e86e18a 100644
 --- a/build/jam/DefaultBuildProfiles
 +++ b/build/jam/DefaultBuildProfiles
 @@ -336,6 +336,17 @@ rule DefineDefaultBuildProfiles
@@ -35,7 +35,7 @@ index b54f7f4b..613e86e1 100644
  			# by build-renku-arm64-iso.sh), which ships it on the image
  			# instead of leaving it for 0041's post-install job to fetch.
 diff --git a/build/jam/repositories/HaikuPorts/arm64 b/build/jam/repositories/HaikuPorts/arm64
-index e08312d8..df1be7b6 100644
+index e08312d8c4..df1be7b6ce 100644
 --- a/build/jam/repositories/HaikuPorts/arm64
 +++ b/build/jam/repositories/HaikuPorts/arm64
 @@ -359,6 +359,10 @@ RemotePackageRepository HaikuPorts

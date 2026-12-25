@@ -22,7 +22,7 @@ The launcher's dylib does the Mac's half (tools/qemu-notch).
 
 ---
 diff --git a/src/bin/renku_clipboard/renku_clipboard.cpp b/src/bin/renku_clipboard/renku_clipboard.cpp
-index 061bb9a8..323f413d 100644
+index 061bb9a8e4..323f413d1c 100644
 --- a/src/bin/renku_clipboard/renku_clipboard.cpp
 +++ b/src/bin/renku_clipboard/renku_clipboard.cpp
 @@ -22,6 +22,13 @@

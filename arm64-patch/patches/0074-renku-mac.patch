@@ -22,10 +22,10 @@ elsewhere:
 
 ---
 diff --git a/build/jam/images/definitions/minimum b/build/jam/images/definitions/minimum
-index d4fb6ad3..8b3154aa 100644
+index 3f04e83d99..bfceed7cea 100644
 --- a/build/jam/images/definitions/minimum
 +++ b/build/jam/images/definitions/minimum
-@@ -90,6 +90,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
+@@ -92,6 +92,7 @@ SYSTEM_BIN = [ FFilterByBuildFeatures
  	renice
  	renku_clipboard
  	renku_drop
@@ -34,7 +34,7 @@ index d4fb6ad3..8b3154aa 100644
  	renku_grow_boot
  	renku_resize
 diff --git a/data/launch/user b/data/launch/user
-index 435c9aa8..db918a5b 100644
+index 435c9aa832..db918a5bec 100644
 --- a/data/launch/user
 +++ b/data/launch/user
 @@ -38,6 +38,13 @@ target desktop {
@@ -52,7 +52,7 @@ index 435c9aa8..db918a5b 100644
  		launch /bin/renku_resize
  		no_safemode
 diff --git a/src/bin/Jamfile b/src/bin/Jamfile
-index 2cbc15d3..cf06a400 100644
+index 80cc49636f..16798e56f3 100644
 --- a/src/bin/Jamfile
 +++ b/src/bin/Jamfile
 @@ -22,6 +22,7 @@ AddResources mountvolume : mountvolume.rdef ;
@@ -63,7 +63,7 @@ index 2cbc15d3..cf06a400 100644
  AddResources notify : notify.rdef ;
  AddResources setmime : setmime.rdef ;
  AddResources urlwrapper : urlwrapper.rdef ;
-@@ -191,6 +192,14 @@ StdBinCommands
+@@ -192,6 +193,14 @@ StdBinCommands
  	renku_drop.cpp
  	: be [ TargetLibstdc++ ] : $(haiku-utils_rsrc) ;
  
@@ -80,7 +80,7 @@ index 2cbc15d3..cf06a400 100644
  StdBinCommands
 diff --git a/src/bin/renku_mac.cpp b/src/bin/renku_mac.cpp
 new file mode 100644
-index 00000000..d65a781d
+index 0000000000..d65a781da4
 --- /dev/null
 +++ b/src/bin/renku_mac.cpp
 @@ -0,0 +1,417 @@
@@ -503,7 +503,7 @@ index 00000000..d65a781d
 +}
 diff --git a/src/bin/renku_mac.rdef b/src/bin/renku_mac.rdef
 new file mode 100644
-index 00000000..187f405f
+index 0000000000..187f405f5a
 --- /dev/null
 +++ b/src/bin/renku_mac.rdef
 @@ -0,0 +1,3 @@

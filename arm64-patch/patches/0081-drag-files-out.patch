@@ -26,7 +26,7 @@ file: B_SINGLE_LAUNCH keeps /bin/renku_windows to one instance).
 
 ---
 diff --git a/src/bin/renku_windows/renku_windows.cpp b/src/bin/renku_windows/renku_windows.cpp
-index e54d7ce4..e1e0b26c 100644
+index e54d7ce405..e1e0b26c12 100644
 --- a/src/bin/renku_windows/renku_windows.cpp
 +++ b/src/bin/renku_windows/renku_windows.cpp
 @@ -38,6 +38,19 @@

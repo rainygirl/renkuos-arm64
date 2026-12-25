@@ -19,7 +19,7 @@ An atomic add, uncontended: 3.8 -> 1.8 ns; 4 threads on one counter:
 8.8 -> 6.8 ns.
 
 diff --git a/headers/private/system/arch/arm64/arch_commpage_defs.h b/headers/private/system/arch/arm64/arch_commpage_defs.h
-index 5f9c2969..b4ed3c81 100644
+index 5f9c296988..b4ed3c8119 100644
 --- a/headers/private/system/arch/arm64/arch_commpage_defs.h
 +++ b/headers/private/system/arch/arm64/arch_commpage_defs.h
 @@ -12,5 +12,7 @@
@@ -31,7 +31,7 @@ index 5f9c2969..b4ed3c81 100644
  
  #endif	/* _SYSTEM_ARCH_ARM64_COMMPAGE_DEFS_H */
 diff --git a/src/system/glue/init_term_dyn.c b/src/system/glue/init_term_dyn.c
-index fccfa7ed..0e0bf3c9 100644
+index fccfa7ed4d..0e0bf3c9cc 100644
 --- a/src/system/glue/init_term_dyn.c
 +++ b/src/system/glue/init_term_dyn.c
 @@ -4,3 +4,20 @@
@@ -56,7 +56,7 @@ index fccfa7ed..0e0bf3c9 100644
 +
 +#endif
 diff --git a/src/system/kernel/arch/arm64/arch_commpage.cpp b/src/system/kernel/arch/arm64/arch_commpage.cpp
-index ac90b403..1c46d929 100644
+index ac90b403bb..1c46d929f8 100644
 --- a/src/system/kernel/arch/arm64/arch_commpage.cpp
 +++ b/src/system/kernel/arch/arm64/arch_commpage.cpp
 @@ -16,6 +16,7 @@
@@ -80,7 +80,7 @@ index ac90b403..1c46d929 100644
  	return B_OK;
  }
 diff --git a/src/system/kernel/arch/arm64/arch_cpu.cpp b/src/system/kernel/arch/arm64/arch_cpu.cpp
-index 4b6b3f1d..858d2640 100644
+index 4b6b3f1d7c..858d26401c 100644
 --- a/src/system/kernel/arch/arm64/arch_cpu.cpp
 +++ b/src/system/kernel/arch/arm64/arch_cpu.cpp
 @@ -118,8 +118,9 @@ read_ctr_el0()
@@ -96,10 +96,10 @@ index 4b6b3f1d..858d2640 100644
  extern "C" bool __aarch64_have_lse_atomics
  	__attribute__((visibility("hidden")));
 diff --git a/src/system/runtime_loader/elf.cpp b/src/system/runtime_loader/elf.cpp
-index 488750b1..b59ed7ce 100644
+index 088d79c5c4..f9e187225d 100644
 --- a/src/system/runtime_loader/elf.cpp
 +++ b/src/system/runtime_loader/elf.cpp
-@@ -280,6 +280,58 @@ load_dependencies(image_t* image, bool preload = false)
+@@ -299,6 +299,58 @@ load_dependencies(image_t* image, bool preload = false)
  }
  
  
@@ -158,7 +158,7 @@ index 488750b1..b59ed7ce 100644
  static status_t
  relocate_image(image_t *rootImage, image_t *image)
  {
-@@ -291,6 +343,8 @@ relocate_image(image_t *rootImage, image_t *image)
+@@ -310,6 +362,8 @@ relocate_image(image_t *rootImage, image_t *image)
  		return status;
  	}
  
