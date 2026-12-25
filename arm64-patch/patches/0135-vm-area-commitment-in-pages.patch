@@ -1,0 +1,102 @@
+From: RENKU arm64
+Subject: [PATCH] kernel/vm: compute_area_page_commitment() counts pages, also for an area without page protections
+
+compute_area_page_commitment() returns a page count: its callers all
+multiply it by B_PAGE_SIZE. For an area without page_protections it
+returned bytes instead (area->Size(), page_count * B_PAGE_SIZE), so
+there the commitment came out B_PAGE_SIZE times too large: 16 MB for
+every page in use.
+
+cut_area() hits that path when it splits an area that has page
+protections: it computed the second area's commitment right after
+vm_map_cache() made it, before the second area got its page_protections.
+A MAP_FIXED mapping into the middle of a large PROT_NONE reservation
+(as Chromium does) committed 16 MB for each page in use behind the hole,
+1 GB for 64 of them, until the commitment ran out and the next mmap()
+failed. Returning pages alone is not enough there either: such an area's
+own protection bits are cleared (allocate_area_page_protections()), so
+the second area then counted only its resident pages and gave back the
+commitment of its writable pages not yet touched. The commitments are
+now adjusted once both areas have their page protections.
+
+Tested in a live arm64 VM (4 GiB), each round keeping what it made and
+then asking for 1 GiB of private RW memory:
+- a hole in a 1 GiB PROT_NONE reservation with 64 pages in use behind
+  it: the 1 GiB mmap() failed in round 3 or 7 before, never in 24 rounds
+  after;
+- the same with 256 MiB made writable, untouched, behind the hole: with
+  only the unit fix the 1 GiB mmap() never failed in 64 rounds (16 GiB
+  writable kept on 4 GiB: commitment dropped); with this patch it fails
+  in round 26, where RAM and swap run out.
+
+diff --git a/src/system/kernel/vm/vm.cpp b/src/system/kernel/vm/vm.cpp
+index 370a59d..0bdb1b4 100644
+--- a/src/system/kernel/vm/vm.cpp
++++ b/src/system/kernel/vm/vm.cpp
+@@ -590,8 +590,9 @@ get_area_page_protection(VMArea* area, addr_t pageAddress)
+ }
+ 
+ 
+-/*! Computes the committed size an area's cache ought to have,
+-	based on the area's page_protections and any pages already present.
++/*! Computes how many pages an area's cache ought to have committed, based
++	on the area's page_protections and any pages already present. The callers
++	multiply by B_PAGE_SIZE.
+ */
+ static inline size_t
+ compute_area_page_commitment(VMArea* area)
+@@ -602,10 +603,10 @@ compute_area_page_commitment(VMArea* area)
+ 
+ 	if (area->page_protections == NULL) {
+ 		if ((area->protection & commitProtection) != 0)
+-			return area->Size();
++			return area->Size() / B_PAGE_SIZE;
+ 
+ 		// TODO: We should also include pages in the store here!
+-		return area->cache->page_count * B_PAGE_SIZE;
++		return area->cache->page_count;
+ 	}
+ 
+ 	const size_t bytes = area_page_protections_size(area->Size());
+@@ -1140,18 +1141,8 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
+ 		error = cache->Resize(cache->virtual_base + firstNewSize, resizePriority);
+ 		ASSERT_ALWAYS(error == B_OK);
+ 
+-		if (resizePriority == -1) {
+-			// Adjust commitments.
+-			const off_t areaCommit = compute_area_page_commitment(area) * B_PAGE_SIZE;
+-			if (areaCommit < area->cache->Commitment()) {
+-				secondArea->cache->TakeCommitmentFrom(area->cache,
+-					area->cache->Commitment() - areaCommit);
+-			}
+-			area->cache->Commit(areaCommit, priority);
+-
+-			const off_t secondCommit = compute_area_page_commitment(secondArea) * B_PAGE_SIZE;
+-			secondArea->cache->Commit(secondCommit, priority);
+-		}
++		// The commitments are adjusted below, once the second area has its
++		// page protections.
+ 	} else {
+ 		// Reuse the existing cache.
+ 		error = vm_map_cache(addressSpace, cache, secondCacheOffset,
+@@ -1213,6 +1204,20 @@ cut_area(VMAddressSpace* addressSpace, VMArea* area, addr_t address,
+ 		free_etc(areaOldProtections, allocationFlags);
+ 	}
+ 
++	if (onlyCacheUser && resizePriority == -1) {
++		// Adjust commitments. Before its page protections were set, the
++		// second area would have counted as wholly writable or wholly not.
++		const off_t areaCommit = compute_area_page_commitment(area) * B_PAGE_SIZE;
++		if (areaCommit < area->cache->Commitment()) {
++			secondArea->cache->TakeCommitmentFrom(area->cache,
++				area->cache->Commitment() - areaCommit);
++		}
++		area->cache->Commit(areaCommit, priority);
++
++		const off_t secondCommit = compute_area_page_commitment(secondArea) * B_PAGE_SIZE;
++		secondArea->cache->Commit(secondCommit, priority);
++	}
++
+ 	if (_secondArea != NULL)
+ 		*_secondArea = secondArea;
+ 

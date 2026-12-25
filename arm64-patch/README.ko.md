@@ -61,7 +61,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 합니다. 부팅도 되고 거기서 설치도 되는 매체를 내놓는 쪽은 이 패치입니다.
 
 
-### 오디오 너머: 0005-0134
+### 오디오 너머: 0005-0135
 
 설치된 arm64 시스템에서 모든 앱을 시험하며 드러난 문제를, 이미지 안에서
 우회하지 않고 이미지 자체에서 고친 것들입니다.
@@ -192,6 +192,7 @@ Launching x-vnd.haiku-media_server failed: No such file or directory
 | `0132-libroot-arm64-string-routines` | memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp, strcpy, strncmp, strrchr를 musl과 Haiku의 C 대신 Arm Optimized Routines v26.07(MIT, `memcpy.S`와 같음)로 libroot에 넣습니다. memchr, strlen, strnlen은 upstream이 같은 릴리스에서 가져갔습니다(`aed7558028`). 커널과 부트 로더는 그대로입니다. 길이 200까지 모든 정렬, 매핑되지 않은 페이지 바로 앞에서 끝나는 문자열로 C 버전과 비교했습니다. strlen 2.4배, strcmp 4.2배, strchr 3.2배, strcpy 3.4배, memcmp 1.9배, memchr 4배. |
 | `0133-block-cache-changed-blocks` | BFS의 모든 작업은 긴 캐시 트랜잭션의 서브 트랜잭션이고, `cache_start_sub_transaction()`은 매번 그 트랜잭션의 블록을 전부 봤습니다. 손볼 것은 끝나는 서브 트랜잭션에서 바뀐 블록뿐인데도 그랬고, 빈 파일 만들기 시간의 23%가 거기에 들었습니다. 이제 트랜잭션이 그 블록들(`get_writable_cached_block()`이 내준 것, 버려진 것)의 목록을 두고, 다른 일(끝내기, 중단, 분리, 첫 시작) 뒤에는 전부 보던 방식으로 돌아갑니다. 파일 2000개 만들고 지우기 -14%. |
 | `0134-ipv4-before-unrouted-ipv6` | upstream net_server가 SLAAC를 하면서(`1b68f9f066`) 게스트가 QEMU 사용자 네트워크가 알리는 사이트 로컬 프리픽스(`fec0::/64`)를 받고, `getaddrinfo()`가 AAAA 레코드도 돌려주며, `BNetworkAddress`는 일부러 첫 IPv6 주소를 골랐습니다. IPv6가 없는 Mac에서는 듀얼 스택 호스트로의 연결이 어디에도 닿지 않았습니다(Cloudflare 뒤의 RENKU Apps를 pkgman이 갱신하지 못하고 60초 뒤 "Operation would block", 다음 주소를 시도하는 curl은 됨). netresolv의 RFC 6724 정렬은 정책 테이블을 BSD sysctl에서 가져오는데 Haiku에는 그것이 없어 아무것도 하지 않았습니다. 이제 RFC 6724의 기본 테이블로 정렬해, 사이트 로컬(`fec0::/10`)이나 유니크 로컬(`fc00::/7`) 출발 주소에서 닿는 전역 IPv6 목적지를 IPv4 뒤로 보내고, `BNetworkAddress`는 그 순서의 첫 주소를 씁니다. 전역 IPv6 주소와 경로가 있으면 IPv6가 그대로 먼저입니다. |
+| `0135-vm-area-commitment-in-pages` | `compute_area_page_commitment()`는 페이지 수를 돌려주는데(호출하는 쪽이 모두 `B_PAGE_SIZE`를 곱함), 페이지 보호 정보가 없는 영역에서는 바이트를 돌려줘서 사용 중인 페이지마다 16 MB를 커밋했습니다. `cut_area()`는 영역을 나눌 때 두 번째 영역에 페이지 보호 정보를 주기 전에 이 경로로 커밋을 계산했기 때문에, 큰 `PROT_NONE` 예약 영역에 `MAP_FIXED`로 구멍을 내면(Chromium) 구멍 뒤의 사용 중인 64페이지에 1 GB를 커밋했고, 결국 다음 `mmap()`이 실패했습니다. 이제 페이지 수를 돌려주고, `cut_area()`는 두 영역이 모두 페이지 보호 정보를 가진 뒤에 커밋을 조정합니다(그러지 않으면 자기 보호 비트가 비워진 두 번째 영역이 메모리에 있는 페이지만 세어, 아직 건드리지 않은 쓰기 가능 페이지의 커밋을 내려놓습니다). 라이브 VM에서 확인: 구멍을 남길 때마다 해 본 1 GiB `mmap()`이 전에는 3회나 7회째에 실패했고, 수정 뒤에는 24회 내내 성공했습니다. 구멍 뒤에 쓰기 가능한 256 MiB를 남기면, 이제는 메모리와 스왑이 바닥나는 26회째에 실패합니다(전에는 끝까지 실패하지 않았음). |
 
 ## 어떤 패치가 RenkuOS/Source PR 후보인가
 
@@ -220,6 +221,7 @@ QEMU/hvf를 보통보다 더 세게 굴려서 발견됐을 뿐이고, 이 포트
 | 패치 | 버그가 실제로 있는 곳 |
 | --- | --- |
 | `0134-ipv4-before-unrouted-ipv6` | BSD sysctl의 정책 테이블이 없으면 아무것도 정렬하지 않는 netresolv의 `reorder()`와, getaddrinfo()의 순서와 상관없이 IPv6를 먼저 고르는 `BNetworkAddress::SetTo(host, ...)`: upstream의 SLAAC와 함께, IPv6 주소가 사이트 로컬이나 유니크 로컬뿐인 호스트가 듀얼 스택 서버의 IPv6 주소로 연결해 어디에도 닿지 못함 -- libnetwork와 libbnetapi, 모든 아키텍처, 프리픽스를 알리지만 IPv6를 라우팅하지 않는 모든 네트워크. |
+| `0135-vm-area-commitment-in-pages` | `compute_area_page_commitment()`를 호출하는 쪽은 모두 `B_PAGE_SIZE`를 곱하는데, 이 함수는 페이지 보호 정보가 없는 영역에서 바이트를 돌려줬고, `cut_area()`는 두 번째 영역이 페이지 보호 정보를 받기 전에 물었습니다. 두 가지 모두 upstream에 그대로 있습니다. |
 | *(0017 폐기)* | `0017-tcp-timer-teardown`: upstream에 같은 변경. |
 | *(0031 폐기)* | `0031-arm64-fix-icache-line-size-shift`: upstream이 `arch_cpu_sync_icache()`를 다시 작성. |
 | *(0032 폐기)* | `0032-launchdaemon-restart-throttle`: upstream에 같은 변경. |

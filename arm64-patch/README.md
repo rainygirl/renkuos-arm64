@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0134
+### Beyond audio: 0005-0135
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -197,6 +197,7 @@ in the image rather than worked around in it:
 | `0132-libroot-arm64-string-routines` | memcmp, memrchr, stpcpy, strchr, strchrnul, strcmp, strcpy, strncmp and strrchr from Arm Optimized Routines v26.07 (MIT, like `memcpy.S`) in libroot instead of musl's and Haiku's C, next to the memchr, strlen and strnlen upstream took from the same release (`aed7558028`); the kernel and the boot loader keep theirs. Checked against plain C at every alignment and length to 200, strings ending at an unmapped page. strlen x2.4, strcmp x4.2, strchr x3.2, strcpy x3.4, memcmp x1.9, memchr x4. |
 | `0133-block-cache-changed-blocks` | Every BFS operation is a sub transaction of a long cache transaction, and `cache_start_sub_transaction()` looked at all of that transaction's blocks each time, though only those changed in the ending sub transaction need anything: 23% of creating an empty file. A transaction now lists those (what `get_writable_cached_block()` handed out, what was discarded) and falls back to all blocks after anything else (end, abort, detach, the first start). 2000 files made and deleted: -14%. |
 | `0134-ipv4-before-unrouted-ipv6` | Since upstream's net_server does SLAAC (`1b68f9f066`), the guest takes the site-local prefix QEMU's user network advertises (`fec0::/64`), `getaddrinfo()` returns AAAA records too, and `BNetworkAddress` took the first IPv6 address on purpose: on a Mac without IPv6 a connection to a dual-stack host went nowhere (pkgman could not refresh RENKU Apps, behind Cloudflare: "Operation would block" after 60 s; curl, trying the next address, worked). netresolv's RFC 6724 sorting did nothing on Haiku (its policy table comes from a BSD sysctl); it now sorts with RFC 6724's default table, so a global IPv6 destination reached from a site-local (`fec0::/10`) or unique-local (`fc00::/7`) source comes after IPv4, and `BNetworkAddress` takes the first address of that order. With a global IPv6 address and a route, IPv6 stays first. |
+| `0135-vm-area-commitment-in-pages` | `compute_area_page_commitment()` returns pages (its callers multiply by `B_PAGE_SIZE`), but bytes for an area without page protections: 16 MB committed for every page in use. `cut_area()` took that path for the second area of a split, before giving it its page protections, so a `MAP_FIXED` mapping into a large `PROT_NONE` reservation (Chromium) committed 1 GB for 64 pages in use behind the hole, until the next `mmap()` failed. It now returns pages, and `cut_area()` adjusts both commitments once both areas have their page protections (otherwise the second area, whose own protection bits are cleared, counted only its resident pages and dropped the commitment of untouched writable ones). Tested in a live VM: the 1 GiB `mmap()` after each kept hole failed in round 3 or 7 before, never in 24 rounds after; with 256 MiB writable kept behind each hole it now fails where RAM and swap run out (round 26) instead of never. |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
@@ -227,6 +228,7 @@ once one is merged:
 | Patch | Where the bug actually is |
 | --- | --- |
 | `0134-ipv4-before-unrouted-ipv6` | netresolv's `reorder()` sorting nothing without the BSD sysctl's policy table, and `BNetworkAddress::SetTo(host, ...)` taking IPv6 first whatever getaddrinfo() ordered: with upstream's SLAAC, a host whose only IPv6 address is site-local or unique-local connects to the IPv6 address of a dual-stack server and gets nowhere -- libnetwork and libbnetapi, any architecture, any network without IPv6 routing that advertises a prefix. |
+| `0135-vm-area-commitment-in-pages` | `compute_area_page_commitment()`'s callers all multiply by `B_PAGE_SIZE`, but the function returned bytes for an area without page protections, and `cut_area()` asked before the second area had its page protections. Upstream has both. |
 
 **Look like the same kind of genuine, non-port-specific bug, but have not
 been reviewed with upstreaming specifically in mind -- worth a second
