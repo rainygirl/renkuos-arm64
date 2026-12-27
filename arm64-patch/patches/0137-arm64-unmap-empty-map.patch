@@ -1,0 +1,25 @@
+arm64: skip UnmapPages on a map without a root table
+
+In seamless mode, releasing a bitmap in R AppMarket can make app_server
+call MADV_REMOVE while another team sharing the cache has no page table
+yet. remove_shared_pages walks all views. ProcessRange then asserts
+ptPa != 0 on the empty map (hrev60072+2419, 2026.12.19.3).
+
+Map allocates the root lazily. Check under the map lock before descending,
+as there are no mappings to remove for this view. The other views and
+the cache discard still run. Keep the ProcessRange assertion intact.
+
+--- a/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
++++ b/src/system/kernel/arch/arm64/VMSAv8TranslationMap.cpp
+@@ -766,6 +766,11 @@
+ 	ThreadCPUPinner pinner(thread_get_current_thread());
+ 	RecursiveLocker locker(fLock);
+ 
++	// MADV_REMOVE visits every address space sharing the cache. A team
++	// that hasn't mapped its first page has no root table or PTEs yet.
++	if (fPageTable == 0)
++		return;
++
+ 	ProcessRange(fPageTable, fInitialLevel, address, size, nullptr,
+ 		[=, &queue](uint64_t* ptePtr, uint64_t effectiveVa) {
+ 			uint64_t oldPte = atomic_get_and_set64((int64_t*)ptePtr, 0);

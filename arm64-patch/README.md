@@ -64,7 +64,7 @@ be booted to a desktop, for the reason given under
 `0004-arm64-anyboot` is retired.
 
 
-### Beyond audio: 0005-0136
+### Beyond audio: 0005-0137
 
 What testing every application on an installed arm64 system turned up, fixed
 in the image rather than worked around in it:
@@ -199,6 +199,7 @@ in the image rather than worked around in it:
 | `0134-ipv4-before-unrouted-ipv6` | Since upstream's net_server does SLAAC (`1b68f9f066`), the guest takes the site-local prefix QEMU's user network advertises (`fec0::/64`), `getaddrinfo()` returns AAAA records too, and `BNetworkAddress` took the first IPv6 address on purpose: on a Mac without IPv6 a connection to a dual-stack host went nowhere (pkgman could not refresh RENKU Apps, behind Cloudflare: "Operation would block" after 60 s; curl, trying the next address, worked). netresolv's RFC 6724 sorting did nothing on Haiku (its policy table comes from a BSD sysctl); it now sorts with RFC 6724's default table, so a global IPv6 destination reached from a site-local (`fec0::/10`) or unique-local (`fc00::/7`) source comes after IPv4, and `BNetworkAddress` takes the first address of that order. With a global IPv6 address and a route, IPv6 stays first. |
 | `0135-vm-area-commitment-in-pages` | `compute_area_page_commitment()` returns pages (its callers multiply by `B_PAGE_SIZE`), but bytes for an area without page protections: 16 MB committed for every page in use. `cut_area()` took that path for the second area of a split, before giving it its page protections, so a `MAP_FIXED` mapping into a large `PROT_NONE` reservation (Chromium) committed 1 GB for 64 pages in use behind the hole, until the next `mmap()` failed. It now returns pages, and `cut_area()` adjusts both commitments once both areas have their page protections (otherwise the second area, whose own protection bits are cleared, counted only its resident pages and dropped the commitment of untouched writable ones). Tested in a live VM: the 1 GiB `mmap()` after each kept hole failed in round 3 or 7 before, never in 24 rounds after; with 256 MiB writable kept behind each hole it now fails where RAM and swap run out (round 26) instead of never. |
 | `0136-deskbar-width-follows-ui-scale` | Deskbar saves its width in pixels and clamps it on the next start to between the minimum and twice the minimum, both of which grow with the UI scale: a width saved at 200% came back at 100% as the maximum, twice as wide. It now saves the minimum with the width (`minimumWidth`) and scales the width by how the minimum has changed. |
+| `0137-arm64-unmap-empty-map` | When app_server releases a shared bitmap during an R AppMarket update, MADV_REMOVE visits every mapping of its cache. Skip an empty ARM64 translation map under its lock. Descending without a root table panicked at `ProcessRange` on 2026.12.19.3. See [the seamless regression test](../tests/appmarket-unmap.md). |
 
 ## Which patches are candidates for a RenkuOS/Source PR
 
