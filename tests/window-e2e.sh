@@ -811,6 +811,20 @@ section "a restart in seamless mode"
 # connection away without a word: QEMU's window comes back for the boot,
 # and seamless mode once the desktop is up again
 seam_count() { notch windows | head -1 | cut -d' ' -f2; }
+# each Mac window as big as its RenkuOS window times the Mac's visible part
+# over RenkuOS's screen (within 2 points); "verbose" prints those that are not
+frames_to_scale() {
+	notch windows | awk -v verbose="${1:-}" '
+		NR == 1 { vw = $5; vh = $6; sw = $7; sh = $8; next }
+		sw > 0 && sh > 0 {
+			ww = $9 * vw / sw; wh = $10 * vh / sh
+			if ($4 - ww > 2 || ww - $4 > 2 || $5 - wh > 2 || wh - $5 > 2) {
+				bad++
+				if (verbose != "") printf "%s %sx%s, wanted %.0fx%.0f; ", $1, $4, $5, ww, wh
+			}
+		}
+		END { exit bad > 0 || sw <= 0 }'
+}
 seam_gone() { [ "$(seam_count)" = 0 ]; }
 seam_back() { [ "$(seam_count)" -ge 2 ] 2>/dev/null; }
 guest '(sleep 1; shutdown -r) </dev/null >/dev/null 2>&1 &' || true
@@ -823,6 +837,15 @@ if wait_for 120 seam_gone; then
 		if guest 'test -x /system/apps/Welcome' 2>/dev/null; then
 			if wait_for 120 welcome_shown; then
 				pass "the Welcome window came up after the first restart"
+				# open since before seamless came back, it stays put while
+				# RenkuOS's screen takes the Mac's size: its Mac window
+				# still follows the new scale (it kept the old one, many
+				# times too big, cut to the screen's height)
+				if wait_for 20 frames_to_scale; then
+					pass "every Mac window has its RenkuOS window's size, to scale"
+				else
+					fail "a Mac window not to scale: $(frames_to_scale verbose)"
+				fi
 			else
 				fail "no Welcome window after the first restart"
 			fi

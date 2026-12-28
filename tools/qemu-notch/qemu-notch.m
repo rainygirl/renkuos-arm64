@@ -1792,6 +1792,7 @@ static void SeamKey(unsigned short key, BOOL down) {
 @interface QNSeamWindow : NSWindow
 @property int32_t token;
 @property CGRect guestBounds;            // tab and border included
+@property NSRect macFrame;               // where SeamApply put it, the Mac's points
 @property CGRect guestContent;           // the contents only
 // its own pixels where other RenkuOS windows cover it (0095)
 @property BOOL covered;                  // as renku_windows says
@@ -1808,6 +1809,9 @@ static void SeamKey(unsigned short key, BOOL down) {
 @implementation QNSeamWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+// where RenkuOS has it, as it is: not moved or cut to the screen, which
+// would show RenkuOS's pixels out of shape
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen*)screen { return frame; }
 @end
 
 static void SeamDragDown(void);
@@ -2921,10 +2925,18 @@ static void SeamApply(NSArray* windows, int screenW, int screenH) {
         window.coverRects = cover;
         window.guestContent = frame;
         [seen addObject:@(token)];
-        BOOL moved = !CGRectEqualToRect(window.guestBounds, bounds);
+        // placed again when it moved in RenkuOS, and also when the same
+        // guest frame means another place on the Mac: RenkuOS's screen
+        // took the Mac's size (entering seamless, a display change) or
+        // the visible part changed (the Dock) -- a window that stays put
+        // through that, such as one open before seamless (Welcome, the
+        // first run's), kept the old scale's frame, many times too big
+        NSRect mac = SeamToMac(bounds);
+        BOOL moved = !CGRectEqualToRect(window.guestBounds, bounds)
+            || !NSEqualRects(window.macFrame, mac);
         window.guestBounds = bounds;
         if (moved) {
-            NSRect mac = SeamToMac(bounds);
+            window.macFrame = mac;
             [window setFrame:mac display:NO];
             // the window's shape: its frame and its tab and border, nothing
             // around the tab
